@@ -1,0 +1,1211 @@
+import React, { useState } from 'react';
+import {
+  AlignCenter,
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignEndHorizontal,
+  AlignEndVertical,
+  AlignHorizontalDistributeCenter,
+  AlignLeft,
+  AlignRight,
+  AlignStartHorizontal,
+  AlignStartVertical,
+  AlignVerticalDistributeCenter,
+  ArrowUpRight,
+  Bold,
+  Circle,
+  Copy,
+  Crop,
+  Diamond,
+  Eraser,
+  FilePlus,
+  FolderPlus,
+  Frame,
+  Grid3X3,
+  Highlighter,
+  ImagePlus,
+  Italic,
+  Link2,
+  List,
+  Map as MapIcon,
+  Maximize2,
+  Menu,
+  MessageSquare,
+  Minus,
+  MousePointer2,
+  Pencil,
+  Plus,
+  RectangleHorizontal,
+  Redo2,
+  Shapes,
+  Slash,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  Star,
+  Strikethrough,
+  Trash2,
+  Triangle,
+  Type,
+  Underline,
+  Undo2,
+  Unlock,
+} from 'lucide-react';
+import {
+  applyTextCase,
+  cycleListFormat,
+  extractDocumentColors,
+  formatKeybinding,
+  measureTightTextHeight,
+} from '../geometry';
+import { ipc } from '../ipc';
+import { makeId, useSlateStore } from '../store';
+import {
+  FILL_COLORS,
+  FONT_FAMILIES,
+  FONT_SIZES,
+  isShapeType,
+  STROKE_COLORS,
+  STROKE_WIDTHS,
+  type ArrowHeadMode,
+  type CanvasNode,
+  type EdgeLineStyle,
+  type FontFamilyKey,
+  type ShapeKind,
+} from '../types';
+
+const SHAPE_OPTIONS: { kind: ShapeKind; label: string; icon: React.ReactNode }[] = [
+  { kind: 'rect', label: 'Rectangle', icon: <Square size={15} /> },
+  { kind: 'rounded-rect', label: 'Rounded', icon: <RectangleHorizontal size={15} /> },
+  { kind: 'circle', label: 'Circle / Ellipse', icon: <Circle size={15} /> },
+  { kind: 'triangle', label: 'Triangle', icon: <Triangle size={15} /> },
+  { kind: 'diamond', label: 'Diamond', icon: <Diamond size={15} /> },
+  { kind: 'pill', label: 'Pill', icon: <span className="pill-glyph" /> },
+  { kind: 'star', label: 'Star', icon: <Star size={15} /> },
+  { kind: 'callout', label: 'Callout', icon: <MessageSquare size={15} /> },
+  { kind: 'line', label: 'Line', icon: <Slash size={15} /> },
+  { kind: 'section', label: 'Section Frame', icon: <Frame size={15} /> },
+];
+
+export async function measureDataUrl(dataUrl: string): Promise<{ width: number; height: number }> {
+  return new Promise((resolve) => {
+    const img = new window.Image();
+    img.onload = () => {
+      const maxW = 460;
+      const scale = img.naturalWidth > maxW ? maxW / img.naturalWidth : 1;
+      resolve({
+        width: Math.max(80, Math.round(img.naturalWidth * scale)),
+        height: Math.max(60, Math.round(img.naturalHeight * scale)),
+      });
+    };
+    img.onerror = () => resolve({ width: 320, height: 220 });
+    img.src = dataUrl;
+  });
+}
+
+export const Toolbar: React.FC = () => {
+  const [shapesOpen, setShapesOpen] = useState(false);
+  const [spacingOpen, setSpacingOpen] = useState(false);
+
+  const tool = useSlateStore((s) => s.tool);
+  const toolLocked = useSlateStore((s) => s.toolLocked);
+  const activeShapeKind = useSlateStore((s) => s.activeShapeKind);
+  const strokeColor = useSlateStore((s) => s.strokeColor);
+  const strokeWidth = useSlateStore((s) => s.strokeWidth);
+  const viewport = useSlateStore((s) => s.viewport);
+  const nodes = useSlateStore((s) => s.nodes);
+  const edges = useSlateStore((s) => s.edges);
+  const strokes = useSlateStore((s) => s.strokes);
+  const selectedIds = useSlateStore((s) => s.selectedIds);
+  const minimapOpen = useSlateStore((s) => s.minimapOpen);
+  const editingNodeId = useSlateStore((s) => s.editingNodeId);
+  const pastLen = useSlateStore((s) => s.past.length);
+  const futureLen = useSlateStore((s) => s.future.length);
+  const activeBoardId = useSlateStore((s) => s.activeBoardId);
+  const saveStatus = useSlateStore((s) => s.saveStatus);
+  const sidebarOpen = useSlateStore((s) => s.sidebarOpen);
+  const settings = useSlateStore((s) => s.settings);
+
+  const setTool = useSlateStore((s) => s.setTool);
+  const setActiveShapeKind = useSlateStore((s) => s.setActiveShapeKind);
+  const setStrokeColor = useSlateStore((s) => s.setStrokeColor);
+  const setStrokeWidth = useSlateStore((s) => s.setStrokeWidth);
+  const toggleGrid = useSlateStore((s) => s.toggleGrid);
+  const zoomBy = useSlateStore((s) => s.zoomBy);
+  const zoomToFit = useSlateStore((s) => s.zoomToFit);
+  const resetViewport = useSlateStore((s) => s.resetViewport);
+  const alignSelected = useSlateStore((s) => s.alignSelected);
+  const distributeSelected = useSlateStore((s) => s.distributeSelected);
+  const tidyUpSelected = useSlateStore((s) => s.tidyUpSelected);
+  const toggleLockSelected = useSlateStore((s) => s.toggleLockSelected);
+  const setMinimapOpen = useSlateStore((s) => s.setMinimapOpen);
+  const setCroppingNodeId = useSlateStore((s) => s.setCroppingNodeId);
+  const setSidebarOpen = useSlateStore((s) => s.setSidebarOpen);
+  const setLinkModalOpen = useSlateStore((s) => s.setLinkModalOpen);
+  const undo = useSlateStore((s) => s.undo);
+  const redo = useSlateStore((s) => s.redo);
+  const deleteSelected = useSlateStore((s) => s.deleteSelected);
+  const duplicateSelected = useSlateStore((s) => s.duplicateSelected);
+  const updateNode = useSlateStore((s) => s.updateNode);
+  const updateEdge = useSlateStore((s) => s.updateEdge);
+  const updateSelectedStrokes = useSlateStore((s) => s.updateSelectedStrokes);
+  const addNode = useSlateStore((s) => s.addNode);
+  const showToast = useSlateStore((s) => s.showToast);
+
+  const kb = settings.keybindings;
+
+  const getCenterWorld = (): [number, number] => [
+    (window.innerWidth / 2 - viewport.x) / viewport.scale,
+    (window.innerHeight / 2 - viewport.y) / viewport.scale,
+  ];
+
+  const handleInsertImages = async () => {
+    try {
+      const assets = await ipc.pickImageFiles();
+      const [cx, cy] = getCenterWorld();
+      for (let i = 0; i < assets.length; i++) {
+        const a = assets[i];
+        const dataUrl = await ipc.readImageDataUrl(a.relativePath);
+        const dims = await measureDataUrl(dataUrl);
+        addNode({
+          id: makeId('img'),
+          type: 'image',
+          x: Math.round(cx - dims.width / 2 + i * 28),
+          y: Math.round(cy - dims.height / 2 + i * 28),
+          width: dims.width,
+          height: dims.height,
+          file: a.relativePath,
+          label: a.name,
+        });
+      }
+    } catch (err) {
+      showToast(`Insert image failed: ${String(err)}`);
+    }
+  };
+
+  const handleInsertFiles = async () => {
+    try {
+      const infos = await ipc.pickLocalFiles();
+      const [cx, cy] = getCenterWorld();
+      for (let i = 0; i < infos.length; i++) {
+        const info = infos[i];
+        addNode({
+          id: makeId('file'),
+          type: 'file',
+          x: Math.round(cx - 140 + i * 28),
+          y: Math.round(cy - 60 + i * 28),
+          width: 280,
+          height: 122,
+          file: info.path,
+          label: info.name,
+          isDir: info.isDir,
+          extension: info.extension,
+          color: '#171c26',
+        });
+      }
+    } catch (err) {
+      showToast(`Insert file failed: ${String(err)}`);
+    }
+  };
+
+  const handleInsertFolder = async () => {
+    try {
+      const info = await ipc.pickLocalFolder();
+      if (!info) return;
+      const [cx, cy] = getCenterWorld();
+      addNode({
+        id: makeId('file'),
+        type: 'file',
+        x: Math.round(cx - 140),
+        y: Math.round(cy - 60),
+        width: 280,
+        height: 122,
+        file: info.path,
+        label: info.name,
+        isDir: true,
+        extension: '',
+        color: '#171c26',
+      });
+    } catch (err) {
+      showToast(`Insert folder failed: ${String(err)}`);
+    }
+  };
+
+  const primaryNode =
+    editingNodeId
+      ? nodes.find((n) => n.id === editingNodeId)
+      : selectedIds.length === 1
+        ? nodes.find((n) => n.id === selectedIds[0])
+        : undefined;
+  const primaryEdge =
+    selectedIds.length === 1 ? edges.find((e) => e.id === selectedIds[0]) : undefined;
+
+  const showDrawBar = tool === 'pen' || tool === 'highlighter';
+  const showTextBar =
+    Boolean(editingNodeId) ||
+    (primaryNode?.type === 'text') ||
+    (primaryNode && isShapeType(primaryNode.type) && Boolean(primaryNode.text));
+  const showShapeBar = Boolean(primaryNode && isShapeType(primaryNode.type));
+  const showArrowBar = Boolean(primaryEdge) || tool === 'arrow';
+  const selectedNodes = nodes.filter((n) => selectedIds.includes(n.id));
+  const selectedStrokes = strokes.filter((st) => selectedIds.includes(st.id) && !st.locked);
+  const unlockedSelectedNodes = selectedNodes.filter((n) => !n.locked);
+  const anySelectedLocked =
+    selectedNodes.some((n) => n.locked) ||
+    edges.some((e) => selectedIds.includes(e.id) && e.locked) ||
+    strokes.some((st) => selectedIds.includes(st.id) && st.locked);
+  const showAlignBar = unlockedSelectedNodes.length >= 2 && !editingNodeId;
+  const showUnlockBar = anySelectedLocked && !editingNodeId;
+  const showImageBar = Boolean(primaryNode && primaryNode.type === 'image' && !editingNodeId);
+  const showStrokeBar = selectedStrokes.length > 0 && !showDrawBar && !editingNodeId;
+  const docColors = extractDocumentColors(nodes, edges, strokes);
+
+  const updateTextNode = (patch: Partial<CanvasNode>, recordHistory = true) => {
+    if (!primaryNode) return;
+    const nextNode = { ...primaryNode, ...patch };
+    if (nextNode.type === 'text') {
+      const fontCss = FONT_FAMILIES[nextNode.fontFamily || 'sans'].css;
+      const nextH = measureTightTextHeight(
+        applyTextCase(nextNode.text || '', nextNode.textCase),
+        nextNode.width,
+        nextNode.fontSize || 16,
+        fontCss,
+        nextNode.lineHeight || 1.4,
+        nextNode.letterSpacing || 0,
+        Boolean(nextNode.hasBackground),
+        nextNode.fontWeight,
+        nextNode.fontStyle,
+      );
+      updateNode(primaryNode.id, { ...patch, height: nextH }, recordHistory);
+    } else {
+      updateNode(primaryNode.id, patch, recordHistory);
+    }
+  };
+
+  const applyTextPreset = (preset: 'heading' | 'subheading' | 'body') => {
+    if (!primaryNode) return;
+    if (preset === 'heading') {
+      updateTextNode({ fontSize: 32, fontWeight: 'bold', lineHeight: 1.2 }, true);
+    } else if (preset === 'subheading') {
+      updateTextNode({ fontSize: 22, fontWeight: 'bold', lineHeight: 1.25 }, true);
+    } else {
+      updateTextNode({ fontSize: 16, fontWeight: 'normal', lineHeight: 1.38 }, true);
+    }
+  };
+
+  const cycleTextCase = () => {
+    if (!primaryNode) return;
+    const cur = primaryNode.textCase || 'normal';
+    const next = cur === 'normal' ? 'upper' : cur === 'upper' ? 'title' : 'normal';
+    updateTextNode({ textCase: next }, true);
+  };
+
+  const toggleDecoration = (part: 'underline' | 'line-through') => {
+    if (!primaryNode) return;
+    const cur = primaryNode.textDecoration || '';
+    const has = cur.includes(part);
+    const parts = cur.split(' ').filter(Boolean);
+    const next = has ? parts.filter((p) => p !== part) : [...parts, part];
+    updateNode(
+      primaryNode.id,
+      { textDecoration: next.join(' ') as typeof primaryNode.textDecoration },
+      true,
+    );
+  };
+
+  return (
+    <>
+      {/* Top-Left Board Pill */}
+      <div className="floating-bar top-left">
+        <button
+          className={`icon-btn ${sidebarOpen ? 'active' : ''}`}
+          title={`Boards (${formatKeybinding(kb.toggleSidebar)})`}
+          onClick={() => setSidebarOpen(!sidebarOpen)}
+        >
+          <Menu size={16} />
+        </button>
+        <span className="board-title">{activeBoardId || 'Slate'}</span>
+        <span className={`save-dot ${saveStatus}`} title={`Status: ${saveStatus}`} />
+      </div>
+
+      {/* Top-Center Tool Palette */}
+      <div className="floating-stack top-center">
+        <div className="floating-bar">
+          <button
+            className={`icon-btn ${tool === 'select' ? 'active' : ''}`}
+            title={`Select / Pan (${formatKeybinding(kb.toolSelect)})`}
+            onClick={() => {
+              setTool('select');
+              setShapesOpen(false);
+            }}
+          >
+            <MousePointer2 size={16} />
+          </button>
+
+          <div className="popover-anchor">
+            <button
+              className={`icon-btn ${tool === 'shapes' ? 'active' : ''} ${tool === 'shapes' && toolLocked ? 'tool-locked' : ''}`}
+              title={`Shapes (${formatKeybinding(kb.toolShapes)}) — double-click to keep active`}
+              onClick={() => {
+                if (tool === 'shapes') {
+                  setShapesOpen((v) => !v);
+                } else {
+                  setTool('shapes', false);
+                  setShapesOpen(true);
+                }
+              }}
+              onDoubleClick={() => {
+                setTool('shapes', !toolLocked);
+                setShapesOpen(false);
+              }}
+            >
+              <Shapes size={16} />
+            </button>
+            {shapesOpen && (
+              <div className="shape-popover">
+                {SHAPE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.kind}
+                    className={`shape-opt ${activeShapeKind === opt.kind ? 'active' : ''}`}
+                    title={opt.label}
+                    onClick={() => {
+                      setActiveShapeKind(opt.kind);
+                      setShapesOpen(false);
+                    }}
+                  >
+                    {opt.icon}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            className={`icon-btn ${tool === 'pen' ? 'active' : ''}`}
+            title={`Pen (${formatKeybinding(kb.toolPen)})`}
+            onClick={() => {
+              setTool('pen');
+              setShapesOpen(false);
+            }}
+          >
+            <Pencil size={16} />
+          </button>
+
+          <button
+            className={`icon-btn ${tool === 'highlighter' ? 'active' : ''}`}
+            title={`Highlighter (${formatKeybinding(kb.toolHighlighter)})`}
+            onClick={() => {
+              setTool('highlighter');
+              setStrokeColor(settings.defaultHighlighterColor);
+              setShapesOpen(false);
+            }}
+          >
+            <Highlighter size={16} />
+          </button>
+
+          <button
+            className={`icon-btn ${tool === 'eraser' ? 'active' : ''}`}
+            title={`Eraser (${formatKeybinding(kb.toolEraser)})`}
+            onClick={() => {
+              setTool('eraser');
+              setShapesOpen(false);
+            }}
+          >
+            <Eraser size={16} />
+          </button>
+
+          <button
+            className={`icon-btn ${tool === 'text' ? 'active' : ''} ${tool === 'text' && toolLocked ? 'tool-locked' : ''}`}
+            title={`Plain Text (${formatKeybinding(kb.toolText)}) — double-click to keep active`}
+            onClick={() => {
+              setTool('text', false);
+              setShapesOpen(false);
+            }}
+            onDoubleClick={() => {
+              setTool('text', !toolLocked);
+              setShapesOpen(false);
+            }}
+          >
+            <Type size={16} />
+          </button>
+
+          <button
+            className={`icon-btn ${tool === 'arrow' ? 'active' : ''} ${tool === 'arrow' && toolLocked ? 'tool-locked' : ''}`}
+            title={`Smart Arrow (${formatKeybinding(kb.toolArrow)}) — double-click to keep active`}
+            onClick={() => {
+              setTool('arrow', false);
+              setShapesOpen(false);
+            }}
+            onDoubleClick={() => {
+              setTool('arrow', !toolLocked);
+              setShapesOpen(false);
+            }}
+          >
+            <ArrowUpRight size={16} />
+          </button>
+
+          <div className="divider" />
+
+          <button
+            className="icon-btn"
+            title={`Insert Image (${formatKeybinding(kb.insertImage)})`}
+            onClick={() => void handleInsertImages()}
+          >
+            <ImagePlus size={16} />
+          </button>
+          <button
+            className="icon-btn"
+            title={`Insert Local File Card (${formatKeybinding(kb.insertFile)})`}
+            onClick={() => void handleInsertFiles()}
+          >
+            <FilePlus size={16} />
+          </button>
+          <button
+            className="icon-btn"
+            title={`Insert Local Folder Card (${formatKeybinding(kb.insertFolder)})`}
+            onClick={() => void handleInsertFolder()}
+          >
+            <FolderPlus size={16} />
+          </button>
+          <button
+            className="icon-btn"
+            title="Insert Web or Board Link"
+            onClick={() => setLinkModalOpen(true)}
+          >
+            <Link2 size={16} />
+          </button>
+
+          <div className="divider" />
+
+          <button
+            className="icon-btn"
+            title={`Undo (${formatKeybinding(kb.undo)})`}
+            disabled={pastLen === 0}
+            onClick={undo}
+          >
+            <Undo2 size={16} />
+          </button>
+          <button
+            className="icon-btn"
+            title={`Redo (${formatKeybinding(kb.redo)})`}
+            disabled={futureLen === 0}
+            onClick={redo}
+          >
+            <Redo2 size={16} />
+          </button>
+
+          {selectedIds.length > 0 && (
+            <>
+              <div className="divider" />
+              <button
+                className="icon-btn"
+                title={`Duplicate (${formatKeybinding(kb.duplicate)})`}
+                onClick={duplicateSelected}
+              >
+                <Copy size={16} />
+              </button>
+              <button
+                className="icon-btn danger"
+                title={`Delete (${formatKeybinding(kb.delete)})`}
+                onClick={deleteSelected}
+              >
+                <Trash2 size={16} />
+              </button>
+            </>
+          )}
+        </div>
+
+        {/* Contextual Pill: Pen / Highlighter */}
+        {showDrawBar && (
+          <div className="floating-bar sub-bar">
+            {STROKE_COLORS.map((c) => (
+              <button
+                key={c}
+                className={`swatch ${strokeColor === c ? 'selected' : ''}`}
+                style={{ background: c }}
+                onClick={() => setStrokeColor(c)}
+              />
+            ))}
+            {docColors.length > 0 && (
+              <>
+                <div className="divider" />
+                <span className="sub-label">Board</span>
+                {docColors.slice(0, 5).map((c) => (
+                  <button
+                    key={`doc-${c}`}
+                    className={`swatch sm ${strokeColor === c ? 'selected' : ''}`}
+                    style={{ background: c }}
+                    title={`On This Board: ${c}`}
+                    onClick={() => setStrokeColor(c)}
+                  />
+                ))}
+              </>
+            )}
+            <div className="divider" />
+            {STROKE_WIDTHS.map((w) => (
+              <button
+                key={w}
+                className={`width-btn ${strokeWidth === w ? 'active' : ''}`}
+                title={`${w}px`}
+                onClick={() => setStrokeWidth(w)}
+              >
+                <span style={{ width: Math.min(14, w + 2), height: Math.min(14, w + 2) }} />
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Contextual Pill: Rich Text Formatting */}
+        {showTextBar && primaryNode && (
+          <div
+            className="floating-bar sub-bar text-sub-bar"
+            onMouseDown={(e) => {
+              if (
+                e.target instanceof HTMLInputElement ||
+                e.target instanceof HTMLSelectElement
+              ) {
+                return;
+              }
+              e.preventDefault();
+            }}
+          >
+            <select
+              className="mini-select"
+              title="Quick Style Preset"
+              value=""
+              onChange={(e) => {
+                const v = e.target.value as 'heading' | 'subheading' | 'body' | '';
+                if (v) applyTextPreset(v);
+              }}
+            >
+              <option value="" disabled>
+                Style
+              </option>
+              <option value="heading">Heading (32)</option>
+              <option value="subheading">Subheading (22)</option>
+              <option value="body">Body (16)</option>
+            </select>
+
+            <select
+              className="mini-select"
+              title="Font Family"
+              value={primaryNode.fontFamily || 'sans'}
+              onChange={(e) =>
+                updateTextNode({ fontFamily: e.target.value as FontFamilyKey }, true)
+              }
+            >
+              {Object.entries(FONT_FAMILIES).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+
+            <div className="font-size-stepper">
+              <button
+                className="mini-pill-btn"
+                title="Smaller"
+                onClick={() =>
+                  updateTextNode(
+                    { fontSize: Math.max(8, (primaryNode.fontSize || 16) - 2) },
+                    true,
+                  )
+                }
+              >
+                -
+              </button>
+              <input
+                type="number"
+                min={8}
+                max={200}
+                className="font-size-input"
+                list="slate-font-sizes"
+                title="Font size (px)"
+                value={Math.round(primaryNode.fontSize || 16)}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (Number.isFinite(val) && val >= 8 && val <= 200) {
+                    updateTextNode({ fontSize: Math.round(val) }, true);
+                  }
+                }}
+              />
+              <datalist id="slate-font-sizes">
+                {FONT_SIZES.map((sz) => (
+                  <option key={sz} value={sz} />
+                ))}
+              </datalist>
+              <button
+                className="mini-pill-btn"
+                title="Larger"
+                onClick={() =>
+                  updateTextNode(
+                    { fontSize: Math.min(200, (primaryNode.fontSize || 16) + 2) },
+                    true,
+                  )
+                }
+              >
+                +
+              </button>
+            </div>
+
+            <div className="divider" />
+
+            <button
+              className={`mini-icon-btn ${primaryNode.fontWeight === 'bold' ? 'active' : ''}`}
+              title="Bold"
+              onClick={() =>
+                updateTextNode(
+                  { fontWeight: primaryNode.fontWeight === 'bold' ? 'normal' : 'bold' },
+                  true,
+                )
+              }
+            >
+              <Bold size={13} />
+            </button>
+            <button
+              className={`mini-icon-btn ${primaryNode.fontStyle === 'italic' ? 'active' : ''}`}
+              title="Italic"
+              onClick={() =>
+                updateTextNode(
+                  { fontStyle: primaryNode.fontStyle === 'italic' ? 'normal' : 'italic' },
+                  true,
+                )
+              }
+            >
+              <Italic size={13} />
+            </button>
+            <button
+              className={`mini-icon-btn ${(primaryNode.textDecoration || '').includes('underline') ? 'active' : ''}`}
+              title="Underline"
+              onClick={() => toggleDecoration('underline')}
+            >
+              <Underline size={13} />
+            </button>
+            <button
+              className={`mini-icon-btn ${(primaryNode.textDecoration || '').includes('line-through') ? 'active' : ''}`}
+              title="Strikethrough"
+              onClick={() => toggleDecoration('line-through')}
+            >
+              <Strikethrough size={13} />
+            </button>
+            <button
+              className={`mini-pill-btn ${(primaryNode.textCase || 'normal') !== 'normal' ? 'active' : ''}`}
+              title={`Text Case: ${primaryNode.textCase || 'normal'} (click to cycle)`}
+              onClick={cycleTextCase}
+            >
+              {primaryNode.textCase === 'upper'
+                ? 'AA'
+                : primaryNode.textCase === 'title'
+                  ? 'Aa'
+                  : 'aA'}
+            </button>
+            <button
+              className="mini-icon-btn"
+              title="Cycle List (Bullet / Numbered / Plain)"
+              onClick={() =>
+                updateTextNode({ text: cycleListFormat(primaryNode.text || '') }, true)
+              }
+            >
+              <List size={13} />
+            </button>
+
+            <div className="divider" />
+
+            <button
+              className={`mini-icon-btn ${(primaryNode.textAlign || 'left') === 'left' ? 'active' : ''}`}
+              title="Align Left"
+              onClick={() => updateNode(primaryNode.id, { textAlign: 'left' }, true)}
+            >
+              <AlignLeft size={13} />
+            </button>
+            <button
+              className={`mini-icon-btn ${primaryNode.textAlign === 'center' ? 'active' : ''}`}
+              title="Align Center"
+              onClick={() => updateNode(primaryNode.id, { textAlign: 'center' }, true)}
+            >
+              <AlignCenter size={13} />
+            </button>
+            <button
+              className={`mini-icon-btn ${primaryNode.textAlign === 'right' ? 'active' : ''}`}
+              title="Align Right"
+              onClick={() => updateNode(primaryNode.id, { textAlign: 'right' }, true)}
+            >
+              <AlignRight size={13} />
+            </button>
+
+            {isShapeType(primaryNode.type) && (
+              <>
+                <div className="divider" />
+                <button
+                  className={`mini-icon-btn ${primaryNode.verticalAlign === 'top' ? 'active' : ''}`}
+                  title="Vertical Align Top"
+                  onClick={() => updateNode(primaryNode.id, { verticalAlign: 'top' }, true)}
+                >
+                  <AlignStartHorizontal size={13} />
+                </button>
+                <button
+                  className={`mini-icon-btn ${(primaryNode.verticalAlign || 'middle') === 'middle' ? 'active' : ''}`}
+                  title="Vertical Align Middle"
+                  onClick={() => updateNode(primaryNode.id, { verticalAlign: 'middle' }, true)}
+                >
+                  <AlignCenterHorizontal size={13} />
+                </button>
+                <button
+                  className={`mini-icon-btn ${primaryNode.verticalAlign === 'bottom' ? 'active' : ''}`}
+                  title="Vertical Align Bottom"
+                  onClick={() => updateNode(primaryNode.id, { verticalAlign: 'bottom' }, true)}
+                >
+                  <AlignEndHorizontal size={13} />
+                </button>
+              </>
+            )}
+
+            <div className="divider" />
+
+            <div className="popover-anchor">
+              <button
+                className={`mini-pill-btn ${spacingOpen ? 'active' : ''}`}
+                title="Line Height & Letter Spacing"
+                onClick={() => setSpacingOpen((v) => !v)}
+              >
+                <SlidersHorizontal size={12} style={{ verticalAlign: 'middle', marginRight: 3 }} />
+                Spacing
+              </button>
+              {spacingOpen && (
+                <div
+                  className="spacing-popover"
+                  onMouseDown={(e) => e.stopPropagation()}
+                >
+                  <div className="spacing-row">
+                    <span>Line height</span>
+                    <span className="spacing-val">
+                      {(primaryNode.lineHeight ?? 1.38).toFixed(2)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.8}
+                    max={2.5}
+                    step={0.05}
+                    className="spacing-slider"
+                    value={primaryNode.lineHeight ?? 1.38}
+                    onChange={(e) =>
+                      updateTextNode({ lineHeight: Number(e.target.value) }, false)
+                    }
+                  />
+                  <div className="spacing-row">
+                    <span>Letter spacing</span>
+                    <span className="spacing-val">
+                      {(primaryNode.letterSpacing ?? 0).toFixed(1)}px
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-5}
+                    max={20}
+                    step={0.5}
+                    className="spacing-slider"
+                    value={primaryNode.letterSpacing ?? 0}
+                    onChange={(e) =>
+                      updateTextNode({ letterSpacing: Number(e.target.value) }, false)
+                    }
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="divider" />
+
+            {STROKE_COLORS.slice(0, 6).map((c) => (
+              <button
+                key={c}
+                className={`swatch sm ${(primaryNode.textColor || '#f1f5f9') === c ? 'selected' : ''}`}
+                style={{ background: c }}
+                title={`Text color ${c}`}
+                onClick={() => updateNode(primaryNode.id, { textColor: c }, true)}
+              />
+            ))}
+
+            {primaryNode.type === 'text' && (
+              <>
+                <div className="divider" />
+                <button
+                  className={`mini-pill-btn ${primaryNode.hasBackground ? 'active' : ''}`}
+                  title="Toggle Background Pill"
+                  onClick={() =>
+                    updateTextNode(
+                      {
+                        hasBackground: !primaryNode.hasBackground,
+                        color: primaryNode.color || '#1b1f27',
+                      },
+                      true,
+                    )
+                  }
+                >
+                  Bg
+                </button>
+                {primaryNode.hasBackground && (
+                  <>
+                    {FILL_COLORS.slice(0, 5).map((c) => (
+                      <button
+                        key={`tbg-${c}`}
+                        className={`swatch sm ${(primaryNode.color || '#1b1f27') === c ? 'selected' : ''}`}
+                        style={{ background: c }}
+                        title={`Background ${c}`}
+                        onClick={() => updateNode(primaryNode.id, { color: c }, true)}
+                      />
+                    ))}
+                    <input
+                      type="range"
+                      min={0.15}
+                      max={1}
+                      step={0.05}
+                      className="mini-slider"
+                      title="Background Opacity"
+                      value={primaryNode.bgOpacity ?? 1}
+                      onChange={(e) =>
+                        updateNode(primaryNode.id, { bgOpacity: Number(e.target.value) }, false)
+                      }
+                    />
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Contextual Pill: Shape Styling */}
+        {showShapeBar && primaryNode && (
+          <div className="floating-bar sub-bar">
+            <span className="sub-label">Fill</span>
+            {FILL_COLORS.slice(0, 6).map((c) => (
+              <button
+                key={c}
+                className={`swatch sm ${c === 'transparent' ? 'transparent-swatch' : ''} ${(primaryNode.color || '#1b1f27') === c ? 'selected' : ''}`}
+                style={c === 'transparent' ? undefined : { background: c }}
+                title={c === 'transparent' ? 'No Fill' : c}
+                onClick={() => updateNode(primaryNode.id, { color: c }, true)}
+              />
+            ))}
+            <div className="divider" />
+            <span className="sub-label">Border</span>
+            {STROKE_COLORS.slice(0, 6).map((c) => (
+              <button
+                key={c}
+                className={`swatch sm ${(primaryNode.strokeColor || '#60a5fa') === c ? 'selected' : ''}`}
+                style={{ background: c }}
+                onClick={() => updateNode(primaryNode.id, { strokeColor: c }, true)}
+              />
+            ))}
+            {docColors.length > 0 && (
+              <>
+                <div className="divider" />
+                <span className="sub-label">Board</span>
+                {docColors.slice(0, 4).map((c) => (
+                  <button
+                    key={`sdoc-${c}`}
+                    className={`swatch sm ${primaryNode.color === c ? 'selected' : ''}`}
+                    style={{ background: c }}
+                    title={`On This Board (Fill): ${c}`}
+                    onClick={() => updateNode(primaryNode.id, { color: c }, true)}
+                  />
+                ))}
+              </>
+            )}
+            <div className="divider" />
+            {[1, 2, 4].map((w) => (
+              <button
+                key={w}
+                className={`mini-pill-btn ${(primaryNode.strokeWidth ?? 2) === w ? 'active' : ''}`}
+                onClick={() => updateNode(primaryNode.id, { strokeWidth: w }, true)}
+              >
+                {w}px
+              </button>
+            ))}
+            <button
+              className={`mini-pill-btn ${primaryNode.strokeStyle === 'dashed' ? 'active' : ''}`}
+              onClick={() =>
+                updateNode(
+                  primaryNode.id,
+                  { strokeStyle: primaryNode.strokeStyle === 'dashed' ? 'solid' : 'dashed' },
+                  true,
+                )
+              }
+            >
+              Dash
+            </button>
+            <div className="divider" />
+            <input
+              type="range"
+              min={0.15}
+              max={1}
+              step={0.05}
+              className="mini-slider"
+              title="Opacity"
+              value={primaryNode.opacity ?? 1}
+              onChange={(e) =>
+                updateNode(primaryNode.id, { opacity: Number(e.target.value) }, false)
+              }
+            />
+          </div>
+        )}
+
+        {/* Contextual Pill: Arrow / Connector */}
+        {showArrowBar && (
+          <div className="floating-bar sub-bar">
+            {(['straight', 'curved', 'elbow'] as EdgeLineStyle[]).map((ls) => {
+              const active = primaryEdge
+                ? (primaryEdge.lineStyle || 'straight') === ls
+                : settings.defaultConnectorStyle === ls;
+              return (
+                <button
+                  key={ls}
+                  className={`mini-pill-btn ${active ? 'active' : ''}`}
+                  onClick={() => {
+                    if (primaryEdge) updateEdge(primaryEdge.id, { lineStyle: ls }, true);
+                    else useSlateStore.getState().updateSettings({ defaultConnectorStyle: ls });
+                  }}
+                >
+                  {ls[0].toUpperCase() + ls.slice(1)}
+                </button>
+              );
+            })}
+
+            {primaryEdge && (
+              <>
+                <div className="divider" />
+                {(['none', 'end', 'both'] as ArrowHeadMode[]).map((hm) => (
+                  <button
+                    key={hm}
+                    className={`mini-pill-btn ${(primaryEdge.arrowHead || 'end') === hm ? 'active' : ''}`}
+                    onClick={() => updateEdge(primaryEdge.id, { arrowHead: hm }, true)}
+                  >
+                    {hm === 'none' ? '—' : hm === 'end' ? '→' : '↔'}
+                  </button>
+                ))}
+                <button
+                  className={`mini-pill-btn ${primaryEdge.strokeStyle === 'dashed' ? 'active' : ''}`}
+                  onClick={() =>
+                    updateEdge(
+                      primaryEdge.id,
+                      { strokeStyle: primaryEdge.strokeStyle === 'dashed' ? 'solid' : 'dashed' },
+                      true,
+                    )
+                  }
+                >
+                  Dash
+                </button>
+                <div className="divider" />
+                {STROKE_COLORS.slice(0, 6).map((c) => (
+                  <button
+                    key={c}
+                    className={`swatch sm ${(primaryEdge.color || '#94a3b8') === c ? 'selected' : ''}`}
+                    style={{ background: c }}
+                    onClick={() => updateEdge(primaryEdge.id, { color: c }, true)}
+                  />
+                ))}
+                <div className="divider" />
+                {[2, 3.5, 6].map((w) => (
+                  <button
+                    key={w}
+                    className={`mini-pill-btn ${(primaryEdge.strokeWidth ?? 2.5) === w ? 'active' : ''}`}
+                    onClick={() => updateEdge(primaryEdge.id, { strokeWidth: w }, true)}
+                  >
+                    {w}
+                  </button>
+                ))}
+              </>
+            )}
+          </div>
+        )}
+        {/* Contextual Pill: Align & Distribute (2+ items) */}
+        {showAlignBar && (
+          <div className="floating-bar sub-bar">
+            <span className="sub-label">Align</span>
+            <button className="mini-icon-btn" title="Align Left" onClick={() => alignSelected('left')}>
+              <AlignStartVertical size={14} />
+            </button>
+            <button className="mini-icon-btn" title="Align Center Horizontally" onClick={() => alignSelected('center-h')}>
+              <AlignCenterVertical size={14} />
+            </button>
+            <button className="mini-icon-btn" title="Align Right" onClick={() => alignSelected('right')}>
+              <AlignEndVertical size={14} />
+            </button>
+            <button className="mini-icon-btn" title="Align Top" onClick={() => alignSelected('top')}>
+              <AlignStartHorizontal size={14} />
+            </button>
+            <button className="mini-icon-btn" title="Align Center Vertically" onClick={() => alignSelected('center-v')}>
+              <AlignCenterHorizontal size={14} />
+            </button>
+            <button className="mini-icon-btn" title="Align Bottom" onClick={() => alignSelected('bottom')}>
+              <AlignEndHorizontal size={14} />
+            </button>
+            {unlockedSelectedNodes.length >= 3 && (
+              <>
+                <div className="divider" />
+                <button
+                  className="mini-icon-btn"
+                  title="Distribute Horizontally"
+                  onClick={() => distributeSelected('h')}
+                >
+                  <AlignHorizontalDistributeCenter size={14} />
+                </button>
+                <button
+                  className="mini-icon-btn"
+                  title="Distribute Vertically"
+                  onClick={() => distributeSelected('v')}
+                >
+                  <AlignVerticalDistributeCenter size={14} />
+                </button>
+                <div className="divider" />
+                <button
+                  className="mini-pill-btn active"
+                  title="Tidy Up (uniform spacing & alignment)"
+                  onClick={tidyUpSelected}
+                >
+                  <Sparkles size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                  Tidy Up
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Contextual Pill: Image Corner Radius & Crop */}
+        {showImageBar && primaryNode && (
+          <div className="floating-bar sub-bar">
+            <button
+              className="mini-pill-btn"
+              title="Crop Image (or double-click image)"
+              onClick={() => setCroppingNodeId(primaryNode.id)}
+            >
+              <Crop size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+              Crop
+            </button>
+            <div className="divider" />
+            <span className="sub-label">Radius</span>
+            <input
+              type="range"
+              min={0}
+              max={48}
+              step={2}
+              className="mini-slider"
+              value={primaryNode.cornerRadius ?? 8}
+              onChange={(e) =>
+                updateNode(primaryNode.id, { cornerRadius: Number(e.target.value) }, false)
+              }
+            />
+          </div>
+        )}
+
+        {/* Contextual Pill: Selected Drawing Strokes */}
+        {showStrokeBar && (
+          <div className="floating-bar sub-bar">
+            <span className="sub-label">Stroke</span>
+            {STROKE_COLORS.map((c) => (
+              <button
+                key={`selst-${c}`}
+                className={`swatch sm ${selectedStrokes[0]?.color === c ? 'selected' : ''}`}
+                style={{ background: c }}
+                title={`Stroke color ${c}`}
+                onClick={() => updateSelectedStrokes({ color: c }, true)}
+              />
+            ))}
+            <div className="divider" />
+            {STROKE_WIDTHS.map((w) => (
+              <button
+                key={`selw-${w}`}
+                className={`width-btn ${Math.round(selectedStrokes[0]?.strokeWidth ?? 3) === w ? 'active' : ''}`}
+                title={`${w}px`}
+                onClick={() => updateSelectedStrokes({ strokeWidth: w }, true)}
+              >
+                <span style={{ width: Math.min(14, w + 2), height: Math.min(14, w + 2) }} />
+              </button>
+            ))}
+            <div className="divider" />
+            <span className="sub-label">Opacity</span>
+            <input
+              type="range"
+              min={0.1}
+              max={1}
+              step={0.05}
+              className="mini-slider"
+              title="Stroke Opacity"
+              value={selectedStrokes[0]?.opacity ?? 1}
+              onChange={(e) =>
+                updateSelectedStrokes({ opacity: Number(e.target.value) }, false)
+              }
+            />
+          </div>
+        )}
+
+        {/* Contextual Pill: Unlock Locked Item */}
+        {showUnlockBar && (
+          <div className="floating-bar sub-bar">
+            <button
+              className="mini-pill-btn active"
+              title={`Unlock (${formatKeybinding(kb.toggleLock)})`}
+              onClick={toggleLockSelected}
+            >
+              <Unlock size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+              Unlock
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom-Left Compact Grid Toggle */}
+      <div className="floating-bar bottom-left">
+        <button
+          className={`icon-btn ${settings.gridStyle !== 'off' ? 'active' : ''}`}
+          title={`Grid: ${settings.gridStyle} (${formatKeybinding(kb.toggleGrid)})`}
+          onClick={toggleGrid}
+        >
+          <Grid3X3 size={15} />
+        </button>
+      </div>
+
+      {/* Bottom-Right Subtle Zoom Pill */}
+      <div className="floating-bar bottom-right zoom-pill">
+        <button
+          className="icon-btn sm"
+          title={`Zoom Out (${formatKeybinding(kb.zoomOut)})`}
+          onClick={() => zoomBy(0.85)}
+        >
+          <Minus size={14} />
+        </button>
+        <button
+          className="zoom-readout"
+          title={`Reset View (${formatKeybinding(kb.resetView)})`}
+          onClick={resetViewport}
+        >
+          {Math.round(viewport.scale * 100)}%
+        </button>
+        <button
+          className="icon-btn sm"
+          title={`Zoom In (${formatKeybinding(kb.zoomIn)})`}
+          onClick={() => zoomBy(1.18)}
+        >
+          <Plus size={14} />
+        </button>
+        <div className="divider" />
+        <button
+          className="mini-pill-btn"
+          title={`Zoom to Fit (${formatKeybinding(kb.zoomFitAll)})`}
+          onClick={() => zoomToFit(false)}
+        >
+          <Maximize2 size={12} style={{ verticalAlign: 'middle', marginRight: 3 }} />
+          Fit
+        </button>
+        <div className="divider" />
+        <button
+          className={`icon-btn sm ${minimapOpen ? 'active' : ''}`}
+          title="Toggle Mini-Map"
+          onClick={() => setMinimapOpen(!minimapOpen)}
+        >
+          <MapIcon size={14} />
+        </button>
+      </div>
+    </>
+  );
+};

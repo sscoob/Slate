@@ -1,0 +1,107 @@
+import React, { useRef } from 'react';
+import { computeBoundsForItems } from '../geometry';
+import { useSlateStore } from '../store';
+
+const MAP_W = 196;
+const MAP_H = 128;
+
+export const MiniMap: React.FC = () => {
+  const open = useSlateStore((s) => s.minimapOpen);
+  const nodes = useSlateStore((s) => s.nodes);
+  const edges = useSlateStore((s) => s.edges);
+  const strokes = useSlateStore((s) => s.strokes);
+  const viewport = useSlateStore((s) => s.viewport);
+  const setViewport = useSlateStore((s) => s.setViewport);
+  const draggingRef = useRef(false);
+
+  if (!open) return null;
+
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const contentBounds = computeBoundsForItems(nodes, edges, strokes, nodeMap);
+
+  const vpWorldX = -viewport.x / viewport.scale;
+  const vpWorldY = -viewport.y / viewport.scale;
+  const vpWorldW = window.innerWidth / viewport.scale;
+  const vpWorldH = window.innerHeight / viewport.scale;
+
+  const minX = Math.min(contentBounds ? contentBounds.x - 160 : -400, vpWorldX - 80);
+  const minY = Math.min(contentBounds ? contentBounds.y - 160 : -300, vpWorldY - 80);
+  const maxX = Math.max(
+    contentBounds ? contentBounds.x + contentBounds.width + 160 : 1200,
+    vpWorldX + vpWorldW + 80,
+  );
+  const maxY = Math.max(
+    contentBounds ? contentBounds.y + contentBounds.height + 160 : 900,
+    vpWorldY + vpWorldH + 80,
+  );
+
+  const worldW = Math.max(1, maxX - minX);
+  const worldH = Math.max(1, maxY - minY);
+  const mapScale = Math.min((MAP_W - 12) / worldW, (MAP_H - 12) / worldH);
+  const offX = (MAP_W - worldW * mapScale) / 2;
+  const offY = (MAP_H - worldH * mapScale) / 2;
+
+  const toMapX = (wx: number) => offX + (wx - minX) * mapScale;
+  const toMapY = (wy: number) => offY + (wy - minY) * mapScale;
+
+  const navigateFromClient = (clientX: number, clientY: number, rect: DOMRect) => {
+    const mx = clientX - rect.left;
+    const my = clientY - rect.top;
+    const targetWorldX = minX + (mx - offX) / mapScale;
+    const targetWorldY = minY + (my - offY) / mapScale;
+    setViewport({
+      ...viewport,
+      x: Math.round(window.innerWidth / 2 - targetWorldX * viewport.scale),
+      y: Math.round(window.innerHeight / 2 - targetWorldY * viewport.scale),
+    });
+  };
+
+  return (
+    <div
+      className="minimap-panel"
+      onMouseDown={(e) => {
+        draggingRef.current = true;
+        navigateFromClient(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect());
+      }}
+      onMouseMove={(e) => {
+        if (!draggingRef.current) return;
+        navigateFromClient(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect());
+      }}
+      onMouseUp={() => {
+        draggingRef.current = false;
+      }}
+      onMouseLeave={() => {
+        draggingRef.current = false;
+      }}
+    >
+      <svg width={MAP_W} height={MAP_H}>
+        {nodes.map((n) => (
+          <rect
+            key={n.id}
+            x={toMapX(n.x)}
+            y={toMapY(n.y)}
+            width={Math.max(3, n.width * mapScale)}
+            height={Math.max(2, n.height * mapScale)}
+            rx={1.5}
+            fill={
+              n.type === 'section'
+                ? 'rgba(148, 163, 184, 0.14)'
+                : n.strokeColor || '#60a5fa'
+            }
+            opacity={n.type === 'section' ? 0.8 : 0.7}
+          />
+        ))}
+        <rect
+          x={toMapX(vpWorldX)}
+          y={toMapY(vpWorldY)}
+          width={Math.max(10, vpWorldW * mapScale)}
+          height={Math.max(8, vpWorldH * mapScale)}
+          fill="rgba(56, 189, 248, 0.12)"
+          stroke="var(--accent)"
+          strokeWidth={1.3}
+          rx={2}
+        />
+      </svg>
+    </div>
+  );
+};

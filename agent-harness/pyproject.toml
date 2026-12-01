@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cli-anything-slate"
+version = "1.0.0"
+description = "CLI-Anything agent harness for Slate desktop digital whiteboard"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "click>=8.0",
+    "prompt-toolkit>=3.0",
+    "pillow>=10.0",
+]
+
+[project.scripts]
+cli-anything-slate = "cli_anything.slate.slate_cli:main"
+
+[tool.setuptools.packages.find]
+include = ["cli_anything.*"]
+
+[tool.setuptools.package-data]
+"cli_anything.slate" = ["skills/*.md"]

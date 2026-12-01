@@ -1,0 +1,1406 @@
+import { create } from 'zustand';
+import {
+  alignNodes,
+  clampUiScale,
+  cloneClipboardItems,
+  computeBoundsForItems,
+  computeQuickFlowTarget,
+  distributeNodes,
+  normalizeStroke,
+  tidyUpNodes,
+} from './geometry';
+import { ipc } from './ipc';
+import {
+  DEFAULT_KEYBINDINGS,
+  DEFAULT_SETTINGS,
+  type AlignMode,
+  type AnchorSide,
+  type BoardDocument,
+  type BoardMeta,
+  type CanvasEdge,
+  type CanvasNode,
+  type ClipboardPayload,
+  type CopiedStyle,
+  type ShapeKind,
+  type SlateSettings,
+  type Stroke,
+  type Tool,
+  type Viewport,
+} from './types';
+
+interface Snapshot {
+  nodes: CanvasNode[];
+  edges: CanvasEdge[];
+  strokes: Stroke[];
+}
+
+export interface ContextMenuState {
+  x: number;
+  y: number;
+  worldX: number;
+  worldY: number;
+  targetId: string | null;
+}
+
+export type StagePngExporter = (opts: {
+  selectionOnly: boolean;
+  transparentBg: boolean;
+}) => string | null;
+
+let registeredStageExporter: StagePngExporter | null = null;
+export function registerStageExporter(fn: StagePngExporter | null) {
+  registeredStageExporter = fn;
+}
+export function exportStageToPngDataUrl(opts: {
+  selectionOnly: boolean;
+  transparentBg: boolean;
+}): string | null {
+  return registeredStageExporter ? registeredStageExporter(opts) : null;
+}
+
+interface SlateState {
+  boards: BoardMeta[];
+  activeBoardId: string | null;
+  storageDir: string;
+  saveStatus: 'saved' | 'saving' | 'error';
+  settings: SlateSettings;
+
+  nodes: CanvasNode[];
+  edges: CanvasEdge[];
+  strokes: Stroke[];
+  viewport: Viewport;
+
+  past: Snapshot[];
+  future: Snapshot[];
+
+  tool: Tool;
+  toolLocked: boolean;
+  activeShapeKind: ShapeKind;
+  strokeColor: string;
+  strokeWidth: number;
+  cardColor: string;
+
+  selectedIds: string[];
+  editingNodeId: string | null;
+  editingEdgeId: string | null;
+  croppingNodeId: string | null;
+  pulseNodeId: string | null;
+  sidebarOpen: boolean;
+  linkModalOpen: boolean;
+  settingsOpen: boolean;
+  shortcutsOpen: boolean;
+  exportModalOpen: boolean;
+  commandPaletteOpen: boolean;
+  minimapOpen: boolean;
+  contextMenu: ContextMenuState | null;
+  toast: string | null;
+  pendingExternalReload: boolean;
+
+  copiedStyle: CopiedStyle | null;
+  formatPainterActive: boolean;
+  powerDupOrigin: { ids: string[]; baseX: number; baseY: number; dx: number; dy: number } | null;
+
+  clipboard: ClipboardPayload | null;
+  lastCursorWorld: { x: number; y: number } | null;
+  lastPasteCursor: { x: number; y: number } | null;
+  pasteCountAtCursor: number;
+
+  init: () => Promise<void>;
+  refreshBoardsFromDisk: () => Promise<void>;
+  reloadActiveBoardFromDisk: () => Promise<void>;
+  reloadSettingsFromDisk: () => Promise<void>;
+  selectBoard: (boardId: string) => Promise<void>;
+  createNewBoard: (name?: string) => Promise<void>;
+  renameActiveBoard: (boardId: string, newName: string) => Promise<void>;
+  deleteBoardById: (boardId: string) => Promise<void>;
+
+  updateSettings: (patch: Partial<SlateSettings>) => void;
+  resetKeybindings: () => void;
+
+  setTool: (tool: Tool, locked?: boolean) => void;
+  setActiveShapeKind: (kind: ShapeKind, locked?: boolean) => void;
+  setStrokeColor: (color: string) => void;
+  setStrokeWidth: (width: number) => void;
+  setCardColor: (color: string) => void;
+  toggleGrid: () => void;
+  setSidebarOpen: (open: boolean) => void;
+  setLinkModalOpen: (open: boolean) => void;
+  setSettingsOpen: (open: boolean) => void;
+  setShortcutsOpen: (open: boolean) => void;
+  setExportModalOpen: (open: boolean) => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  setMinimapOpen: (open: boolean) => void;
+  setCroppingNodeId: (id: string | null) => void;
+  setContextMenu: (menu: ContextMenuState | null) => void;
+  setLastCursorWorld: (pt: { x: number; y: number } | null) => void;
+  setViewport: (vp: Viewport) => void;
+  animateViewportTo: (vp: Viewport) => void;
+  resetViewport: () => void;
+  zoomBy: (factor: number, center?: { x: number; y: number }) => void;
+  zoomToFit: (selectionOnly: boolean) => void;
+  jumpToNode: (nodeId: string) => void;
+  setSelectedIds: (ids: string[]) => void;
+  expandGroupSelection: (ids: string[]) => string[];
+  selectAllUnlocked: () => void;
+  setEditingNodeId: (id: string | null) => void;
+  setEditingEdgeId: (id: string | null) => void;
+  showToast: (msg: string) => void;
+
+  pushHistory: () => void;
+  undo: () => void;
+  redo: () => void;
+
+  addNode: (node: CanvasNode) => void;
+  updateNode: (id: string, patch: Partial<CanvasNode>, recordHistory?: boolean) => void;
+  updateSelectedNodes: (patch: Partial<CanvasNode>, recordHistory?: boolean) => void;
+  addEdge: (edge: CanvasEdge) => void;
+  updateEdge: (id: string, patch: Partial<CanvasEdge>, recordHistory?: boolean) => void;
+  addStroke: (stroke: Stroke) => void;
+  updateStroke: (id: string, patch: Partial<Stroke>, recordHistory?: boolean) => void;
+  updateSelectedStrokes: (patch: Partial<Stroke>, recordHistory?: boolean) => void;
+  removeStroke: (id: string) => void;
+  applyLiveTransform: (
+    nodesPatch: Map<string, Partial<CanvasNode>>,
+    strokesPatch: Map<string, Partial<Stroke>>,
+  ) => void;
+  commitTransform: () => void;
+
+  moveSelectionBy: (dx: number, dy: number, recordHistory?: boolean) => void;
+  nudgeSelected: (dx: number, dy: number) => void;
+  cloneSelectionForAltDrag: () => string[];
+
+  copySelection: () => boolean;
+  cutSelection: () => boolean;
+  pasteFromInternalClipboard: (targetWorld?: { x: number; y: number } | null) => boolean;
+
+  groupSelected: () => void;
+  ungroupSelected: () => void;
+  alignSelected: (mode: AlignMode) => void;
+  distributeSelected: (axis: 'h' | 'v') => void;
+  tidyUpSelected: () => void;
+  quickFlowSpawn: (sourceId: string, side: Exclude<AnchorSide, 'auto'>) => void;
+  copyStyleFromSelection: (activatePainter?: boolean) => boolean;
+  applyCopiedStyleTo: (ids: string[]) => boolean;
+  setFormatPainterActive: (active: boolean) => void;
+  recordAltDragOrigin: (ids: string[], dx: number, dy: number) => void;
+
+  bringSelectedForward: () => void;
+  sendSelectedBackward: () => void;
+  bringSelectedToFront: () => void;
+  sendSelectedToBack: () => void;
+  toggleLockSelected: () => void;
+  deleteSelected: () => void;
+  duplicateSelected: () => void;
+
+  flushSaveNow: () => Promise<void>;
+}
+
+const MAX_HISTORY = 80;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let pulseTimer: ReturnType<typeof setTimeout> | null = null;
+let viewportAnimFrame: number | null = null;
+let lastNudgeTime = 0;
+
+export function makeId(prefix = 'id'): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function cloneSnapshot(state: Pick<SlateState, 'nodes' | 'edges' | 'strokes'>): Snapshot {
+  return {
+    nodes: state.nodes.map((n) => ({ ...n })),
+    edges: state.edges.map((e) => ({
+      ...e,
+      fromPoint: e.fromPoint ? ([...e.fromPoint] as [number, number]) : undefined,
+      toPoint: e.toPoint ? ([...e.toPoint] as [number, number]) : undefined,
+    })),
+    strokes: state.strokes.map((s) => ({ ...s, points: [...s.points] })),
+  };
+}
+
+function serializeBoard(
+  state: Pick<SlateState, 'nodes' | 'edges' | 'strokes' | 'viewport'>,
+): string {
+  const doc: BoardDocument = {
+    nodes: state.nodes,
+    edges: state.edges,
+    slate: {
+      strokes: state.strokes,
+      viewport: state.viewport,
+    },
+  };
+  return JSON.stringify(doc, null, 2);
+}
+
+function parseBoard(raw: string): {
+  nodes: CanvasNode[];
+  edges: CanvasEdge[];
+  strokes: Stroke[];
+  viewport: Viewport;
+} {
+  try {
+    const parsed = JSON.parse(raw) as Partial<BoardDocument>;
+    return {
+      nodes: Array.isArray(parsed.nodes) ? parsed.nodes : [],
+      edges: Array.isArray(parsed.edges) ? parsed.edges : [],
+      strokes: Array.isArray(parsed.slate?.strokes)
+        ? parsed.slate.strokes.map(normalizeStroke)
+        : [],
+      viewport:
+        parsed.slate?.viewport && typeof parsed.slate.viewport.scale === 'number'
+          ? parsed.slate.viewport
+          : { x: 0, y: 0, scale: 1 },
+    };
+  } catch {
+    return { nodes: [], edges: [], strokes: [], viewport: { x: 0, y: 0, scale: 1 } };
+  }
+}
+
+function mergeSettings(raw: string): SlateSettings {
+  try {
+    const parsed = JSON.parse(raw) as Partial<SlateSettings>;
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      uiScale: clampUiScale(parsed.uiScale ?? DEFAULT_SETTINGS.uiScale),
+      keybindings: {
+        ...DEFAULT_KEYBINDINGS,
+        ...(parsed.keybindings || {}),
+      },
+    };
+  } catch {
+    return { ...DEFAULT_SETTINGS, keybindings: { ...DEFAULT_KEYBINDINGS } };
+  }
+}
+
+function applyThemeVars(settings: SlateSettings) {
+  const root = document.documentElement;
+  root.style.setProperty('--accent', settings.accentColor);
+  root.style.setProperty('--bg', settings.canvasBg);
+  root.style.setProperty('--ui-scale', String(clampUiScale(settings.uiScale)));
+}
+
+export const useSlateStore = create<SlateState>((set, get) => {
+  const scheduleSave = () => {
+    const { activeBoardId, settings } = get();
+    if (!activeBoardId) return;
+    set({ saveStatus: 'saving' });
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      void get().flushSaveNow();
+    }, Math.max(150, settings.autosaveDebounceMs || 600));
+  };
+
+  return {
+    boards: [],
+    activeBoardId: null,
+    storageDir: '',
+    saveStatus: 'saved',
+    settings: { ...DEFAULT_SETTINGS, keybindings: { ...DEFAULT_KEYBINDINGS } },
+
+    nodes: [],
+    edges: [],
+    strokes: [],
+    viewport: { x: 0, y: 0, scale: 1 },
+
+    past: [],
+    future: [],
+
+    tool: 'select',
+    toolLocked: false,
+    activeShapeKind: 'rect',
+    strokeColor: DEFAULT_SETTINGS.defaultPenColor,
+    strokeWidth: DEFAULT_SETTINGS.defaultPenWidth,
+    cardColor: DEFAULT_SETTINGS.defaultShapeFill,
+
+    selectedIds: [],
+    editingNodeId: null,
+    editingEdgeId: null,
+    croppingNodeId: null,
+    pulseNodeId: null,
+    sidebarOpen: false,
+    linkModalOpen: false,
+    settingsOpen: false,
+    shortcutsOpen: false,
+    exportModalOpen: false,
+    commandPaletteOpen: false,
+    minimapOpen: false,
+    contextMenu: null,
+    toast: null,
+    pendingExternalReload: false,
+
+    copiedStyle: null,
+    formatPainterActive: false,
+    powerDupOrigin: null,
+
+    clipboard: null,
+    lastCursorWorld: null,
+    lastPasteCursor: null,
+    pasteCountAtCursor: 0,
+
+    async init() {
+      try {
+        const [storageDir, boards, rawSettings] = await Promise.all([
+          ipc.getStorageDir(),
+          ipc.listBoards(),
+          ipc.loadSettings().catch(() => '{}'),
+        ]);
+        const settings = mergeSettings(rawSettings);
+        applyThemeVars(settings);
+        set({
+          storageDir,
+          boards,
+          settings,
+          strokeColor: settings.defaultPenColor,
+          strokeWidth: settings.defaultPenWidth,
+          cardColor: settings.defaultShapeFill,
+        });
+        if (boards.length > 0) {
+          await get().selectBoard(boards[0].id);
+        }
+      } catch (err) {
+        get().showToast(`Init failed: ${String(err)}`);
+      }
+    },
+
+    async refreshBoardsFromDisk() {
+      try {
+        const boards = await ipc.listBoards();
+        const active = get().activeBoardId;
+        set({ boards });
+        if (active && !boards.some((b) => b.id === active) && boards.length > 0) {
+          await get().selectBoard(boards[0].id);
+        }
+      } catch {
+        // Ignore transient read errors during external atomic rename
+      }
+    },
+
+    async reloadActiveBoardFromDisk() {
+      const s = get();
+      if (!s.activeBoardId) return;
+      if (s.editingNodeId || s.editingEdgeId) {
+        set({ pendingExternalReload: true });
+        return;
+      }
+      try {
+        const raw = await ipc.loadBoard(s.activeBoardId);
+        const data = parseBoard(raw);
+        set({
+          nodes: data.nodes,
+          edges: data.edges,
+          strokes: data.strokes,
+          pendingExternalReload: false,
+          saveStatus: 'saved',
+        });
+      } catch {
+        // Ignore transient errors
+      }
+    },
+
+    async reloadSettingsFromDisk() {
+      try {
+        const raw = await ipc.loadSettings();
+        const settings = mergeSettings(raw);
+        applyThemeVars(settings);
+        set({ settings });
+      } catch {
+        // Ignore transient errors
+      }
+    },
+
+    async selectBoard(boardId: string) {
+      if (get().activeBoardId && get().activeBoardId !== boardId) {
+        await get().flushSaveNow();
+      }
+      try {
+        const raw = await ipc.loadBoard(boardId);
+        const data = parseBoard(raw);
+        set({
+          activeBoardId: boardId,
+          nodes: data.nodes,
+          edges: data.edges,
+          strokes: data.strokes,
+          viewport: data.viewport,
+          past: [],
+          future: [],
+          selectedIds: [],
+          editingNodeId: null,
+          editingEdgeId: null,
+          contextMenu: null,
+          saveStatus: 'saved',
+        });
+      } catch (err) {
+        get().showToast(`Could not open board: ${String(err)}`);
+      }
+    },
+
+    async createNewBoard(name = 'Untitled Board') {
+      await get().flushSaveNow();
+      try {
+        const created = await ipc.createBoard(name);
+        const boards = await ipc.listBoards();
+        set({ boards });
+        await get().selectBoard(created.id);
+      } catch (err) {
+        get().showToast(`Create failed: ${String(err)}`);
+      }
+    },
+
+    async renameActiveBoard(boardId: string, newName: string) {
+      if (!newName.trim()) return;
+      await get().flushSaveNow();
+      try {
+        const renamed = await ipc.renameBoard(boardId, newName.trim());
+        const boards = await ipc.listBoards();
+        set((s) => ({
+          boards,
+          activeBoardId: s.activeBoardId === boardId ? renamed.id : s.activeBoardId,
+        }));
+      } catch (err) {
+        get().showToast(`Rename failed: ${String(err)}`);
+      }
+    },
+
+    async deleteBoardById(boardId: string) {
+      try {
+        if (get().activeBoardId === boardId && saveTimer) {
+          clearTimeout(saveTimer);
+          saveTimer = null;
+        }
+        await ipc.deleteBoard(boardId);
+        const boards = await ipc.listBoards();
+        set({ boards });
+        if (get().activeBoardId === boardId && boards.length > 0) {
+          await get().selectBoard(boards[0].id);
+        }
+      } catch (err) {
+        get().showToast(`Delete failed: ${String(err)}`);
+      }
+    },
+
+    updateSettings(patch) {
+      const next: SlateSettings = {
+        ...get().settings,
+        ...patch,
+        uiScale: clampUiScale(patch.uiScale ?? get().settings.uiScale),
+        keybindings: patch.keybindings
+          ? { ...get().settings.keybindings, ...patch.keybindings }
+          : get().settings.keybindings,
+      };
+      applyThemeVars(next);
+      set({ settings: next });
+      ipc.saveSettings(JSON.stringify(next, null, 2)).catch((err) =>
+        get().showToast(`Settings save failed: ${String(err)}`),
+      );
+    },
+
+    resetKeybindings() {
+      get().updateSettings({ keybindings: { ...DEFAULT_KEYBINDINGS } });
+    },
+
+    setTool: (tool, locked = false) =>
+      set({
+        tool,
+        toolLocked: locked,
+        editingNodeId: null,
+        editingEdgeId: null,
+        contextMenu: null,
+      }),
+
+    setActiveShapeKind: (activeShapeKind, locked = false) =>
+      set({ activeShapeKind, tool: 'shapes', toolLocked: locked }),
+
+    setStrokeColor: (strokeColor) => set({ strokeColor }),
+    setStrokeWidth: (strokeWidth) => set({ strokeWidth }),
+    setCardColor: (cardColor) => set({ cardColor }),
+
+    toggleGrid: () => {
+      const cur = get().settings.gridStyle;
+      const next = cur === 'off' ? 'dots' : cur === 'dots' ? 'lines' : 'off';
+      get().updateSettings({ gridStyle: next });
+    },
+
+    setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
+    setLinkModalOpen: (linkModalOpen) => set({ linkModalOpen }),
+    setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+    setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
+    setExportModalOpen: (exportModalOpen) => set({ exportModalOpen }),
+    setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+    setMinimapOpen: (minimapOpen) => set({ minimapOpen }),
+    setCroppingNodeId: (croppingNodeId) => set({ croppingNodeId }),
+    setContextMenu: (contextMenu) => set({ contextMenu }),
+    setLastCursorWorld: (lastCursorWorld) => set({ lastCursorWorld }),
+
+    setViewport: (viewport) => {
+      if (viewportAnimFrame !== null) {
+        cancelAnimationFrame(viewportAnimFrame);
+        viewportAnimFrame = null;
+      }
+      set({ viewport });
+      scheduleSave();
+    },
+
+    animateViewportTo: (target) => {
+      if (viewportAnimFrame !== null) {
+        cancelAnimationFrame(viewportAnimFrame);
+        viewportAnimFrame = null;
+      }
+      const start = { ...get().viewport };
+      const t0 = performance.now();
+      const duration = 180;
+      const step = (now: number) => {
+        const raw = Math.min(1, (now - t0) / duration);
+        const ease = 1 - (1 - raw) ** 3;
+        const next: Viewport = {
+          x: start.x + (target.x - start.x) * ease,
+          y: start.y + (target.y - start.y) * ease,
+          scale: start.scale + (target.scale - start.scale) * ease,
+        };
+        set({ viewport: next });
+        if (raw < 1) {
+          viewportAnimFrame = requestAnimationFrame(step);
+        } else {
+          viewportAnimFrame = null;
+          scheduleSave();
+        }
+      };
+      viewportAnimFrame = requestAnimationFrame(step);
+    },
+
+    resetViewport: () => {
+      get().animateViewportTo({ x: 0, y: 0, scale: 1 });
+    },
+
+    zoomBy: (factor, center) => {
+      const vp = get().viewport;
+      const newScale = Math.min(5, Math.max(0.1, vp.scale * factor));
+      const cx = center ? center.x : window.innerWidth / 2;
+      const cy = center ? center.y : window.innerHeight / 2;
+      const worldX = (cx - vp.x) / vp.scale;
+      const worldY = (cy - vp.y) / vp.scale;
+      get().setViewport({
+        scale: newScale,
+        x: cx - worldX * newScale,
+        y: cy - worldY * newScale,
+      });
+    },
+
+    zoomToFit: (selectionOnly) => {
+      const s = get();
+      const selSet = new Set(s.selectedIds);
+      const nodeMap = new Map(s.nodes.map((n) => [n.id, n]));
+      const targetNodes = selectionOnly
+        ? s.nodes.filter((n) => selSet.has(n.id))
+        : s.nodes;
+      const targetEdges = selectionOnly
+        ? s.edges.filter((e) => selSet.has(e.id))
+        : s.edges;
+      const targetStrokes = selectionOnly
+        ? s.strokes.filter((st) => selSet.has(st.id))
+        : s.strokes;
+
+      const bounds = computeBoundsForItems(
+        targetNodes,
+        targetEdges,
+        targetStrokes,
+        nodeMap,
+      );
+      if (!bounds) {
+        get().resetViewport();
+        return;
+      }
+
+      const pad = 96;
+      const availW = Math.max(200, window.innerWidth - pad * 2);
+      const availH = Math.max(200, window.innerHeight - pad * 2);
+      const scale = Math.min(
+        2,
+        Math.max(0.1, Math.min(availW / bounds.width, availH / bounds.height)),
+      );
+      const cx = bounds.x + bounds.width / 2;
+      const cy = bounds.y + bounds.height / 2;
+      get().animateViewportTo({
+        scale,
+        x: Math.round(window.innerWidth / 2 - cx * scale),
+        y: Math.round(window.innerHeight / 2 - cy * scale),
+      });
+    },
+
+    jumpToNode: (nodeId) => {
+      const node = get().nodes.find((n) => n.id === nodeId);
+      if (!node) return;
+      const targetScale = Math.max(0.8, Math.min(1.5, get().viewport.scale));
+      const cx = node.x + node.width / 2;
+      const cy = node.y + node.height / 2;
+      set({ selectedIds: [node.id], pulseNodeId: node.id });
+      if (pulseTimer) clearTimeout(pulseTimer);
+      pulseTimer = setTimeout(() => set({ pulseNodeId: null }), 1200);
+      get().animateViewportTo({
+        scale: targetScale,
+        x: Math.round(window.innerWidth / 2 - cx * targetScale),
+        y: Math.round(window.innerHeight / 2 - cy * targetScale),
+      });
+    },
+
+    setSelectedIds: (selectedIds) => {
+      const cur = get().powerDupOrigin;
+      const keepChain =
+        cur &&
+        selectedIds.length === cur.ids.length &&
+        selectedIds.every((id) => cur.ids.includes(id));
+      set({ selectedIds, powerDupOrigin: keepChain ? cur : null });
+    },
+
+    expandGroupSelection: (ids) => {
+      const s = get();
+      const idSet = new Set(ids);
+      const groupIds = new Set<string>();
+      for (const n of s.nodes) if (idSet.has(n.id) && n.groupId) groupIds.add(n.groupId);
+      for (const st of s.strokes) if (idSet.has(st.id) && st.groupId) groupIds.add(st.groupId);
+      for (const e of s.edges) if (idSet.has(e.id) && e.groupId) groupIds.add(e.groupId);
+      if (groupIds.size === 0) return ids;
+      const expanded = new Set(ids);
+      for (const n of s.nodes) if (n.groupId && groupIds.has(n.groupId)) expanded.add(n.id);
+      for (const st of s.strokes) if (st.groupId && groupIds.has(st.groupId)) expanded.add(st.id);
+      for (const e of s.edges) if (e.groupId && groupIds.has(e.groupId)) expanded.add(e.id);
+      return Array.from(expanded);
+    },
+
+    selectAllUnlocked: () => {
+      const s = get();
+      const ids = [
+        ...s.nodes.filter((n) => !n.locked).map((n) => n.id),
+        ...s.strokes.filter((st) => !st.locked).map((st) => st.id),
+        ...s.edges.filter((e) => !e.locked).map((e) => e.id),
+      ];
+      set({ selectedIds: ids });
+    },
+
+    setEditingNodeId: (editingNodeId) => {
+      set({ editingNodeId, editingEdgeId: null });
+      if (editingNodeId === null && get().pendingExternalReload) {
+        void get().reloadActiveBoardFromDisk();
+      }
+    },
+    setEditingEdgeId: (editingEdgeId) => {
+      set({ editingEdgeId, editingNodeId: null });
+      if (editingEdgeId === null && get().pendingExternalReload) {
+        void get().reloadActiveBoardFromDisk();
+      }
+    },
+
+    showToast: (msg: string) => {
+      set({ toast: msg });
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => set({ toast: null }), 3000);
+    },
+
+    pushHistory: () => {
+      const s = get();
+      const snap = cloneSnapshot(s);
+      const past = [...s.past.slice(-(MAX_HISTORY - 1)), snap];
+      set({ past, future: [] });
+    },
+
+    undo: () => {
+      const s = get();
+      if (s.past.length === 0) return;
+      const previous = s.past[s.past.length - 1];
+      const current = cloneSnapshot(s);
+      set({
+        nodes: previous.nodes,
+        edges: previous.edges,
+        strokes: previous.strokes,
+        past: s.past.slice(0, -1),
+        future: [current, ...s.future.slice(0, MAX_HISTORY - 1)],
+        selectedIds: [],
+        editingNodeId: null,
+        editingEdgeId: null,
+      });
+      scheduleSave();
+    },
+
+    redo: () => {
+      const s = get();
+      if (s.future.length === 0) return;
+      const next = s.future[0];
+      const current = cloneSnapshot(s);
+      set({
+        nodes: next.nodes,
+        edges: next.edges,
+        strokes: next.strokes,
+        past: [...s.past, current],
+        future: s.future.slice(1),
+        selectedIds: [],
+        editingNodeId: null,
+        editingEdgeId: null,
+      });
+      scheduleSave();
+    },
+
+    addNode: (node) => {
+      get().pushHistory();
+      set((s) => ({
+        nodes: node.type === 'section' ? [node, ...s.nodes] : [...s.nodes, node],
+      }));
+      scheduleSave();
+    },
+
+    updateNode: (id, patch, recordHistory = false) => {
+      if (recordHistory) get().pushHistory();
+      set((s) => ({
+        nodes: s.nodes.map((n) => (n.id === id ? { ...n, ...patch } : n)),
+      }));
+      scheduleSave();
+    },
+
+    updateSelectedNodes: (patch, recordHistory = true) => {
+      const idSet = new Set(get().selectedIds);
+      if (idSet.size === 0) return;
+      if (recordHistory) get().pushHistory();
+      set((s) => ({
+        nodes: s.nodes.map((n) => (idSet.has(n.id) ? { ...n, ...patch } : n)),
+      }));
+      scheduleSave();
+    },
+
+    addEdge: (edge) => {
+      get().pushHistory();
+      set((s) => ({ edges: [...s.edges, edge] }));
+      scheduleSave();
+    },
+
+    updateEdge: (id, patch, recordHistory = false) => {
+      if (recordHistory) get().pushHistory();
+      set((s) => ({
+        edges: s.edges.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+      }));
+      scheduleSave();
+    },
+
+    addStroke: (stroke) => {
+      get().pushHistory();
+      set((s) => ({ strokes: [...s.strokes, normalizeStroke(stroke)] }));
+      scheduleSave();
+    },
+
+    updateStroke: (id, patch, recordHistory = false) => {
+      if (recordHistory) get().pushHistory();
+      set((s) => ({
+        strokes: s.strokes.map((st) => (st.id === id ? { ...st, ...patch } : st)),
+      }));
+      scheduleSave();
+    },
+
+    updateSelectedStrokes: (patch, recordHistory = true) => {
+      const idSet = new Set(get().selectedIds);
+      if (idSet.size === 0) return;
+      if (recordHistory) get().pushHistory();
+      set((s) => ({
+        strokes: s.strokes.map((st) =>
+          idSet.has(st.id) && !st.locked ? { ...st, ...patch } : st,
+        ),
+      }));
+      scheduleSave();
+    },
+
+    removeStroke: (id) => {
+      get().pushHistory();
+      set((s) => ({ strokes: s.strokes.filter((st) => st.id !== id) }));
+      scheduleSave();
+    },
+
+    applyLiveTransform: (nodesPatch, strokesPatch) => {
+      set((s) => ({
+        nodes:
+          nodesPatch.size > 0
+            ? s.nodes.map((n) => {
+                const p = nodesPatch.get(n.id);
+                return p ? { ...n, ...p } : n;
+              })
+            : s.nodes,
+        strokes:
+          strokesPatch.size > 0
+            ? s.strokes.map((st) => {
+                const p = strokesPatch.get(st.id);
+                return p ? { ...st, ...p } : st;
+              })
+            : s.strokes,
+      }));
+    },
+
+    commitTransform: () => {
+      scheduleSave();
+    },
+
+    moveSelectionBy: (dx, dy, recordHistory = false) => {
+      if (dx === 0 && dy === 0) return;
+      const idSet = new Set(get().selectedIds);
+      if (idSet.size === 0) return;
+      if (recordHistory) get().pushHistory();
+      set((s) => ({
+        nodes: s.nodes.map((n) =>
+          idSet.has(n.id) && !n.locked ? { ...n, x: n.x + dx, y: n.y + dy } : n,
+        ),
+        strokes: s.strokes.map((st) =>
+          idSet.has(st.id) && !st.locked
+            ? {
+                ...st,
+                x: (st.x ?? 0) + dx,
+                y: (st.y ?? 0) + dy,
+              }
+            : st,
+        ),
+        edges: s.edges.map((e) => {
+          if (!idSet.has(e.id) || e.locked) return e;
+          return {
+            ...e,
+            fromPoint:
+              !e.fromNode && e.fromPoint
+                ? ([e.fromPoint[0] + dx, e.fromPoint[1] + dy] as [number, number])
+                : e.fromPoint,
+            toPoint:
+              !e.toNode && e.toPoint
+                ? ([e.toPoint[0] + dx, e.toPoint[1] + dy] as [number, number])
+                : e.toPoint,
+          };
+        }),
+      }));
+      scheduleSave();
+    },
+
+    nudgeSelected: (dx, dy) => {
+      const now = Date.now();
+      const record = now - lastNudgeTime > 450;
+      lastNudgeTime = now;
+      get().moveSelectionBy(dx, dy, record);
+    },
+
+    cloneSelectionForAltDrag: () => {
+      const s = get();
+      const idSet = new Set(s.selectedIds);
+      const payload: ClipboardPayload = {
+        nodes: s.nodes.filter((n) => idSet.has(n.id) && !n.locked).map((n) => ({ ...n })),
+        strokes: s.strokes
+          .filter((st) => idSet.has(st.id) && !st.locked)
+          .map((st) => ({ ...st, points: [...st.points] })),
+        edges: s.edges
+          .filter(
+            (e) =>
+              !e.locked &&
+              (idSet.has(e.id) ||
+                (e.fromNode && idSet.has(e.fromNode) && e.toNode && idSet.has(e.toNode))),
+          )
+          .map((e) => ({ ...e })),
+      };
+      if (payload.nodes.length === 0 && payload.strokes.length === 0) return s.selectedIds;
+
+      const cloned = cloneClipboardItems(payload, null, { x: 0, y: 0 }, makeId);
+      get().pushHistory();
+      set((st) => ({
+        nodes: [...st.nodes, ...cloned.nodes],
+        edges: [...st.edges, ...cloned.edges],
+        strokes: [...st.strokes, ...cloned.strokes],
+        selectedIds: cloned.newIds,
+      }));
+      scheduleSave();
+      return cloned.newIds;
+    },
+
+    copySelection: () => {
+      const s = get();
+      const idSet = new Set(s.selectedIds);
+      if (idSet.size === 0) return false;
+
+      const nodes = s.nodes.filter((n) => idSet.has(n.id)).map((n) => ({ ...n }));
+      const strokes = s.strokes
+        .filter((st) => idSet.has(st.id))
+        .map((st) => ({ ...st, points: [...st.points] }));
+      const nodeIds = new Set(nodes.map((n) => n.id));
+      const edges = s.edges
+        .filter(
+          (e) =>
+            idSet.has(e.id) ||
+            (e.fromNode && nodeIds.has(e.fromNode) && e.toNode && nodeIds.has(e.toNode)),
+        )
+        .map((e) => ({
+          ...e,
+          fromPoint: e.fromPoint ? ([...e.fromPoint] as [number, number]) : undefined,
+          toPoint: e.toPoint ? ([...e.toPoint] as [number, number]) : undefined,
+        }));
+
+      if (nodes.length === 0 && strokes.length === 0 && edges.length === 0) return false;
+      set({
+        clipboard: { nodes, edges, strokes },
+        lastPasteCursor: null,
+        pasteCountAtCursor: 0,
+      });
+      return true;
+    },
+
+    cutSelection: () => {
+      const copied = get().copySelection();
+      if (!copied) return false;
+      get().deleteSelected();
+      return true;
+    },
+
+    pasteFromInternalClipboard: (targetWorld) => {
+      const s = get();
+      if (!s.clipboard) return false;
+      const cursor = targetWorld ?? s.lastCursorWorld;
+      const sameCursor =
+        cursor &&
+        s.lastPasteCursor &&
+        Math.hypot(cursor.x - s.lastPasteCursor.x, cursor.y - s.lastPasteCursor.y) < 4;
+      const count = sameCursor ? s.pasteCountAtCursor + 1 : 0;
+      const targetCenter = cursor
+        ? { x: cursor.x + count * 24, y: cursor.y + count * 24 }
+        : null;
+      const cloned = cloneClipboardItems(
+        s.clipboard,
+        targetCenter,
+        { x: (count + 1) * 28, y: (count + 1) * 28 },
+        makeId,
+      );
+      if (cloned.newIds.length === 0) return false;
+
+      get().pushHistory();
+      set((st) => ({
+        nodes: [...st.nodes, ...cloned.nodes],
+        edges: [...st.edges, ...cloned.edges],
+        strokes: [...st.strokes, ...cloned.strokes],
+        selectedIds: cloned.newIds,
+        lastPasteCursor: cursor ? { ...cursor } : null,
+        pasteCountAtCursor: count,
+      }));
+      scheduleSave();
+      return true;
+    },
+
+    groupSelected: () => {
+      const s = get();
+      const idSet = new Set(s.selectedIds);
+      if (idSet.size < 2) return;
+      const gid = makeId('grp');
+      get().pushHistory();
+      set((st) => ({
+        nodes: st.nodes.map((n) => (idSet.has(n.id) ? { ...n, groupId: gid } : n)),
+        strokes: st.strokes.map((k) => (idSet.has(k.id) ? { ...k, groupId: gid } : k)),
+        edges: st.edges.map((e) => (idSet.has(e.id) ? { ...e, groupId: gid } : e)),
+      }));
+      scheduleSave();
+      get().showToast('Grouped selection');
+    },
+
+    ungroupSelected: () => {
+      const s = get();
+      const idSet = new Set(s.selectedIds);
+      if (idSet.size === 0) return;
+      get().pushHistory();
+      set((st) => ({
+        nodes: st.nodes.map((n) => (idSet.has(n.id) ? { ...n, groupId: undefined } : n)),
+        strokes: st.strokes.map((k) => (idSet.has(k.id) ? { ...k, groupId: undefined } : k)),
+        edges: st.edges.map((e) => (idSet.has(e.id) ? { ...e, groupId: undefined } : e)),
+      }));
+      scheduleSave();
+      get().showToast('Ungrouped selection');
+    },
+
+    alignSelected: (mode) => {
+      const s = get();
+      const idSet = new Set(s.selectedIds);
+      const targets = s.nodes.filter((n) => idSet.has(n.id) && !n.locked);
+      if (targets.length < 2) return;
+      const updates = alignNodes(targets, mode);
+      get().pushHistory();
+      set((st) => ({
+        nodes: st.nodes.map((n) => {
+          const u = updates.get(n.id);
+          return u ? { ...n, x: u.x, y: u.y } : n;
+        }),
+      }));
+      scheduleSave();
+    },
+
+    distributeSelected: (axis) => {
+      const s = get();
+      const idSet = new Set(s.selectedIds);
+      const targets = s.nodes.filter((n) => idSet.has(n.id) && !n.locked);
+      if (targets.length < 3) return;
+      const updates = distributeNodes(targets, axis);
+      get().pushHistory();
+      set((st) => ({
+        nodes: st.nodes.map((n) => {
+          const u = updates.get(n.id);
+          return u ? { ...n, x: u.x, y: u.y } : n;
+        }),
+      }));
+      scheduleSave();
+    },
+
+    tidyUpSelected: () => {
+      const s = get();
+      const idSet = new Set(s.selectedIds);
+      const targets = s.nodes.filter((n) => idSet.has(n.id) && !n.locked && n.type !== 'section');
+      if (targets.length < 2) return;
+      const updates = tidyUpNodes(targets, 28);
+      get().pushHistory();
+      set((st) => ({
+        nodes: st.nodes.map((n) => {
+          const u = updates.get(n.id);
+          return u ? { ...n, x: u.x, y: u.y } : n;
+        }),
+      }));
+      scheduleSave();
+      get().showToast('Tidied up selection');
+    },
+
+    quickFlowSpawn: (sourceId, side) => {
+      const s = get();
+      const src = s.nodes.find((n) => n.id === sourceId);
+      if (!src) return;
+      const target = computeQuickFlowTarget(src, side, 88);
+      const newNode: CanvasNode = {
+        ...src,
+        id: makeId(src.type),
+        x: target.x,
+        y: target.y,
+        text: '',
+        locked: false,
+        groupId: undefined,
+      };
+      const newEdge: CanvasEdge = {
+        id: makeId('edge'),
+        fromNode: src.id,
+        fromSide: side,
+        toNode: newNode.id,
+        toSide: target.oppositeSide,
+        color: s.strokeColor,
+        strokeWidth: 2.5,
+        strokeStyle: 'solid',
+        lineStyle: s.settings.defaultConnectorStyle,
+        arrowHead: 'end',
+      };
+      get().pushHistory();
+      set((st) => ({
+        nodes: [...st.nodes, newNode],
+        edges: [...st.edges, newEdge],
+        selectedIds: [newNode.id],
+        editingNodeId: newNode.id,
+        editingEdgeId: null,
+      }));
+      scheduleSave();
+    },
+
+    copyStyleFromSelection: (activatePainter = false) => {
+      const s = get();
+      if (s.selectedIds.length === 0) return false;
+      const id = s.selectedIds[0];
+      const node = s.nodes.find((n) => n.id === id);
+      if (node) {
+        const style: CopiedStyle = {
+          sourceKind: 'node',
+          color: node.color,
+          strokeColor: node.strokeColor,
+          strokeWidth: node.strokeWidth,
+          strokeStyle: node.strokeStyle,
+          opacity: node.opacity,
+          fontSize: node.fontSize,
+          fontFamily: node.fontFamily,
+          fontWeight: node.fontWeight,
+          fontStyle: node.fontStyle,
+          textDecoration: node.textDecoration,
+          textColor: node.textColor,
+          textAlign: node.textAlign,
+          verticalAlign: node.verticalAlign,
+          lineHeight: node.lineHeight,
+          letterSpacing: node.letterSpacing,
+          textCase: node.textCase,
+          hasBackground: node.hasBackground,
+          bgOpacity: node.bgOpacity,
+          cornerRadius: node.cornerRadius,
+        };
+        set({ copiedStyle: style, formatPainterActive: activatePainter });
+        get().showToast(activatePainter ? 'Click an item to apply style' : 'Style copied');
+        return true;
+      }
+      const edge = s.edges.find((e) => e.id === id);
+      if (edge) {
+        const style: CopiedStyle = {
+          sourceKind: 'edge',
+          color: edge.color,
+          strokeWidth: edge.strokeWidth,
+          strokeStyle: edge.strokeStyle,
+          lineStyle: edge.lineStyle,
+          arrowHead: edge.arrowHead,
+        };
+        set({ copiedStyle: style, formatPainterActive: activatePainter });
+        get().showToast(activatePainter ? 'Click a connector to apply style' : 'Connector style copied');
+        return true;
+      }
+      return false;
+    },
+
+    applyCopiedStyleTo: (ids) => {
+      const s = get();
+      const style = s.copiedStyle;
+      if (!style || ids.length === 0) return false;
+      const idSet = new Set(ids);
+      get().pushHistory();
+      if (style.sourceKind === 'node') {
+        set((st) => ({
+          nodes: st.nodes.map((n) =>
+            idSet.has(n.id) && !n.locked
+              ? {
+                  ...n,
+                  color: style.color ?? n.color,
+                  strokeColor: style.strokeColor ?? n.strokeColor,
+                  strokeWidth: style.strokeWidth ?? n.strokeWidth,
+                  strokeStyle: style.strokeStyle ?? n.strokeStyle,
+                  opacity: style.opacity ?? n.opacity,
+                  fontSize: style.fontSize ?? n.fontSize,
+                  fontFamily: style.fontFamily ?? n.fontFamily,
+                  fontWeight: style.fontWeight ?? n.fontWeight,
+                  fontStyle: style.fontStyle ?? n.fontStyle,
+                  textDecoration: style.textDecoration ?? n.textDecoration,
+                  textColor: style.textColor ?? n.textColor,
+                  textAlign: style.textAlign ?? n.textAlign,
+                  verticalAlign: style.verticalAlign ?? n.verticalAlign,
+                  lineHeight: style.lineHeight ?? n.lineHeight,
+                  letterSpacing: style.letterSpacing ?? n.letterSpacing,
+                  textCase: style.textCase ?? n.textCase,
+                  hasBackground: style.hasBackground ?? n.hasBackground,
+                  bgOpacity: style.bgOpacity ?? n.bgOpacity,
+                  cornerRadius: style.cornerRadius ?? n.cornerRadius,
+                }
+              : n,
+          ),
+          formatPainterActive: false,
+        }));
+      } else {
+        set((st) => ({
+          edges: st.edges.map((e) =>
+            idSet.has(e.id) && !e.locked
+              ? {
+                  ...e,
+                  color: style.color ?? e.color,
+                  strokeWidth: style.strokeWidth ?? e.strokeWidth,
+                  strokeStyle: style.strokeStyle ?? e.strokeStyle,
+                  lineStyle: style.lineStyle ?? e.lineStyle,
+                  arrowHead: style.arrowHead ?? e.arrowHead,
+                }
+              : e,
+          ),
+          formatPainterActive: false,
+        }));
+      }
+      scheduleSave();
+      get().showToast('Style applied');
+      return true;
+    },
+
+    setFormatPainterActive: (formatPainterActive) => set({ formatPainterActive }),
+
+    recordAltDragOrigin: (ids, dx, dy) => {
+      const first = get().nodes.find((n) => ids.includes(n.id));
+      if (!first) return;
+      set({
+        powerDupOrigin: {
+          ids,
+          baseX: first.x,
+          baseY: first.y,
+          dx,
+          dy,
+        },
+      });
+    },
+
+    bringSelectedForward: () => {
+      const idSet = new Set(get().selectedIds);
+      if (idSet.size === 0) return;
+      get().pushHistory();
+      set((s) => {
+        const arr = [...s.nodes];
+        for (let i = arr.length - 2; i >= 0; i--) {
+          if (idSet.has(arr[i].id) && !idSet.has(arr[i + 1].id)) {
+            [arr[i], arr[i + 1]] = [arr[i + 1], arr[i]];
+          }
+        }
+        return { nodes: arr };
+      });
+      scheduleSave();
+    },
+
+    sendSelectedBackward: () => {
+      const idSet = new Set(get().selectedIds);
+      if (idSet.size === 0) return;
+      get().pushHistory();
+      set((s) => {
+        const arr = [...s.nodes];
+        for (let i = 1; i < arr.length; i++) {
+          if (idSet.has(arr[i].id) && !idSet.has(arr[i - 1].id)) {
+            [arr[i], arr[i - 1]] = [arr[i - 1], arr[i]];
+          }
+        }
+        return { nodes: arr };
+      });
+      scheduleSave();
+    },
+
+    bringSelectedToFront: () => {
+      const idSet = new Set(get().selectedIds);
+      if (idSet.size === 0) return;
+      get().pushHistory();
+      set((s) => ({
+        nodes: [
+          ...s.nodes.filter((n) => !idSet.has(n.id)),
+          ...s.nodes.filter((n) => idSet.has(n.id)),
+        ],
+        strokes: [
+          ...s.strokes.filter((st) => !idSet.has(st.id)),
+          ...s.strokes.filter((st) => idSet.has(st.id)),
+        ],
+      }));
+      scheduleSave();
+    },
+
+    sendSelectedToBack: () => {
+      const idSet = new Set(get().selectedIds);
+      if (idSet.size === 0) return;
+      get().pushHistory();
+      set((s) => ({
+        nodes: [
+          ...s.nodes.filter((n) => idSet.has(n.id)),
+          ...s.nodes.filter((n) => !idSet.has(n.id)),
+        ],
+        strokes: [
+          ...s.strokes.filter((st) => idSet.has(st.id)),
+          ...s.strokes.filter((st) => !idSet.has(st.id)),
+        ],
+      }));
+      scheduleSave();
+    },
+
+    toggleLockSelected: () => {
+      const idSet = new Set(get().selectedIds);
+      if (idSet.size === 0) return;
+      const s = get();
+      const anyUnlocked =
+        s.nodes.some((n) => idSet.has(n.id) && !n.locked) ||
+        s.strokes.some((st) => idSet.has(st.id) && !st.locked) ||
+        s.edges.some((e) => idSet.has(e.id) && !e.locked);
+      const nextLock = anyUnlocked;
+      get().pushHistory();
+      set((st) => ({
+        nodes: st.nodes.map((n) => (idSet.has(n.id) ? { ...n, locked: nextLock } : n)),
+        strokes: st.strokes.map((k) => (idSet.has(k.id) ? { ...k, locked: nextLock } : k)),
+        edges: st.edges.map((e) => (idSet.has(e.id) ? { ...e, locked: nextLock } : e)),
+      }));
+      scheduleSave();
+    },
+
+    deleteSelected: () => {
+      const { selectedIds, nodes } = get();
+      if (selectedIds.length === 0) return;
+      const idSet = new Set(selectedIds);
+      const deletedNodeIds = new Set(
+        nodes.filter((n) => idSet.has(n.id) && !n.locked).map((n) => n.id),
+      );
+      get().pushHistory();
+      set((s) => ({
+        nodes: s.nodes.filter((n) => !deletedNodeIds.has(n.id)),
+        edges: s.edges.filter(
+          (e) =>
+            (!idSet.has(e.id) || e.locked) &&
+            (!e.fromNode || !deletedNodeIds.has(e.fromNode)) &&
+            (!e.toNode || !deletedNodeIds.has(e.toNode)),
+        ),
+        strokes: s.strokes.filter((st) => !idSet.has(st.id) || st.locked),
+        selectedIds: [],
+        editingNodeId: null,
+        editingEdgeId: null,
+        croppingNodeId: null,
+        powerDupOrigin: null,
+      }));
+      scheduleSave();
+    },
+
+    duplicateSelected: () => {
+      const s = get();
+      const idSet = new Set(s.selectedIds);
+      const selNodes = s.nodes.filter((n) => idSet.has(n.id));
+      const selStrokes = s.strokes.filter((st) => idSet.has(st.id));
+      const selNodeIds = new Set(selNodes.map((n) => n.id));
+      const selEdges = s.edges.filter(
+        (e) =>
+          idSet.has(e.id) ||
+          (e.fromNode && selNodeIds.has(e.fromNode) && e.toNode && selNodeIds.has(e.toNode)),
+      );
+      if (selNodes.length === 0 && selStrokes.length === 0 && selEdges.length === 0) return;
+
+      // Power Duplicate: reuse user's exact (dx, dy) if they moved/nudged since last duplicate
+      let dx = 28;
+      let dy = 28;
+      const chain = s.powerDupOrigin;
+      if (
+        chain &&
+        selNodes.length > 0 &&
+        s.selectedIds.length === chain.ids.length &&
+        s.selectedIds.every((id) => chain.ids.includes(id))
+      ) {
+        const movedDx = selNodes[0].x - chain.baseX;
+        const movedDy = selNodes[0].y - chain.baseY;
+        if (Math.abs(movedDx) > 1 || Math.abs(movedDy) > 1) {
+          dx = movedDx;
+          dy = movedDy;
+        } else {
+          dx = chain.dx;
+          dy = chain.dy;
+        }
+      }
+
+      const cloned = cloneClipboardItems(
+        {
+          nodes: selNodes.map((n) => ({ ...n })),
+          edges: selEdges.map((e) => ({ ...e })),
+          strokes: selStrokes.map((st) => ({ ...st, points: [...st.points] })),
+        },
+        null,
+        { x: dx, y: dy },
+        makeId,
+      );
+      if (cloned.newIds.length === 0) return;
+
+      get().pushHistory();
+      const firstClone = cloned.nodes[0];
+      set((st) => ({
+        nodes: [...st.nodes, ...cloned.nodes],
+        edges: [...st.edges, ...cloned.edges],
+        strokes: [...st.strokes, ...cloned.strokes],
+        selectedIds: cloned.newIds,
+        powerDupOrigin: firstClone
+          ? { ids: cloned.newIds, baseX: firstClone.x, baseY: firstClone.y, dx, dy }
+          : null,
+      }));
+      scheduleSave();
+    },
+
+    async flushSaveNow() {
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+      const s = get();
+      if (!s.activeBoardId) return;
+      try {
+        await ipc.saveBoard(s.activeBoardId, serializeBoard(s));
+        set({ saveStatus: 'saved' });
+      } catch (err) {
+        set({ saveStatus: 'error' });
+        get().showToast(`Save failed: ${String(err)}`);
+      }
+    },
+  };
+});

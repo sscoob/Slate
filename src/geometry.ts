@@ -1,0 +1,1575 @@
+import type {
+  AlignMode,
+  AnchorSide,
+  CanvasEdge,
+  CanvasNode,
+  ClipboardPayload,
+  Stroke,
+  Tool,
+} from './types';
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface RectBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface AnchorHandle {
+  nodeId: string;
+  side: Exclude<AnchorSide, 'auto'>;
+  x: number;
+  y: number;
+}
+
+export interface AlignmentGuide {
+  orientation: 'v' | 'h';
+  pos: number;
+  start: number;
+  end: number;
+}
+
+export function clampUiScale(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 1;
+  return Math.max(0.85, Math.min(1.5, Math.round(n * 100) / 100));
+}
+
+export function localToWorld(
+  originX: number,
+  originY: number,
+  rotDeg: number,
+  lx: number,
+  ly: number,
+): Point {
+  if (!rotDeg) return { x: originX + lx, y: originY + ly };
+  const rad = (rotDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return {
+    x: originX + lx * cos - ly * sin,
+    y: originY + lx * sin + ly * cos,
+  };
+}
+
+export function worldToLocal(
+  originX: number,
+  originY: number,
+  rotDeg: number,
+  wx: number,
+  wy: number,
+): Point {
+  const dx = wx - originX;
+  const dy = wy - originY;
+  if (!rotDeg) return { x: dx, y: dy };
+  const rad = (rotDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return {
+    x: dx * cos + dy * sin,
+    y: -dx * sin + dy * cos,
+  };
+}
+
+export function getRotatedCorners(
+  box: { x: number; y: number; width: number; height: number; rotation?: number },
+): [Point, Point, Point, Point] {
+  const rot = box.rotation || 0;
+  return [
+    localToWorld(box.x, box.y, rot, 0, 0),
+    localToWorld(box.x, box.y, rot, box.width, 0),
+    localToWorld(box.x, box.y, rot, box.width, box.height),
+    localToWorld(box.x, box.y, rot, 0, box.height),
+  ];
+}
+
+export function getRotatedAABB(
+  box: { x: number; y: number; width: number; height: number; rotation?: number },
+): RectBox {
+  const corners = getRotatedCorners(box);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const c of corners) {
+    if (c.x < minX) minX = c.x;
+    if (c.x > maxX) maxX = c.x;
+    if (c.y < minY) minY = c.y;
+    if (c.y > maxY) maxY = c.y;
+  }
+  return {
+    x: minX,
+    y: minY,
+    width: Math.max(1, maxX - minX),
+    height: Math.max(1, maxY - minY),
+  };
+}
+
+export function getNodeCenter(n: CanvasNode): Point {
+  return localToWorld(n.x, n.y, n.rotation || 0, n.width / 2, n.height / 2);
+}
+
+export function getNodeAnchors(n: CanvasNode): AnchorHandle[] {
+  const rot = n.rotation || 0;
+  const raw: { side: Exclude<AnchorSide, 'auto'>; lx: number; ly: number }[] = [
+    { side: 'top', lx: n.width / 2, ly: 0 },
+    { side: 'right', lx: n.width, ly: n.height / 2 },
+    { side: 'bottom', lx: n.width / 2, ly: n.height },
+    { side: 'left', lx: 0, ly: n.height / 2 },
+  ];
+  return raw.map((a) => {
+    const p = localToWorld(n.x, n.y, rot, a.lx, a.ly);
+    return { nodeId: n.id, side: a.side, x: p.x, y: p.y };
+  });
+}
+
+export function getNodeAnchorPoint(
+  n: CanvasNode,
+  side: AnchorSide | undefined,
+  toward: Point,
+): { point: Point; resolvedSide: Exclude<AnchorSide, 'auto'> } {
+  const anchors = getNodeAnchors(n);
+  if (side && side !== 'auto') {
+    const found = anchors.find((a) => a.side === side);
+    if (found) return { point: { x: found.x, y: found.y }, resolvedSide: found.side };
+  }
+
+  // Dynamic closest-perimeter snapping to outer edge in node-local rotated space
+  const rot = n.rotation || 0;
+  const localT = worldToLocal(n.x, n.y, rot, toward.x, toward.y);
+  const hw = Math.max(1, n.width / 2);
+  const hh = Math.max(1, n.height / 2);
+  const dx = localT.x - hw;
+  const dy = localT.y - hh;
+
+  let lx: number;
+  let ly: number;
+  if (n.type === 'circle') {
+    const angle = Math.atan2(dy, dx);
+    lx = hw + hw * Math.cos(angle);
+    ly = hh + hh * Math.sin(angle);
+  } else if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) {
+    lx = n.width;
+    ly = hh;
+  } else {
+    const scale = Math.min(
+      Math.abs(dx) > 0.001 ? hw / Math.abs(dx) : Infinity,
+      Math.abs(dy) > 0.001 ? hh / Math.abs(dy) : Infinity,
+    );
+    lx = hw + dx * scale;
+    ly = hh + dy * scale;
+  }
+
+  const worldPt = localToWorld(n.x, n.y, rot, lx, ly);
+  const resolvedSide: Exclude<AnchorSide, 'auto'> =
+    Math.abs(dx / hw) >= Math.abs(dy / hh)
+      ? dx >= 0
+        ? 'right'
+        : 'left'
+      : dy >= 0
+        ? 'bottom'
+        : 'top';
+  return { point: worldPt, resolvedSide };
+}
+
+export function findMagneticAnchor(
+  wx: number,
+  wy: number,
+  nodes: CanvasNode[],
+  snapRadius: number,
+  excludeNodeId?: string,
+): { nodeId: string; side: AnchorSide; x: number; y: number } | null {
+  let best: { nodeId: string; side: AnchorSide; x: number; y: number; dist: number } | null = null;
+
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const n = nodes[i];
+    if (n.id === excludeNodeId) continue;
+
+    // First check the 4 cardinal edge midpoints with magnetic snap
+    for (const a of getNodeAnchors(n)) {
+      const dist = Math.hypot(wx - a.x, wy - a.y);
+      if (dist <= snapRadius && (!best || dist < best.dist)) {
+        best = { nodeId: n.id, side: a.side, x: a.x, y: a.y, dist };
+      }
+    }
+
+    // If pointer is inside the rotated node body, snap to nearest outer perimeter
+    if (!best) {
+      const localP = worldToLocal(n.x, n.y, n.rotation || 0, wx, wy);
+      if (
+        localP.x >= -6 &&
+        localP.x <= n.width + 6 &&
+        localP.y >= -6 &&
+        localP.y <= n.height + 6
+      ) {
+        const perim = getNodeAnchorPoint(n, 'auto', { x: wx, y: wy });
+        return {
+          nodeId: n.id,
+          side: perim.resolvedSide,
+          x: perim.point.x,
+          y: perim.point.y,
+        };
+      }
+    }
+  }
+
+  const found = best as { nodeId: string; side: AnchorSide; x: number; y: number; dist: number } | null;
+  return found ? { nodeId: found.nodeId, side: found.side, x: found.x, y: found.y } : null;
+}
+
+function sideNormal(side: Exclude<AnchorSide, 'auto'>): Point {
+  switch (side) {
+    case 'top':
+      return { x: 0, y: -1 };
+    case 'right':
+      return { x: 1, y: 0 };
+    case 'bottom':
+      return { x: 0, y: 1 };
+    case 'left':
+      return { x: -1, y: 0 };
+  }
+}
+
+export interface ComputedEdge {
+  points: number[];
+  start: Point;
+  end: Point;
+  mid: Point;
+}
+
+export function computeEdgeGeometry(
+  edge: CanvasEdge,
+  nodeMap: Map<string, CanvasNode>,
+): ComputedEdge | null {
+  const fromNode = edge.fromNode ? nodeMap.get(edge.fromNode) : undefined;
+  const toNode = edge.toNode ? nodeMap.get(edge.toNode) : undefined;
+
+  const roughFrom: Point | null = fromNode
+    ? getNodeCenter(fromNode)
+    : edge.fromPoint
+      ? { x: edge.fromPoint[0], y: edge.fromPoint[1] }
+      : null;
+  const roughTo: Point | null = toNode
+    ? getNodeCenter(toNode)
+    : edge.toPoint
+      ? { x: edge.toPoint[0], y: edge.toPoint[1] }
+      : null;
+  if (!roughFrom || !roughTo) return null;
+
+  const startRes = fromNode
+    ? getNodeAnchorPoint(fromNode, edge.fromSide, roughTo)
+    : { point: roughFrom, resolvedSide: 'right' as const };
+  const endRes = toNode
+    ? getNodeAnchorPoint(toNode, edge.toSide, startRes.point)
+    : { point: roughTo, resolvedSide: 'left' as const };
+
+  const start = startRes.point;
+  const end = endRes.point;
+  const style = edge.lineStyle || 'straight';
+
+  if (style === 'curved') {
+    const dist = Math.hypot(end.x - start.x, end.y - start.y);
+    const offset = Math.min(160, Math.max(40, dist * 0.35));
+    const n1 = fromNode
+      ? sideNormal(startRes.resolvedSide)
+      : { x: (end.x - start.x) / (dist || 1), y: 0 };
+    const n2 = toNode
+      ? sideNormal(endRes.resolvedSide)
+      : { x: (start.x - end.x) / (dist || 1), y: 0 };
+
+    const cp1 = { x: start.x + n1.x * offset, y: start.y + n1.y * offset };
+    const cp2 = { x: end.x + n2.x * offset, y: end.y + n2.y * offset };
+
+    const pts: number[] = [];
+    const steps = 22;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const mt = 1 - t;
+      const x =
+        mt * mt * mt * start.x +
+        3 * mt * mt * t * cp1.x +
+        3 * mt * t * t * cp2.x +
+        t * t * t * end.x;
+      const y =
+        mt * mt * mt * start.y +
+        3 * mt * mt * t * cp1.y +
+        3 * mt * t * t * cp2.y +
+        t * t * t * end.y;
+      pts.push(x, y);
+    }
+    const midIdx = Math.floor(steps / 2) * 2;
+    return { points: pts, start, end, mid: { x: pts[midIdx], y: pts[midIdx + 1] } };
+  }
+
+  if (style === 'elbow') {
+    const stub = 24;
+    const n1 = fromNode ? sideNormal(startRes.resolvedSide) : { x: 1, y: 0 };
+    const n2 = toNode ? sideNormal(endRes.resolvedSide) : { x: -1, y: 0 };
+    const p1 = { x: start.x + n1.x * stub, y: start.y + n1.y * stub };
+    const p2 = { x: end.x + n2.x * stub, y: end.y + n2.y * stub };
+
+    const horizFirst = Math.abs(n1.x) > 0;
+    const pts = horizFirst
+      ? [
+          start.x,
+          start.y,
+          p1.x,
+          p1.y,
+          (p1.x + p2.x) / 2,
+          p1.y,
+          (p1.x + p2.x) / 2,
+          p2.y,
+          p2.x,
+          p2.y,
+          end.x,
+          end.y,
+        ]
+      : [
+          start.x,
+          start.y,
+          p1.x,
+          p1.y,
+          p1.x,
+          (p1.y + p2.y) / 2,
+          p2.x,
+          (p1.y + p2.y) / 2,
+          p2.x,
+          p2.y,
+          end.x,
+          end.y,
+        ];
+    const mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+    return { points: pts, start, end, mid };
+  }
+
+  return {
+    points: [start.x, start.y, end.x, end.y],
+    start,
+    end,
+    mid: { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 },
+  };
+}
+
+export function normalizeStroke(stroke: Stroke): Stroke {
+  const pts = stroke.points;
+  if (pts.length < 2) {
+    return {
+      ...stroke,
+      x: stroke.x ?? 0,
+      y: stroke.y ?? 0,
+      width: stroke.width ?? 10,
+      height: stroke.height ?? 10,
+      points: [...pts],
+    };
+  }
+  // Already normalized? Ensure width/height are present
+  if (typeof stroke.x === 'number' && typeof stroke.y === 'number') {
+    if (typeof stroke.width === 'number' && typeof stroke.height === 'number') {
+      return stroke;
+    }
+    let maxX = 1;
+    let maxY = 1;
+    for (let i = 0; i < pts.length; i += 2) {
+      if (pts[i] > maxX) maxX = pts[i];
+      if (pts[i + 1] > maxY) maxY = pts[i + 1];
+    }
+    return {
+      ...stroke,
+      width: Math.max(8, Math.ceil(maxX)),
+      height: Math.max(8, Math.ceil(maxY)),
+    };
+  }
+  // Legacy world-coordinate stroke -> migrate cleanly to local origin + relative points
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < pts.length; i += 2) {
+    if (pts[i] < minX) minX = pts[i];
+    if (pts[i] > maxX) maxX = pts[i];
+    if (pts[i + 1] < minY) minY = pts[i + 1];
+    if (pts[i + 1] > maxY) maxY = pts[i + 1];
+  }
+  const ox = Math.round(minX);
+  const oy = Math.round(minY);
+  const localPts = pts.map((v, idx) => (idx % 2 === 0 ? v - ox : v - oy));
+  return {
+    ...stroke,
+    x: ox,
+    y: oy,
+    width: Math.max(8, Math.ceil(maxX - ox)),
+    height: Math.max(8, Math.ceil(maxY - oy)),
+    points: localPts,
+  };
+}
+
+export function getStrokeWorldPoints(stroke: Stroke): number[] {
+  const ox = typeof stroke.x === 'number' ? stroke.x : 0;
+  const oy = typeof stroke.y === 'number' ? stroke.y : 0;
+  const rot = stroke.rotation || 0;
+  if (ox === 0 && oy === 0 && rot === 0) return stroke.points;
+  const out: number[] = new Array(stroke.points.length);
+  for (let i = 0; i < stroke.points.length; i += 2) {
+    const p = localToWorld(ox, oy, rot, stroke.points[i], stroke.points[i + 1]);
+    out[i] = p.x;
+    out[i + 1] = p.y;
+  }
+  return out;
+}
+
+export function getStrokeBounds(stroke: Stroke): RectBox {
+  const pts = getStrokeWorldPoints(stroke);
+  if (pts.length < 2) return { x: 0, y: 0, width: 0, height: 0 };
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < pts.length; i += 2) {
+    if (pts[i] < minX) minX = pts[i];
+    if (pts[i] > maxX) maxX = pts[i];
+    if (pts[i + 1] < minY) minY = pts[i + 1];
+    if (pts[i + 1] > maxY) maxY = pts[i + 1];
+  }
+  const pad = Math.max(4, stroke.strokeWidth / 2);
+  return {
+    x: minX - pad,
+    y: minY - pad,
+    width: Math.max(8, maxX - minX + pad * 2),
+    height: Math.max(8, maxY - minY + pad * 2),
+  };
+}
+
+export function rectsIntersect(a: RectBox, b: RectBox): boolean {
+  return (
+    a.x <= b.x + b.width &&
+    a.x + a.width >= b.x &&
+    a.y <= b.y + b.height &&
+    a.y + a.height >= b.y
+  );
+}
+
+export function computeAlignmentGuides(
+  moving: RectBox,
+  others: CanvasNode[],
+  threshold: number,
+): { x: number; y: number; guides: AlignmentGuide[] } {
+  let snappedX = moving.x;
+  let snappedY = moving.y;
+  let bestDx = threshold + 1;
+  let bestDy = threshold + 1;
+  let vGuide: AlignmentGuide | null = null;
+  let hGuide: AlignmentGuide | null = null;
+
+  const mXs = [
+    { val: moving.x, offset: 0 },
+    { val: moving.x + moving.width / 2, offset: moving.width / 2 },
+    { val: moving.x + moving.width, offset: moving.width },
+  ];
+  const mYs = [
+    { val: moving.y, offset: 0 },
+    { val: moving.y + moving.height / 2, offset: moving.height / 2 },
+    { val: moving.y + moving.height, offset: moving.height },
+  ];
+
+  for (const o of others) {
+    const oXs = [o.x, o.x + o.width / 2, o.x + o.width];
+    const oYs = [o.y, o.y + o.height / 2, o.y + o.height];
+
+    for (const mx of mXs) {
+      for (const ox of oXs) {
+        const d = Math.abs(mx.val - ox);
+        if (d < bestDx) {
+          bestDx = d;
+          snappedX = ox - mx.offset;
+          vGuide = {
+            orientation: 'v',
+            pos: ox,
+            start: Math.min(moving.y, o.y) - 16,
+            end: Math.max(moving.y + moving.height, o.y + o.height) + 16,
+          };
+        }
+      }
+    }
+
+    for (const my of mYs) {
+      for (const oy of oYs) {
+        const d = Math.abs(my.val - oy);
+        if (d < bestDy) {
+          bestDy = d;
+          snappedY = oy - my.offset;
+          hGuide = {
+            orientation: 'h',
+            pos: oy,
+            start: Math.min(moving.x, o.x) - 16,
+            end: Math.max(moving.x + moving.width, o.x + o.width) + 16,
+          };
+        }
+      }
+    }
+  }
+
+  const guides: AlignmentGuide[] = [];
+  if (vGuide && bestDx <= threshold) guides.push(vGuide);
+  else snappedX = moving.x;
+  if (hGuide && bestDy <= threshold) guides.push(hGuide);
+  else snappedY = moving.y;
+
+  return { x: snappedX, y: snappedY, guides };
+}
+
+export function normalizeKeyEvent(e: KeyboardEvent): string {
+  const parts: string[] = [];
+  if (e.ctrlKey || e.metaKey) parts.push('ctrl');
+  if (e.altKey) parts.push('alt');
+  if (e.shiftKey) parts.push('shift');
+
+  let key = e.key.toLowerCase();
+  if (key === ' ') key = 'space';
+  else if (key === '+') key = '=';
+  else if (key === '?') key = '/';
+  else if (key === '{') key = '[';
+  else if (key === '}') key = ']';
+  else if (e.code && /^Digit[0-9]$/.test(e.code)) key = e.code.slice(5);
+
+  if (['control', 'shift', 'alt', 'meta'].includes(key)) return '';
+  parts.push(key);
+  return parts.join('+');
+}
+
+export function formatKeybinding(combo: string): string {
+  if (!combo) return 'Unbound';
+  if (combo === 'shift+/') return '?';
+  return combo
+    .split('+')
+    .map((p) => (p.length === 1 ? p.toUpperCase() : p[0].toUpperCase() + p.slice(1)))
+    .join('+');
+}
+
+export interface DblClickGateInput {
+  tool: Tool;
+  isEmptyTarget: boolean;
+  firstClickTravelPx: number;
+  secondClickTravelPx: number;
+  clickDistancePx: number;
+  nowMs: number;
+  lastInteractionEndMs: number;
+}
+
+export function shouldAllowEmptyCanvasDblClick(input: DblClickGateInput): boolean {
+  if (input.tool !== 'select') return false;
+  if (!input.isEmptyTarget) return false;
+  if (input.firstClickTravelPx > 4 || input.secondClickTravelPx > 4) return false;
+  if (input.clickDistancePx > 8) return false;
+  if (input.nowMs - input.lastInteractionEndMs < 350) return false;
+  return true;
+}
+
+export function computeBoundsForItems(
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+  strokes: Stroke[],
+  nodeMap: Map<string, CanvasNode>,
+): RectBox | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  const include = (x1: number, y1: number, x2: number, y2: number) => {
+    if (x1 < minX) minX = x1;
+    if (y1 < minY) minY = y1;
+    if (x2 > maxX) maxX = x2;
+    if (y2 > maxY) maxY = y2;
+  };
+
+  for (const n of nodes) {
+    const b = getRotatedAABB(n);
+    include(b.x, b.y, b.x + b.width, b.y + b.height);
+  }
+  for (const st of strokes) {
+    const b = getStrokeBounds(st);
+    include(b.x, b.y, b.x + b.width, b.y + b.height);
+  }
+  for (const e of edges) {
+    const geom = computeEdgeGeometry(e, nodeMap);
+    if (!geom) continue;
+    for (let i = 0; i < geom.points.length; i += 2) {
+      include(geom.points[i], geom.points[i + 1], geom.points[i], geom.points[i + 1]);
+    }
+  }
+
+  if (!Number.isFinite(minX)) return null;
+  return {
+    x: minX,
+    y: minY,
+    width: Math.max(1, maxX - minX),
+    height: Math.max(1, maxY - minY),
+  };
+}
+
+export function cloneClipboardItems(
+  payload: ClipboardPayload,
+  targetCenter: Point | null,
+  fallbackOffset: Point,
+  idGen: (prefix: string) => string,
+): { nodes: CanvasNode[]; edges: CanvasEdge[]; strokes: Stroke[]; newIds: string[] } {
+  const srcNodeMap = new Map<string, CanvasNode>();
+  for (const n of payload.nodes) srcNodeMap.set(n.id, n);
+
+  const bounds = computeBoundsForItems(
+    payload.nodes,
+    payload.edges,
+    payload.strokes,
+    srcNodeMap,
+  );
+
+  let dx = fallbackOffset.x;
+  let dy = fallbackOffset.y;
+  if (targetCenter && bounds) {
+    dx = Math.round(targetCenter.x - (bounds.x + bounds.width / 2));
+    dy = Math.round(targetCenter.y - (bounds.y + bounds.height / 2));
+  }
+
+  const nodeIdMap = new Map<string, string>();
+  const groupIdMap = new Map<string, string>();
+  const remapGroup = (gid?: string) => {
+    if (!gid) return undefined;
+    let mapped = groupIdMap.get(gid);
+    if (!mapped) {
+      mapped = idGen('grp');
+      groupIdMap.set(gid, mapped);
+    }
+    return mapped;
+  };
+
+  const nodes: CanvasNode[] = payload.nodes.map((n) => {
+    const newId = idGen(n.type);
+    nodeIdMap.set(n.id, newId);
+    return {
+      ...n,
+      id: newId,
+      x: Math.round(n.x + dx),
+      y: Math.round(n.y + dy),
+      locked: false,
+      groupId: remapGroup(n.groupId),
+    };
+  });
+
+  const strokes: Stroke[] = payload.strokes.map((st) => {
+    const norm = normalizeStroke(st);
+    return {
+      ...norm,
+      id: idGen('stroke'),
+      x: Math.round((norm.x ?? 0) + dx),
+      y: Math.round((norm.y ?? 0) + dy),
+      points: [...norm.points],
+      locked: false,
+      groupId: remapGroup(norm.groupId),
+    };
+  });
+
+  const edges: CanvasEdge[] = [];
+  for (const e of payload.edges) {
+    const fromMapped = e.fromNode ? nodeIdMap.get(e.fromNode) : undefined;
+    const toMapped = e.toNode ? nodeIdMap.get(e.toNode) : undefined;
+    // Preserve internal arrows (both endpoints copied) OR free-floating arrows
+    if (e.fromNode && !fromMapped) continue;
+    if (e.toNode && !toMapped) continue;
+    edges.push({
+      ...e,
+      id: idGen('edge'),
+      fromNode: fromMapped,
+      toNode: toMapped,
+      fromPoint:
+        !fromMapped && e.fromPoint ? [e.fromPoint[0] + dx, e.fromPoint[1] + dy] : undefined,
+      toPoint:
+        !toMapped && e.toPoint ? [e.toPoint[0] + dx, e.toPoint[1] + dy] : undefined,
+      locked: false,
+      groupId: remapGroup(e.groupId),
+    });
+  }
+
+  return {
+    nodes,
+    edges,
+    strokes,
+    newIds: [
+      ...nodes.map((n) => n.id),
+      ...strokes.map((s) => s.id),
+      ...edges.map((e) => e.id),
+    ],
+  };
+}
+
+export function alignNodes(
+  nodes: CanvasNode[],
+  mode: AlignMode,
+): Map<string, { x: number; y: number }> {
+  const out = new Map<string, { x: number; y: number }>();
+  if (nodes.length < 2) return out;
+
+  const minX = Math.min(...nodes.map((n) => n.x));
+  const maxX = Math.max(...nodes.map((n) => n.x + n.width));
+  const midX = (minX + maxX) / 2;
+  const minY = Math.min(...nodes.map((n) => n.y));
+  const maxY = Math.max(...nodes.map((n) => n.y + n.height));
+  const midY = (minY + maxY) / 2;
+
+  for (const n of nodes) {
+    let x = n.x;
+    let y = n.y;
+    switch (mode) {
+      case 'left':
+        x = minX;
+        break;
+      case 'center-h':
+        x = Math.round(midX - n.width / 2);
+        break;
+      case 'right':
+        x = Math.round(maxX - n.width);
+        break;
+      case 'top':
+        y = minY;
+        break;
+      case 'center-v':
+        y = Math.round(midY - n.height / 2);
+        break;
+      case 'bottom':
+        y = Math.round(maxY - n.height);
+        break;
+    }
+    out.set(n.id, { x, y });
+  }
+  return out;
+}
+
+export function distributeNodes(
+  nodes: CanvasNode[],
+  axis: 'h' | 'v',
+): Map<string, { x: number; y: number }> {
+  const out = new Map<string, { x: number; y: number }>();
+  if (nodes.length < 3) return out;
+
+  const sorted = [...nodes].sort((a, b) =>
+    axis === 'h' ? a.x - b.x : a.y - b.y,
+  );
+
+  if (axis === 'h') {
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    const totalW = sorted.reduce((acc, n) => acc + n.width, 0);
+    const span = last.x + last.width - first.x;
+    const gap = (span - totalW) / (sorted.length - 1);
+    let cursor = first.x;
+    for (const n of sorted) {
+      out.set(n.id, { x: Math.round(cursor), y: n.y });
+      cursor += n.width + gap;
+    }
+  } else {
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    const totalH = sorted.reduce((acc, n) => acc + n.height, 0);
+    const span = last.y + last.height - first.y;
+    const gap = (span - totalH) / (sorted.length - 1);
+    let cursor = first.y;
+    for (const n of sorted) {
+      out.set(n.id, { x: n.x, y: Math.round(cursor) });
+      cursor += n.height + gap;
+    }
+  }
+  return out;
+}
+
+function escapeXml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function buildSvgExport(
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+  strokes: Stroke[],
+  nodeMap: Map<string, CanvasNode>,
+  transparentBg: boolean,
+  bgColor: string,
+): string {
+  const bounds = computeBoundsForItems(nodes, edges, strokes, nodeMap) || {
+    x: 0,
+    y: 0,
+    width: 800,
+    height: 600,
+  };
+  const pad = 32;
+  const vx = Math.floor(bounds.x - pad);
+  const vy = Math.floor(bounds.y - pad);
+  const vw = Math.ceil(bounds.width + pad * 2);
+  const vh = Math.ceil(bounds.height + pad * 2);
+
+  const parts: string[] = [];
+  parts.push(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${vw}" height="${vh}" viewBox="${vx} ${vy} ${vw} ${vh}">`,
+  );
+  parts.push(
+    `<defs><marker id="slate-arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="context-stroke" /></marker></defs>`,
+  );
+  if (!transparentBg) {
+    parts.push(`<rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="${escapeXml(bgColor)}" />`);
+  }
+
+  for (const st of strokes.filter((s) => s.tool === 'highlighter')) {
+    const wpts = getStrokeWorldPoints(st);
+    const pts = [];
+    for (let i = 0; i < wpts.length; i += 2) pts.push(`${wpts[i]},${wpts[i + 1]}`);
+    parts.push(
+      `<polyline points="${pts.join(' ')}" fill="none" stroke="${escapeXml(st.color)}" stroke-width="${st.strokeWidth}" opacity="${st.opacity}" stroke-linecap="round" stroke-linejoin="round" />`,
+    );
+  }
+
+  for (const n of nodes) {
+    const rot = n.rotation
+      ? ` transform="rotate(${n.rotation} ${n.x + n.width / 2} ${n.y + n.height / 2})"`
+      : '';
+    const fill = n.color === 'transparent' ? 'none' : escapeXml(n.color || '#1b1f27');
+    const stroke = escapeXml(n.strokeColor || '#60a5fa');
+    const sw = n.strokeWidth ?? 2;
+    const dash = n.strokeStyle === 'dashed' ? ' stroke-dasharray="8 6"' : '';
+    const op = n.opacity ?? 1;
+
+    parts.push(`<g opacity="${op}"${rot}>`);
+    if (n.type === 'rect' || n.type === 'rounded-rect' || n.type === 'pill') {
+      const rx =
+        n.type === 'pill'
+          ? Math.min(n.width, n.height) / 2
+          : n.type === 'rounded-rect'
+            ? 14
+            : 2;
+      parts.push(
+        `<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="${rx}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`,
+      );
+    } else if (n.type === 'circle') {
+      parts.push(
+        `<ellipse cx="${n.x + n.width / 2}" cy="${n.y + n.height / 2}" rx="${n.width / 2}" ry="${n.height / 2}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`,
+      );
+    } else if (n.type === 'triangle') {
+      parts.push(
+        `<polygon points="${n.x + n.width / 2},${n.y} ${n.x + n.width},${n.y + n.height} ${n.x},${n.y + n.height}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`,
+      );
+    } else if (n.type === 'diamond') {
+      parts.push(
+        `<polygon points="${n.x + n.width / 2},${n.y} ${n.x + n.width},${n.y + n.height / 2} ${n.x + n.width / 2},${n.y + n.height} ${n.x},${n.y + n.height / 2}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`,
+      );
+    } else if (n.type === 'line') {
+      parts.push(
+        `<line x1="${n.x}" y1="${n.y + n.height / 2}" x2="${n.x + n.width}" y2="${n.y + n.height / 2}" stroke="${stroke}" stroke-width="${sw}"${dash} stroke-linecap="round" />`,
+      );
+    } else if (n.type === 'text' && n.hasBackground) {
+      parts.push(
+        `<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="10" fill="${fill}" stroke="#2e3545" stroke-width="1" />`,
+      );
+    } else if (n.type === 'file' || n.type === 'link' || n.type === 'board') {
+      parts.push(
+        `<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="10" fill="#171c26" stroke="#334155" stroke-width="1.2" />`,
+      );
+      parts.push(
+        `<text x="${n.x + 14}" y="${n.y + 32}" fill="#f1f5f9" font-size="14" font-family="Segoe UI, sans-serif" font-weight="bold">${escapeXml(n.label || n.file || n.url || '')}</text>`,
+      );
+    }
+    if (n.text) {
+      const fs = n.fontSize || 16;
+      const col = escapeXml(n.textColor || '#f1f5f9');
+      const lines = n.text.split('\n');
+      const startY = n.type === 'text' ? n.y + fs + 6 : n.y + n.height / 2 - ((lines.length - 1) * fs * 0.7);
+      const anchor = n.type === 'text' ? 'start' : 'middle';
+      const tx = n.type === 'text' ? n.x + 8 : n.x + n.width / 2;
+      lines.forEach((line, idx) => {
+        parts.push(
+          `<text x="${tx}" y="${startY + idx * fs * 1.4}" fill="${col}" font-size="${fs}" font-family="Segoe UI, sans-serif" text-anchor="${anchor}">${escapeXml(line)}</text>`,
+        );
+      });
+    }
+    parts.push(`</g>`);
+  }
+
+  for (const e of edges) {
+    const geom = computeEdgeGeometry(e, nodeMap);
+    if (!geom) continue;
+    const pts = [];
+    for (let i = 0; i < geom.points.length; i += 2) pts.push(`${geom.points[i]},${geom.points[i + 1]}`);
+    const col = escapeXml(e.color || '#94a3b8');
+    const sw = e.strokeWidth ?? 2.5;
+    const dash = e.strokeStyle === 'dashed' ? ' stroke-dasharray="8 6"' : '';
+    const mEnd = (e.arrowHead || 'end') !== 'none' ? ' marker-end="url(#slate-arrow)"' : '';
+    parts.push(
+      `<polyline points="${pts.join(' ')}" fill="none" stroke="${col}" stroke-width="${sw}"${dash}${mEnd} stroke-linecap="round" stroke-linejoin="round" />`,
+    );
+  }
+
+  for (const st of strokes.filter((s) => s.tool !== 'highlighter')) {
+    const wpts = getStrokeWorldPoints(st);
+    const pts = [];
+    for (let i = 0; i < wpts.length; i += 2) pts.push(`${wpts[i]},${wpts[i + 1]}`);
+    parts.push(
+      `<polyline points="${pts.join(' ')}" fill="none" stroke="${escapeXml(st.color)}" stroke-width="${st.strokeWidth}" opacity="${st.opacity}" stroke-linecap="round" stroke-linejoin="round" />`,
+    );
+  }
+
+  parts.push(`</svg>`);
+  return parts.join('\n');
+}
+
+export interface SpacingGuide {
+  orientation: 'h' | 'v';
+  from: number;
+  to: number;
+  crossPos: number;
+  gapPx: number;
+}
+
+export function computeSpacingGuides(
+  moving: RectBox,
+  others: CanvasNode[],
+  threshold: number,
+): { x: number; y: number; spacingGuides: SpacingGuide[] } {
+  let snappedX = moving.x;
+  let snappedY = moving.y;
+  const spacingGuides: SpacingGuide[] = [];
+
+  // Horizontal equal-spacing detection (nodes sharing vertical band)
+  const hSiblings = others
+    .filter(
+      (o) =>
+        o.type !== 'section' &&
+        o.y < moving.y + moving.height &&
+        o.y + o.height > moving.y,
+    )
+    .sort((a, b) => a.x - b.x);
+
+  if (hSiblings.length >= 2) {
+    const crossY = moving.y + moving.height / 2;
+    // Case 1: moving is to the right of two siblings [a, b, moving]
+    for (let i = 0; i < hSiblings.length - 1; i++) {
+      const a = hSiblings[i];
+      const b = hSiblings[i + 1];
+      const refGap = b.x - (a.x + a.width);
+      if (refGap < 4) continue;
+      const targetX = b.x + b.width + refGap;
+      if (Math.abs(moving.x - targetX) <= threshold) {
+        snappedX = targetX;
+        spacingGuides.push(
+          { orientation: 'h', from: a.x + a.width, to: b.x, crossPos: crossY, gapPx: Math.round(refGap) },
+          { orientation: 'h', from: b.x + b.width, to: targetX, crossPos: crossY, gapPx: Math.round(refGap) },
+        );
+        break;
+      }
+      // Case 2: moving is to the left of two siblings [moving, a, b]
+      const targetLeftX = a.x - refGap - moving.width;
+      if (Math.abs(moving.x - targetLeftX) <= threshold) {
+        snappedX = targetLeftX;
+        spacingGuides.push(
+          { orientation: 'h', from: targetLeftX + moving.width, to: a.x, crossPos: crossY, gapPx: Math.round(refGap) },
+          { orientation: 'h', from: a.x + a.width, to: b.x, crossPos: crossY, gapPx: Math.round(refGap) },
+        );
+        break;
+      }
+      // Case 3: moving is centered between [a, moving, b]
+      const avail = b.x - (a.x + a.width) - moving.width;
+      if (avail >= 8) {
+        const halfGap = avail / 2;
+        const midX = a.x + a.width + halfGap;
+        if (Math.abs(moving.x - midX) <= threshold) {
+          snappedX = midX;
+          spacingGuides.push(
+            { orientation: 'h', from: a.x + a.width, to: midX, crossPos: crossY, gapPx: Math.round(halfGap) },
+            { orientation: 'h', from: midX + moving.width, to: b.x, crossPos: crossY, gapPx: Math.round(halfGap) },
+          );
+          break;
+        }
+      }
+    }
+  }
+
+  // Vertical equal-spacing detection (nodes sharing horizontal band)
+  const vSiblings = others
+    .filter(
+      (o) =>
+        o.type !== 'section' &&
+        o.x < moving.x + moving.width &&
+        o.x + o.width > moving.x,
+    )
+    .sort((a, b) => a.y - b.y);
+
+  if (vSiblings.length >= 2) {
+    const crossX = moving.x + moving.width / 2;
+    for (let i = 0; i < vSiblings.length - 1; i++) {
+      const a = vSiblings[i];
+      const b = vSiblings[i + 1];
+      const refGap = b.y - (a.y + a.height);
+      if (refGap < 4) continue;
+      const targetY = b.y + b.height + refGap;
+      if (Math.abs(moving.y - targetY) <= threshold) {
+        snappedY = targetY;
+        spacingGuides.push(
+          { orientation: 'v', from: a.y + a.height, to: b.y, crossPos: crossX, gapPx: Math.round(refGap) },
+          { orientation: 'v', from: b.y + b.height, to: targetY, crossPos: crossX, gapPx: Math.round(refGap) },
+        );
+        break;
+      }
+      const targetTopY = a.y - refGap - moving.height;
+      if (Math.abs(moving.y - targetTopY) <= threshold) {
+        snappedY = targetTopY;
+        spacingGuides.push(
+          { orientation: 'v', from: targetTopY + moving.height, to: a.y, crossPos: crossX, gapPx: Math.round(refGap) },
+          { orientation: 'v', from: a.y + a.height, to: b.y, crossPos: crossX, gapPx: Math.round(refGap) },
+        );
+        break;
+      }
+      const avail = b.y - (a.y + a.height) - moving.height;
+      if (avail >= 8) {
+        const halfGap = avail / 2;
+        const midY = a.y + a.height + halfGap;
+        if (Math.abs(moving.y - midY) <= threshold) {
+          snappedY = midY;
+          spacingGuides.push(
+            { orientation: 'v', from: a.y + a.height, to: midY, crossPos: crossX, gapPx: Math.round(halfGap) },
+            { orientation: 'v', from: midY + moving.height, to: b.y, crossPos: crossX, gapPx: Math.round(halfGap) },
+          );
+          break;
+        }
+      }
+    }
+  }
+
+  return { x: snappedX, y: snappedY, spacingGuides };
+}
+
+export function computeDistanceBetween(a: RectBox, b: RectBox): SpacingGuide[] {
+  const out: SpacingGuide[] = [];
+  const crossY = (Math.max(a.y, b.y) + Math.min(a.y + a.height, b.y + b.height)) / 2 || a.y + a.height / 2;
+  const crossX = (Math.max(a.x, b.x) + Math.min(a.x + a.width, b.x + b.width)) / 2 || a.x + a.width / 2;
+
+  if (b.x >= a.x + a.width) {
+    const gap = Math.round(b.x - (a.x + a.width));
+    if (gap > 0) out.push({ orientation: 'h', from: a.x + a.width, to: b.x, crossPos: crossY, gapPx: gap });
+  } else if (a.x >= b.x + b.width) {
+    const gap = Math.round(a.x - (b.x + b.width));
+    if (gap > 0) out.push({ orientation: 'h', from: b.x + b.width, to: a.x, crossPos: crossY, gapPx: gap });
+  }
+
+  if (b.y >= a.y + a.height) {
+    const gap = Math.round(b.y - (a.y + a.height));
+    if (gap > 0) out.push({ orientation: 'v', from: a.y + a.height, to: b.y, crossPos: crossX, gapPx: gap });
+  } else if (a.y >= b.y + b.height) {
+    const gap = Math.round(a.y - (b.y + b.height));
+    if (gap > 0) out.push({ orientation: 'v', from: b.y + b.height, to: a.y, crossPos: crossX, gapPx: gap });
+  }
+  return out;
+}
+
+export function snapRotationAngle(deg: number, shiftKey: boolean, altKey: boolean): number {
+  let norm = ((deg + 180) % 360 + 360) % 360 - 180;
+  if (norm === -180) norm = 180;
+  if (altKey) return Math.round(norm);
+  if (shiftKey) {
+    return Math.round(norm / 15) * 15;
+  }
+  const targets = [-135, -90, -45, 0, 45, 90, 135, 180];
+  for (const t of targets) {
+    if (Math.abs(norm - t) <= 6) return t;
+  }
+  return Math.round(norm);
+}
+
+export function tidyUpNodes(
+  nodes: CanvasNode[],
+  gap = 28,
+): Map<string, { x: number; y: number }> {
+  const out = new Map<string, { x: number; y: number }>();
+  if (nodes.length < 2) return out;
+
+  const minX = Math.min(...nodes.map((n) => n.x));
+  const maxX = Math.max(...nodes.map((n) => n.x + n.width));
+  const minY = Math.min(...nodes.map((n) => n.y));
+  const maxY = Math.max(...nodes.map((n) => n.y + n.height));
+  const spreadX = maxX - minX;
+  const spreadY = maxY - minY;
+
+  if (spreadX > spreadY * 1.45) {
+    // Dominant horizontal row: align vertical centers, uniform horizontal gap
+    const sorted = [...nodes].sort((a, b) => a.x - b.x);
+    const avgCy = sorted.reduce((acc, n) => acc + n.y + n.height / 2, 0) / sorted.length;
+    let cx = sorted[0].x;
+    for (const n of sorted) {
+      out.set(n.id, { x: Math.round(cx), y: Math.round(avgCy - n.height / 2) });
+      cx += n.width + gap;
+    }
+    return out;
+  }
+
+  if (spreadY > spreadX * 1.45) {
+    // Dominant vertical column: align horizontal centers, uniform vertical gap
+    const sorted = [...nodes].sort((a, b) => a.y - b.y);
+    const avgCx = sorted.reduce((acc, n) => acc + n.x + n.width / 2, 0) / sorted.length;
+    let cy = sorted[0].y;
+    for (const n of sorted) {
+      out.set(n.id, { x: Math.round(avgCx - n.width / 2), y: Math.round(cy) });
+      cy += n.height + gap;
+    }
+    return out;
+  }
+
+  // Balanced 2D spread: neat grid
+  const cols = Math.ceil(Math.sqrt(nodes.length));
+  const sorted = [...nodes].sort((a, b) => a.y - b.y || a.x - b.x);
+  const cellW = Math.max(...sorted.map((n) => n.width)) + gap;
+  const cellH = Math.max(...sorted.map((n) => n.height)) + gap;
+  sorted.forEach((n, idx) => {
+    const r = Math.floor(idx / cols);
+    const c = idx % cols;
+    out.set(n.id, {
+      x: Math.round(minX + c * cellW),
+      y: Math.round(minY + r * cellH),
+    });
+  });
+  return out;
+}
+
+export function getSectionChildren(section: CanvasNode, allNodes: CanvasNode[]): CanvasNode[] {
+  if (section.type !== 'section') return [];
+  return allNodes.filter((n) => {
+    if (n.id === section.id || n.type === 'section' || n.locked) return false;
+    const cx = n.x + n.width / 2;
+    const cy = n.y + n.height / 2;
+    return (
+      cx >= section.x &&
+      cx <= section.x + section.width &&
+      cy >= section.y &&
+      cy <= section.y + section.height
+    );
+  });
+}
+
+export function extractDocumentColors(
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+  strokes: Stroke[],
+): string[] {
+  const seen = new Set<string>();
+  const add = (c?: string) => {
+    if (!c || c === 'transparent' || c === 'none') return;
+    if (/^#[0-9a-fA-F]{3,6}$/.test(c)) seen.add(c.toLowerCase());
+  };
+  for (const n of nodes) {
+    add(n.color);
+    add(n.strokeColor);
+    add(n.textColor);
+  }
+  for (const e of edges) add(e.color);
+  for (const s of strokes) add(s.color);
+  return Array.from(seen).slice(0, 10);
+}
+
+export function computeQuickFlowTarget(
+  source: CanvasNode,
+  side: Exclude<AnchorSide, 'auto'>,
+  gap = 88,
+): { x: number; y: number; oppositeSide: Exclude<AnchorSide, 'auto'> } {
+  switch (side) {
+    case 'right':
+      return { x: Math.round(source.x + source.width + gap), y: Math.round(source.y), oppositeSide: 'left' };
+    case 'left':
+      return { x: Math.round(source.x - source.width - gap), y: Math.round(source.y), oppositeSide: 'right' };
+    case 'bottom':
+      return { x: Math.round(source.x), y: Math.round(source.y + source.height + gap), oppositeSide: 'top' };
+    case 'top':
+      return { x: Math.round(source.x), y: Math.round(source.y - source.height - gap), oppositeSide: 'bottom' };
+  }
+}
+
+export function extractFirstUrl(text?: string): string | null {
+  if (!text) return null;
+  const m = text.match(/https?:\/\/[^\s)]+/);
+  return m ? m[0] : null;
+}
+
+export function applyTextCase(text: string, mode?: 'normal' | 'upper' | 'title'): string {
+  if (!mode || mode === 'normal') return text;
+  if (mode === 'upper') return text.toUpperCase();
+  return text.replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+export function cycleListFormat(text: string): string {
+  const lines = text.split('\n');
+  const nonEmpty = lines.filter((l) => l.trim().length > 0);
+  const allBullet = nonEmpty.length > 0 && nonEmpty.every((l) => l.startsWith('• '));
+  const allNumbered = nonEmpty.length > 0 && nonEmpty.every((l) => /^\d+\.\s/.test(l));
+
+  if (allBullet) {
+    let idx = 1;
+    return lines
+      .map((l) => (l.trim() ? `${idx++}. ${l.replace(/^•\s+/, '')}` : l))
+      .join('\n');
+  }
+  if (allNumbered) {
+    return lines.map((l) => l.replace(/^\d+\.\s+/, '')).join('\n');
+  }
+  return lines
+    .map((l) => (l.trim() ? `• ${l.replace(/^([-*•]|\d+\.)\s+/, '')}` : l))
+    .join('\n');
+}
+
+let measureCtx: CanvasRenderingContext2D | null = null;
+function getMeasureCtx(): CanvasRenderingContext2D | null {
+  if (typeof document === 'undefined') return null;
+  if (!measureCtx) {
+    const c = document.createElement('canvas');
+    measureCtx = c.getContext('2d');
+  }
+  return measureCtx;
+}
+
+export function measureTightTextHeight(
+  text: string,
+  width: number,
+  fontSize: number,
+  fontCss: string,
+  lineHeight = 1.4,
+  letterSpacing = 0,
+  hasBackground = false,
+  fontWeight: 'normal' | 'bold' = 'normal',
+  fontStyle: 'normal' | 'italic' = 'normal',
+): number {
+  const padX = hasBackground ? 12 : 4;
+  const padY = hasBackground ? 10 : 4;
+  const innerW = Math.max(24, width - padX * 2);
+  const display = text || 'Type here...';
+  const paragraphs = display.split('\n');
+  const ctx = getMeasureCtx();
+  let totalLines = 0;
+
+  if (ctx) {
+    ctx.font = `${fontStyle} ${fontWeight} ${fontSize}px ${fontCss}`;
+    for (const para of paragraphs) {
+      if (!para) {
+        totalLines += 1;
+        continue;
+      }
+      const words = para.split(' ');
+      let current = '';
+      for (const word of words) {
+        const test = current ? `${current} ${word}` : word;
+        const w = ctx.measureText(test).width + Math.max(0, test.length - 1) * letterSpacing;
+        if (w <= innerW || !current) {
+          current = test;
+        } else {
+          totalLines += 1;
+          current = word;
+        }
+      }
+      totalLines += 1;
+    }
+  } else {
+    const charW = Math.max(5, fontSize * 0.56 + letterSpacing);
+    for (const para of paragraphs) {
+      if (!para) {
+        totalLines += 1;
+      } else {
+        totalLines += Math.max(1, Math.ceil((para.length * charW) / innerW));
+      }
+    }
+  }
+
+  return Math.max(
+    Math.ceil(fontSize * lineHeight + padY * 2),
+    Math.ceil(totalLines * fontSize * lineHeight + padY * 2),
+  );
+}
+
+export function computeTextResize(
+  node: CanvasNode,
+  rawW: number,
+  rawH: number,
+  anchor: string | null,
+  fontCss: string,
+): { width: number; height: number; fontSize: number } {
+  const curFont = node.fontSize || 16;
+  const lh = node.lineHeight || 1.4;
+  const ls = node.letterSpacing || 0;
+  const hasBg = Boolean(node.hasBackground);
+  const text = applyTextCase(node.text || '', node.textCase);
+
+  const isCorner =
+    anchor === 'top-left' ||
+    anchor === 'top-right' ||
+    anchor === 'bottom-left' ||
+    anchor === 'bottom-right';
+
+  if (isCorner) {
+    const ratioW = rawW / Math.max(1, node.width);
+    const ratioH = rawH / Math.max(1, node.height);
+    const ratio = Math.abs(ratioW - 1) >= Math.abs(ratioH - 1) ? ratioW : ratioH;
+    const clampedRatio = Math.max(0.2, Math.min(8, ratio));
+    const nextFont = Math.max(8, Math.min(200, Number((curFont * clampedRatio).toFixed(1))));
+    const actualRatio = nextFont / curFont;
+    const nextW = Math.max(48, Math.round(node.width * actualRatio));
+    const nextH = measureTightTextHeight(
+      text,
+      nextW,
+      nextFont,
+      fontCss,
+      lh,
+      ls,
+      hasBg,
+      node.fontWeight,
+      node.fontStyle,
+    );
+    return { width: nextW, height: nextH, fontSize: nextFont };
+  }
+
+  // Side handle: reflow wrapping width, keep fontSize unchanged, hug tight height
+  const nextW = Math.max(48, Math.round(rawW));
+  const nextH = measureTightTextHeight(
+    text,
+    nextW,
+    curFont,
+    fontCss,
+    lh,
+    ls,
+    hasBg,
+    node.fontWeight,
+    node.fontStyle,
+  );
+  return { width: nextW, height: nextH, fontSize: curFont };
+}
+
+export function computeCardResize(
+  node: CanvasNode,
+  rawW: number,
+  rawH: number,
+  anchor: string | null,
+): { width: number; height: number; cardScale: number } {
+  const curScale = node.cardScale || 1;
+  const baseH = node.type === 'file' ? 122 : 114;
+  const isCorner =
+    anchor === 'top-left' ||
+    anchor === 'top-right' ||
+    anchor === 'bottom-left' ||
+    anchor === 'bottom-right';
+
+  if (isCorner) {
+    const ratioW = rawW / Math.max(1, node.width);
+    const ratioH = rawH / Math.max(1, node.height);
+    const ratio = Math.abs(ratioW - 1) >= Math.abs(ratioH - 1) ? ratioW : ratioH;
+    const nextScale = Math.max(0.65, Math.min(3.5, Number((curScale * ratio).toFixed(3))));
+    const actualRatio = nextScale / curScale;
+    const nextW = Math.max(Math.round(220 * nextScale), Math.round(node.width * actualRatio));
+    const nextH = Math.round(baseH * nextScale);
+    return { width: nextW, height: nextH, cardScale: nextScale };
+  }
+
+  // Side handle: reflow width only, enforce min width so buttons never collide
+  const minW = Math.round(220 * curScale);
+  return {
+    width: Math.max(minW, Math.round(rawW)),
+    height: Math.round(baseH * curScale),
+    cardScale: curScale,
+  };
+}
+
+export type TransformHandleId =
+  | 'nw'
+  | 'n'
+  | 'ne'
+  | 'e'
+  | 'se'
+  | 's'
+  | 'sw'
+  | 'w'
+  | 'rotate';
+
+export interface TransformSnapshot {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  fontSize?: number;
+  cardScale?: number;
+}
+
+export interface AnchoredResizeOptions {
+  mode: 'box' | 'text' | 'card';
+  keepRatio?: boolean;
+  minWidth?: number;
+  minHeight?: number;
+  node?: CanvasNode;
+  fontCss?: string;
+}
+
+export interface AnchoredResizeResult {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fontSize?: number;
+  cardScale?: number;
+}
+
+export function computeAnchoredResize(
+  snap: TransformSnapshot,
+  handle: Exclude<TransformHandleId, 'rotate'>,
+  worldPointer: Point,
+  opts: AnchoredResizeOptions,
+): AnchoredResizeResult {
+  const localP = worldToLocal(snap.x, snap.y, snap.rotation, worldPointer.x, worldPointer.y);
+  const W = Math.max(1, snap.width);
+  const H = Math.max(1, snap.height);
+
+  const isLeft = handle === 'nw' || handle === 'w' || handle === 'sw';
+  const isRight = handle === 'ne' || handle === 'e' || handle === 'se';
+  const isTop = handle === 'nw' || handle === 'n' || handle === 'ne';
+  const isBottom = handle === 'sw' || handle === 's' || handle === 'se';
+  const isCorner = (isLeft || isRight) && (isTop || isBottom);
+
+  const rawW = isLeft ? W - localP.x : isRight ? localP.x : W;
+  const rawH = isTop ? H - localP.y : isBottom ? localP.y : H;
+
+  let newW = W;
+  let newH = H;
+  let nextFont: number | undefined = snap.fontSize;
+  let nextCardScale: number | undefined = snap.cardScale;
+
+  if (opts.mode === 'text' && opts.node) {
+    const curFont = snap.fontSize || opts.node.fontSize || 16;
+    const lh = opts.node.lineHeight || 1.4;
+    const ls = opts.node.letterSpacing || 0;
+    const hasBg = Boolean(opts.node.hasBackground);
+    const displayText = applyTextCase(opts.node.text || '', opts.node.textCase);
+    const fontCss = opts.fontCss || 'Segoe UI, Inter, system-ui, sans-serif';
+
+    if (isCorner) {
+      const clampedW = Math.max(24, rawW);
+      const clampedH = Math.max(16, rawH);
+      const ratioW = clampedW / W;
+      const ratioH = clampedH / H;
+      const ratio = Math.abs(ratioW - 1) >= Math.abs(ratioH - 1) ? ratioW : ratioH;
+      const safeRatio = Math.max(0.2, Math.min(8, ratio));
+      nextFont = Math.max(8, Math.min(200, Number((curFont * safeRatio).toFixed(1))));
+      const actualRatio = nextFont / curFont;
+      newW = Math.max(48, Math.round(W * actualRatio));
+      newH = measureTightTextHeight(
+        displayText,
+        newW,
+        nextFont,
+        fontCss,
+        lh,
+        ls,
+        hasBg,
+        opts.node.fontWeight,
+        opts.node.fontStyle,
+      );
+    } else {
+      newW = Math.max(48, Math.round(rawW));
+      nextFont = curFont;
+      newH = measureTightTextHeight(
+        displayText,
+        newW,
+        curFont,
+        fontCss,
+        lh,
+        ls,
+        hasBg,
+        opts.node.fontWeight,
+        opts.node.fontStyle,
+      );
+    }
+  } else if (opts.mode === 'card' && opts.node) {
+    const curScale = snap.cardScale || opts.node.cardScale || 1;
+    const baseH = opts.node.type === 'file' ? 122 : 114;
+    if (isCorner) {
+      const clampedW = Math.max(80, rawW);
+      const clampedH = Math.max(40, rawH);
+      const ratioW = clampedW / W;
+      const ratioH = clampedH / H;
+      const ratio = Math.abs(ratioW - 1) >= Math.abs(ratioH - 1) ? ratioW : ratioH;
+      nextCardScale = Math.max(0.65, Math.min(3.5, Number((curScale * ratio).toFixed(3))));
+      const actualRatio = nextCardScale / curScale;
+      newW = Math.max(Math.round(220 * nextCardScale), Math.round(W * actualRatio));
+      newH = Math.round(baseH * nextCardScale);
+    } else {
+      const minW = Math.round(220 * curScale);
+      newW = Math.max(minW, Math.round(rawW));
+      newH = Math.round(baseH * curScale);
+      nextCardScale = curScale;
+    }
+  } else {
+    const minW = opts.minWidth ?? 24;
+    const minH = opts.minHeight ?? 16;
+    if (isCorner && opts.keepRatio) {
+      const aspect = W / H;
+      const clampedW = Math.max(minW, rawW);
+      const clampedH = Math.max(minH, rawH);
+      const rW = clampedW / W;
+      const rH = clampedH / H;
+      if (Math.abs(rW - 1) >= Math.abs(rH - 1)) {
+        newW = Math.max(minW, Math.round(clampedW));
+        newH = Math.max(minH, Math.round(newW / aspect));
+      } else {
+        newH = Math.max(minH, Math.round(clampedH));
+        newW = Math.max(minW, Math.round(newH * aspect));
+      }
+    } else {
+      newW = isLeft || isRight ? Math.max(minW, Math.round(rawW)) : W;
+      newH = isTop || isBottom ? Math.max(minH, Math.round(rawH)) : H;
+    }
+  }
+
+  const newMinX = isLeft ? W - newW : 0;
+  const newMinY = isTop ? H - newH : 0;
+  const worldOrigin = localToWorld(snap.x, snap.y, snap.rotation, newMinX, newMinY);
+
+  return {
+    x: Number(worldOrigin.x.toFixed(2)),
+    y: Number(worldOrigin.y.toFixed(2)),
+    width: newW,
+    height: newH,
+    fontSize: nextFont,
+    cardScale: nextCardScale,
+  };
+}
+
+export function computeCenterLockedRotation(
+  snap: TransformSnapshot,
+  startPointerWorld: Point,
+  currentPointerWorld: Point,
+  shiftKey: boolean,
+  altKey: boolean,
+): { x: number; y: number; rotation: number } {
+  const hw = snap.width / 2;
+  const hh = snap.height / 2;
+  const center = localToWorld(snap.x, snap.y, snap.rotation, hw, hh);
+
+  const startAngle = Math.atan2(startPointerWorld.y - center.y, startPointerWorld.x - center.x);
+  const curAngle = Math.atan2(currentPointerWorld.y - center.y, currentPointerWorld.x - center.x);
+  const deltaDeg = ((curAngle - startAngle) * 180) / Math.PI;
+  const newRot = snapRotationAngle(snap.rotation + deltaDeg, shiftKey, altKey);
+
+  const rad = (newRot * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const newX = center.x - (hw * cos - hh * sin);
+  const newY = center.y - (hw * sin + hh * cos);
+
+  return {
+    x: Number(newX.toFixed(2)),
+    y: Number(newY.toFixed(2)),
+    rotation: newRot,
+  };
+}

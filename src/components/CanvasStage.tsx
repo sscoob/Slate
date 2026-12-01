@@ -1,0 +1,2475 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import Konva from 'konva';
+import {
+  Arrow,
+  Circle as KonvaCircle,
+  Group,
+  Image as KonvaImage,
+  Layer,
+  Line,
+  Rect,
+  Stage,
+  Text,
+} from 'react-konva';
+import {
+  applyTextCase,
+  computeAlignmentGuides,
+  computeBoundsForItems,
+  computeDistanceBetween,
+  computeEdgeGeometry,
+  computeSpacingGuides,
+  extractFirstUrl,
+  findMagneticAnchor,
+  getNodeAnchors,
+  getSectionChildren,
+  getStrokeBounds,
+  getStrokeWorldPoints,
+  localToWorld,
+  measureTightTextHeight,
+  rectsIntersect,
+  shouldAllowEmptyCanvasDblClick,
+  type AlignmentGuide,
+  type SpacingGuide,
+} from '../geometry';
+import { ipc } from '../ipc';
+import { makeId, registerStageExporter, useSlateStore } from '../store';
+import {
+  FONT_FAMILIES,
+  isShapeType,
+  type AnchorSide,
+  type CanvasNode,
+  type ShapeKind,
+  type Stroke,
+} from '../types';
+import { SelectionOverlay } from './SelectionOverlay';
+import { ShapeRenderer } from './ShapeRenderer';
+import { TransformOverlay } from './TransformOverlay';
+
+const loadedImageCache = new Map<string, HTMLImageElement>();
+
+let fastCursorWorld: { x: number; y: number } | null = null;
+export function getLastCursorWorld(): { x: number; y: number } | null {
+  return fastCursorWorld;
+}
+
+function useBoardImage(relativePath?: string): { img: HTMLImageElement | null; failed: boolean } {
+  const [img, setImg] = useState<HTMLImageElement | null>(() =>
+    relativePath ? loadedImageCache.get(relativePath) || null : null,
+  );
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!relativePath) return;
+    const cached = loadedImageCache.get(relativePath);
+    if (cached) {
+      setImg(cached);
+      setFailed(false);
+      return;
+    }
+
+    let cancelled = false;
+    setFailed(false);
+
+    ipc
+      .readImageDataUrl(relativePath)
+      .then((dataUrl) => {
+        if (cancelled) return;
+        const el = new window.Image();
+        el.onload = () => {
+          loadedImageCache.set(relativePath, el);
+          if (!cancelled) {
+            setImg(el);
+            setFailed(false);
+          }
+        };
+        el.onerror = () => {
+          if (!cancelled) setFailed(true);
+        };
+        el.src = dataUrl;
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [relativePath]);
+
+  return { img, failed };
+}
+
+function fileBadge(node: CanvasNode): { tag: string; accent: string } {
+  if (node.isDir) return { tag: 'FOLDER', accent: '#fbbf24' };
+  const ext = (node.extension || '').toLowerCase();
+  if (['pdf'].includes(ext)) return { tag: 'PDF', accent: '#f87171' };
+  if (['doc', 'docx', 'txt', 'md', 'rtf'].includes(ext))
+    return { tag: ext.toUpperCase(), accent: '#60a5fa' };
+  if (['xls', 'xlsx', 'csv'].includes(ext))
+    return { tag: ext.toUpperCase(), accent: '#34d399' };
+  if (['ts', 'tsx', 'js', 'jsx', 'rs', 'py', 'json', 'html', 'css'].includes(ext))
+    return { tag: ext.toUpperCase(), accent: '#c084fc' };
+  if (['zip', '7z', 'rar', 'tar', 'gz'].includes(ext))
+    return { tag: ext.toUpperCase(), accent: '#fb923c' };
+  return { tag: ext ? ext.toUpperCase().slice(0, 5) : 'FILE', accent: '#94a3b8' };
+}
+
+function pointNearStroke(px: number, py: number, stroke: Stroke, radius: number): boolean {
+  const pts = getStrokeWorldPoints(stroke);
+  const r2 = (radius + stroke.strokeWidth / 2) ** 2;
+  for (let i = 0; i < pts.length; i += 2) {
+    const dx = pts[i] - px;
+    const dy = pts[i + 1] - py;
+    if (dx * dx + dy * dy <= r2) return true;
+  }
+  return false;
+}
+
+const ImageNodeView: React.FC<{ node: CanvasNode; isSelected: boolean; accentColor: string }> = ({
+  node,
+  isSelected,
+  accentColor,
+}) => {
+  const { img, failed } = useBoardImage(node.file);
+  const rad = node.cornerRadius ?? 8;
+  const crop =
+    img &&
+    (node.cropX !== undefined ||
+      node.cropY !== undefined ||
+      node.cropWidth !== undefined ||
+      node.cropHeight !== undefined)
+      ? {
+          x: Math.round((node.cropX ?? 0) * img.naturalWidth),
+          y: Math.round((node.cropY ?? 0) * img.naturalHeight),
+          width: Math.max(1, Math.round((node.cropWidth ?? 1) * img.naturalWidth)),
+          height: Math.max(1, Math.round((node.cropHeight ?? 1) * img.naturalHeight)),
+        }
+      : undefined;
+
+  return (
+    <>
+      <Rect
+        width={node.width}
+        height={node.height}
+        fill="#161922"
+        stroke={isSelected ? accentColor : '#2d3342'}
+        strokeWidth={isSelected ? 2 : 1}
+        cornerRadius={rad}
+      />
+      {img ? (
+        <KonvaImage
+          image={img}
+          width={node.width}
+          height={node.height}
+          cornerRadius={rad}
+          crop={crop}
+        />
+      ) : (
+        <Text
+          text={failed ? 'Image file missing' : 'Loading...'}
+          width={node.width}
+          height={node.height}
+          align="center"
+          verticalAlign="middle"
+          fill={failed ? '#f87171' : '#64748b'}
+          fontSize={13}
+        />
+      )}
+    </>
+  );
+};
+
+interface CanvasStageProps {
+  spacePressed: boolean;
+}
+
+export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
+  const stageRef = useRef<Konva.Stage | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const edgeInputRef = useRef<HTMLInputElement | null>(null);
+
+  const nodes = useSlateStore((s) => s.nodes);
+  const edges = useSlateStore((s) => s.edges);
+  const strokes = useSlateStore((s) => s.strokes);
+  const viewport = useSlateStore((s) => s.viewport);
+  const tool = useSlateStore((s) => s.tool);
+  const toolLocked = useSlateStore((s) => s.toolLocked);
+  const activeShapeKind = useSlateStore((s) => s.activeShapeKind);
+  const strokeColor = useSlateStore((s) => s.strokeColor);
+  const strokeWidth = useSlateStore((s) => s.strokeWidth);
+  const selectedIds = useSlateStore((s) => s.selectedIds);
+  const editingNodeId = useSlateStore((s) => s.editingNodeId);
+  const editingEdgeId = useSlateStore((s) => s.editingEdgeId);
+  const pulseNodeId = useSlateStore((s) => s.pulseNodeId);
+  const formatPainterActive = useSlateStore((s) => s.formatPainterActive);
+  const settings = useSlateStore((s) => s.settings);
+
+  const setViewport = useSlateStore((s) => s.setViewport);
+  const setTool = useSlateStore((s) => s.setTool);
+  const setSelectedIds = useSlateStore((s) => s.setSelectedIds);
+  const expandGroupSelection = useSlateStore((s) => s.expandGroupSelection);
+  const setEditingNodeId = useSlateStore((s) => s.setEditingNodeId);
+  const setEditingEdgeId = useSlateStore((s) => s.setEditingEdgeId);
+  const setCroppingNodeId = useSlateStore((s) => s.setCroppingNodeId);
+  const quickFlowSpawn = useSlateStore((s) => s.quickFlowSpawn);
+  const applyCopiedStyleTo = useSlateStore((s) => s.applyCopiedStyleTo);
+  const recordAltDragOrigin = useSlateStore((s) => s.recordAltDragOrigin);
+  const setContextMenu = useSlateStore((s) => s.setContextMenu);
+  const addNode = useSlateStore((s) => s.addNode);
+  const updateNode = useSlateStore((s) => s.updateNode);
+  const addEdge = useSlateStore((s) => s.addEdge);
+  const updateEdge = useSlateStore((s) => s.updateEdge);
+  const addStroke = useSlateStore((s) => s.addStroke);
+  const removeStroke = useSlateStore((s) => s.removeStroke);
+  const pushHistory = useSlateStore((s) => s.pushHistory);
+  const moveSelectionBy = useSlateStore((s) => s.moveSelectionBy);
+  const selectBoard = useSlateStore((s) => s.selectBoard);
+  const showToast = useSlateStore((s) => s.showToast);
+
+  const [stageSize, setStageSize] = useState({
+    width: window.innerWidth,
+    height: window.innerHeight,
+  });
+
+  const [isPanning, setIsPanning] = useState(false);
+  const [isDraggingNode, setIsDraggingNode] = useState(false);
+  const [isTransforming, setIsTransforming] = useState(false);
+  const [altPressed, setAltPressed] = useState(false);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [hoveredStrokeId, setHoveredStrokeId] = useState<string | null>(null);
+  const [activeSnapAnchor, setActiveSnapAnchor] = useState<{
+    nodeId: string;
+    side: AnchorSide;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [guides, setGuides] = useState<AlignmentGuide[]>([]);
+  const [spacingGuides, setSpacingGuides] = useState<SpacingGuide[]>([]);
+  const [rotationFeedback, setRotationFeedback] = useState<{
+    deg: number;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [eraserPos, setEraserPos] = useState<{ x: number; y: number } | null>(null);
+
+  const [draftStroke, setDraftStroke] = useState<Stroke | null>(null);
+  const [draftShape, setDraftShape] = useState<{
+    type: ShapeKind;
+    startX: number;
+    startY: number;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const [draftArrow, setDraftArrow] = useState<{
+    fromNode?: string;
+    fromSide?: AnchorSide;
+    fromPoint: [number, number];
+    toNode?: string;
+    toSide?: AnchorSide;
+    toPoint: [number, number];
+  } | null>(null);
+  const [marquee, setMarquee] = useState<{
+    startX: number;
+    startY: number;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    fromRightClick: boolean;
+    startClientX: number;
+    startClientY: number;
+  } | null>(null);
+  const [draggingEndpoint, setDraggingEndpoint] = useState<{
+    edgeId: string;
+    end: 'from' | 'to';
+  } | null>(null);
+
+  const panningRef = useRef<{
+    active: boolean;
+    startClientX: number;
+    startClientY: number;
+    origX: number;
+    origY: number;
+  }>({ active: false, startClientX: 0, startClientY: 0, origX: 0, origY: 0 });
+
+  const erasingRef = useRef(false);
+  const groupDragRef = useRef<{
+    leaderId: string;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    wasAltClone: boolean;
+    extraChildIds: string[];
+    recorded: boolean;
+  } | null>(null);
+  const quickFlowDragRef = useRef<{
+    nodeId: string;
+    side: Exclude<AnchorSide, 'auto'>;
+    startX: number;
+    startY: number;
+  } | null>(null);
+  const pointerScreenRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const clickIntentRef = useRef<{
+    downX: number;
+    downY: number;
+    maxTravel: number;
+    isDown: boolean;
+    prevClick: { x: number; y: number; travel: number; time: number } | null;
+    lastClick: { x: number; y: number; travel: number; time: number } | null;
+    lastInteractionEndMs: number;
+  }>({
+    downX: 0,
+    downY: 0,
+    maxTravel: 0,
+    isDown: false,
+    prevClick: null,
+    lastClick: null,
+    lastInteractionEndMs: 0,
+  });
+
+  useEffect(() => {
+    registerStageExporter(({ selectionOnly, transparentBg }) => {
+      const stage = stageRef.current;
+      if (!stage) return null;
+      const state = useSlateStore.getState();
+      const selSet = new Set(state.selectedIds);
+      const nMap = new Map(state.nodes.map((n) => [n.id, n]));
+      const tNodes = selectionOnly
+        ? state.nodes.filter((n) => selSet.has(n.id))
+        : state.nodes;
+      const tEdges = selectionOnly
+        ? state.edges.filter((e) => selSet.has(e.id))
+        : state.edges;
+      const tStrokes = selectionOnly
+        ? state.strokes.filter((s) => selSet.has(s.id))
+        : state.strokes;
+      const bounds = computeBoundsForItems(tNodes, tEdges, tStrokes, nMap);
+      if (!bounds) return null;
+
+      const prevPos = stage.position();
+      const prevScale = stage.scale();
+      const layer = stage.getLayers()[0];
+      let bgRect: Konva.Rect | null = null;
+
+      try {
+        const pad = 28;
+        if (!transparentBg && layer) {
+          bgRect = new Konva.Rect({
+            x: bounds.x - pad,
+            y: bounds.y - pad,
+            width: bounds.width + pad * 2,
+            height: bounds.height + pad * 2,
+            fill: state.settings.canvasBg,
+            listening: false,
+          });
+          layer.add(bgRect);
+          bgRect.moveToBottom();
+        }
+        stage.position({ x: -(bounds.x - pad), y: -(bounds.y - pad) });
+        stage.scale({ x: 1, y: 1 });
+        stage.batchDraw();
+        return stage.toDataURL({
+          pixelRatio: 2,
+          x: 0,
+          y: 0,
+          width: Math.ceil(bounds.width + pad * 2),
+          height: Math.ceil(bounds.height + pad * 2),
+        });
+      } finally {
+        if (bgRect) bgRect.destroy();
+        stage.position(prevPos);
+        stage.scale(prevScale);
+        stage.batchDraw();
+      }
+    });
+    return () => registerStageExporter(null);
+  }, []);
+
+  const nodeMap = useMemo(() => {
+    const m = new Map<string, CanvasNode>();
+    for (const n of nodes) m.set(n.id, n);
+    return m;
+  }, [nodes]);
+
+  useEffect(() => {
+    const onResize = () =>
+      setStageSize({ width: window.innerWidth, height: window.innerHeight });
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') setAltPressed(true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') setAltPressed(false);
+    };
+    const onBlur = () => setAltPressed(false);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  // Auto edge-panning when dragging an element, arrow endpoint, or marquee near viewport edges
+  useEffect(() => {
+    const active = isDraggingNode || Boolean(draggingEndpoint) || Boolean(marquee);
+    if (!active) return;
+    let rafId = 0;
+    const tick = () => {
+      const { x, y } = pointerScreenRef.current;
+      const margin = 36;
+      const speed = 10;
+      let panX = 0;
+      let panY = 0;
+      if (x > 0 && x < margin) panX = speed;
+      else if (x > window.innerWidth - margin) panX = -speed;
+      if (y > 0 && y < margin) panY = speed;
+      else if (y > window.innerHeight - margin) panY = -speed;
+      if (panX !== 0 || panY !== 0) {
+        const vp = useSlateStore.getState().viewport;
+        useSlateStore.setState({ viewport: { ...vp, x: vp.x + panX, y: vp.y + panY } });
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isDraggingNode, draggingEndpoint, marquee]);
+
+  useEffect(() => {
+    if (editingNodeId && textareaRef.current) {
+      textareaRef.current.focus();
+      textareaRef.current.select();
+    }
+  }, [editingNodeId]);
+
+  useEffect(() => {
+    if (editingEdgeId && edgeInputRef.current) {
+      edgeInputRef.current.focus();
+      edgeInputRef.current.select();
+    }
+  }, [editingEdgeId]);
+
+  const toWorld = (clientX: number, clientY: number): [number, number] => [
+    (clientX - viewport.x) / viewport.scale,
+    (clientY - viewport.y) / viewport.scale,
+  ];
+
+  const snapCoord = (v: number): number => {
+    if (!settings.snapToGrid) return v;
+    const g = Math.max(8, settings.gridSpacing);
+    return Math.round(v / g) * g;
+  };
+
+  const handleWheel = (e: Konva.KonvaEventObject<WheelEvent>) => {
+    e.evt.preventDefault();
+    const stage = stageRef.current;
+    if (!stage) return;
+    const pointer = stage.getPointerPosition();
+    if (!pointer) return;
+
+    const oldScale = viewport.scale;
+    const dir = (e.evt.deltaY > 0 ? -1 : 1) * (settings.invertZoom ? -1 : 1);
+    const step = 1 + 0.08 * settings.zoomSpeed;
+    const factor = dir > 0 ? step : 1 / step;
+    const newScale = Math.min(5, Math.max(0.1, oldScale * factor));
+
+    const mousePointTo = {
+      x: (pointer.x - viewport.x) / oldScale,
+      y: (pointer.y - viewport.y) / oldScale,
+    };
+
+    setViewport({
+      scale: newScale,
+      x: pointer.x - mousePointTo.x * newScale,
+      y: pointer.y - mousePointTo.y * newScale,
+    });
+  };
+
+  const handleMouseDown = (e: Konva.KonvaEventObject<MouseEvent>) => {
+    const evt = e.evt;
+    const stage = stageRef.current;
+    if (!stage) return;
+
+    setContextMenu(null);
+
+    if (evt.button === 0) {
+      clickIntentRef.current.downX = evt.clientX;
+      clickIntentRef.current.downY = evt.clientY;
+      clickIntentRef.current.maxTravel = 0;
+      clickIntentRef.current.isDown = true;
+    }
+
+    const pointer = stage.getPointerPosition();
+    if (!pointer) return;
+    const [wx, wy] = toWorld(pointer.x, pointer.y);
+
+    // Universal pan fallbacks: Middle mouse or Space+drag
+    if (evt.button === 1 || spacePressed) {
+      evt.preventDefault();
+      panningRef.current = {
+        active: true,
+        startClientX: evt.clientX,
+        startClientY: evt.clientY,
+        origX: viewport.x,
+        origY: viewport.y,
+      };
+      setIsPanning(true);
+      return;
+    }
+
+    // Right-click on empty canvas: starts right-click marquee (or opens context menu on release if no drag)
+    if (evt.button === 2) {
+      evt.preventDefault();
+      if (e.target === stage) {
+        setEditingNodeId(null);
+        setEditingEdgeId(null);
+        setMarquee({
+          startX: wx,
+          startY: wy,
+          x: wx,
+          y: wy,
+          width: 0,
+          height: 0,
+          fromRightClick: true,
+          startClientX: evt.clientX,
+          startClientY: evt.clientY,
+        });
+      }
+      return;
+    }
+
+    if (evt.button !== 0) return;
+
+    if (tool === 'pen' || tool === 'highlighter') {
+      setEditingNodeId(null);
+      setEditingEdgeId(null);
+      setSelectedIds([]);
+      const col =
+        tool === 'highlighter' ? settings.defaultHighlighterColor : strokeColor;
+      setDraftStroke({
+        id: makeId('stroke'),
+        tool,
+        points: [wx, wy],
+        color: strokeColor || col,
+        strokeWidth: tool === 'highlighter' ? Math.max(20, strokeWidth * 4) : strokeWidth,
+        opacity: tool === 'highlighter' ? 0.34 : 1,
+      });
+      return;
+    }
+
+    if (tool === 'eraser') {
+      erasingRef.current = true;
+      const hit = strokes.find(
+        (st) => !st.locked && pointNearStroke(wx, wy, st, 14 / viewport.scale),
+      );
+      if (hit) removeStroke(hit.id);
+      return;
+    }
+
+    if (tool === 'shapes') {
+      setEditingNodeId(null);
+      setEditingEdgeId(null);
+      setSelectedIds([]);
+      const sx = snapCoord(wx);
+      const sy = snapCoord(wy);
+      setDraftShape({
+        type: activeShapeKind,
+        startX: sx,
+        startY: sy,
+        x: sx,
+        y: sy,
+        width: 0,
+        height: 0,
+      });
+      return;
+    }
+
+    if (tool === 'arrow') {
+      setEditingNodeId(null);
+      setEditingEdgeId(null);
+      const snap = findMagneticAnchor(wx, wy, nodes, 20 / viewport.scale);
+      setDraftArrow({
+        fromNode: snap?.nodeId,
+        fromSide: snap?.side,
+        fromPoint: snap ? [snap.x, snap.y] : [wx, wy],
+        toPoint: [wx, wy],
+      });
+      return;
+    }
+
+    if (tool === 'text') {
+      const id = makeId('text');
+      addNode({
+        id,
+        type: 'text',
+        x: Math.round(wx - 20),
+        y: Math.round(wy - 14),
+        width: 240,
+        height: 44,
+        text: '',
+        hasBackground: false,
+        fontSize: 16,
+        fontFamily: 'sans',
+        textColor: settings.defaultTextColor,
+        textAlign: 'left',
+      });
+      setSelectedIds([id]);
+      setEditingNodeId(id);
+      if (!toolLocked) setTool('select');
+      return;
+    }
+
+    // Unified Select (V) on empty canvas:
+    if (e.target === stage) {
+      setEditingNodeId(null);
+      setEditingEdgeId(null);
+      const wantMarquee = evt.shiftKey || settings.emptyDragMode === 'marquee';
+      if (wantMarquee) {
+        if (!evt.shiftKey) setSelectedIds([]);
+        setMarquee({
+          startX: wx,
+          startY: wy,
+          x: wx,
+          y: wy,
+          width: 0,
+          height: 0,
+          fromRightClick: false,
+          startClientX: evt.clientX,
+          startClientY: evt.clientY,
+        });
+      } else {
+        setSelectedIds([]);
+        panningRef.current = {
+          active: true,
+          startClientX: evt.clientX,
+          startClientY: evt.clientY,
+          origX: viewport.x,
+          origY: viewport.y,
+        };
+        setIsPanning(true);
+      }
+    }
+  };
+
+  const handleMouseMove = (e: Konva.KonvaEventObject<MouseEvent>) => {
+    const evt = e.evt;
+    const stage = stageRef.current;
+    const pointer = stage?.getPointerPosition();
+
+    if (clickIntentRef.current.isDown) {
+      const dist = Math.hypot(
+        evt.clientX - clickIntentRef.current.downX,
+        evt.clientY - clickIntentRef.current.downY,
+      );
+      if (dist > clickIntentRef.current.maxTravel) {
+        clickIntentRef.current.maxTravel = dist;
+      }
+    }
+
+    if (pointer) {
+      pointerScreenRef.current = { x: evt.clientX, y: evt.clientY };
+      const [cwx, cwy] = toWorld(pointer.x, pointer.y);
+      fastCursorWorld = { x: cwx, y: cwy };
+    }
+
+    // Quick Flow drag threshold -> start live magnetic arrow from that edge
+    if (quickFlowDragRef.current && pointer) {
+      const qf = quickFlowDragRef.current;
+      if (Math.hypot(evt.clientX - qf.startX, evt.clientY - qf.startY) > 6) {
+        const src = nodeMap.get(qf.nodeId);
+        if (src) {
+          const anchor = getNodeAnchors(src).find((a) => a.side === qf.side);
+          const [wx, wy] = toWorld(pointer.x, pointer.y);
+          setDraftArrow({
+            fromNode: src.id,
+            fromSide: qf.side,
+            fromPoint: anchor ? [anchor.x, anchor.y] : [wx, wy],
+            toPoint: [wx, wy],
+          });
+        }
+        quickFlowDragRef.current = null;
+      }
+      return;
+    }
+
+    if (tool === 'eraser' && pointer) {
+      setEraserPos({ x: pointer.x, y: pointer.y });
+    } else if (eraserPos) {
+      setEraserPos(null);
+    }
+
+    if (panningRef.current.active) {
+      const dx = evt.clientX - panningRef.current.startClientX;
+      const dy = evt.clientY - panningRef.current.startClientY;
+      setViewport({
+        ...viewport,
+        x: panningRef.current.origX + dx,
+        y: panningRef.current.origY + dy,
+      });
+      return;
+    }
+
+    if (!pointer) return;
+    const [wx, wy] = toWorld(pointer.x, pointer.y);
+
+    if (draggingEndpoint) {
+      const edge = edges.find((ed) => ed.id === draggingEndpoint.edgeId);
+      if (!edge) return;
+      const exclude =
+        draggingEndpoint.end === 'from' ? edge.toNode : edge.fromNode;
+      const snap = findMagneticAnchor(wx, wy, nodes, 22 / viewport.scale, exclude);
+      setActiveSnapAnchor(snap);
+      if (draggingEndpoint.end === 'from') {
+        updateEdge(
+          edge.id,
+          snap
+            ? { fromNode: snap.nodeId, fromSide: snap.side, fromPoint: undefined }
+            : { fromNode: undefined, fromSide: undefined, fromPoint: [wx, wy] },
+          false,
+        );
+      } else {
+        updateEdge(
+          edge.id,
+          snap
+            ? { toNode: snap.nodeId, toSide: snap.side, toPoint: undefined }
+            : { toNode: undefined, toSide: undefined, toPoint: [wx, wy] },
+          false,
+        );
+      }
+      return;
+    }
+
+    if (tool === 'arrow') {
+      const snap = findMagneticAnchor(
+        wx,
+        wy,
+        nodes,
+        22 / viewport.scale,
+        draftArrow?.fromNode,
+      );
+      setActiveSnapAnchor(snap);
+      if (draftArrow) {
+        setDraftArrow((prev) =>
+          prev
+            ? {
+                ...prev,
+                toNode: snap?.nodeId,
+                toSide: snap?.side,
+                toPoint: snap ? [snap.x, snap.y] : [wx, wy],
+              }
+            : null,
+        );
+      }
+      return;
+    } else if (activeSnapAnchor) {
+      setActiveSnapAnchor(null);
+    }
+
+    if (draftStroke) {
+      setDraftStroke((prev) =>
+        prev ? { ...prev, points: [...prev.points, wx, wy] } : null,
+      );
+      return;
+    }
+
+    if (erasingRef.current) {
+      const hit = strokes.find(
+        (st) => !st.locked && pointNearStroke(wx, wy, st, 14 / viewport.scale),
+      );
+      if (hit) removeStroke(hit.id);
+      return;
+    }
+
+    if (draftShape) {
+      let curX = snapCoord(wx);
+      let curY = snapCoord(wy);
+      if (evt.shiftKey) {
+        const dx = curX - draftShape.startX;
+        const dy = curY - draftShape.startY;
+        const side = Math.max(Math.abs(dx), Math.abs(dy));
+        curX = draftShape.startX + Math.sign(dx || 1) * side;
+        curY = draftShape.startY + Math.sign(dy || 1) * side;
+      }
+      setDraftShape((prev) =>
+        prev
+          ? {
+              ...prev,
+              x: Math.min(prev.startX, curX),
+              y: Math.min(prev.startY, curY),
+              width: Math.abs(curX - prev.startX),
+              height: Math.abs(curY - prev.startY),
+            }
+          : null,
+      );
+      return;
+    }
+
+    if (marquee) {
+      setMarquee((prev) =>
+        prev
+          ? {
+              ...prev,
+              x: Math.min(prev.startX, wx),
+              y: Math.min(prev.startY, wy),
+              width: Math.abs(wx - prev.startX),
+              height: Math.abs(wy - prev.startY),
+            }
+          : null,
+      );
+    }
+  };
+
+  const handleMouseUp = (e: Konva.KonvaEventObject<MouseEvent>) => {
+    if (quickFlowDragRef.current) {
+      const { nodeId, side } = quickFlowDragRef.current;
+      quickFlowDragRef.current = null;
+      quickFlowSpawn(nodeId, side);
+      return;
+    }
+    const now = performance.now();
+    if (e.evt.button === 0 && clickIntentRef.current.isDown) {
+      clickIntentRef.current.isDown = false;
+      clickIntentRef.current.prevClick = clickIntentRef.current.lastClick;
+      clickIntentRef.current.lastClick = {
+        x: e.evt.clientX,
+        y: e.evt.clientY,
+        travel: clickIntentRef.current.maxTravel,
+        time: now,
+      };
+    }
+
+    if (panningRef.current.active) {
+      panningRef.current.active = false;
+      setIsPanning(false);
+      if (clickIntentRef.current.maxTravel > 4) {
+        clickIntentRef.current.lastInteractionEndMs = now;
+      }
+      return;
+    }
+    if (draggingEndpoint) {
+      setDraggingEndpoint(null);
+      setActiveSnapAnchor(null);
+      return;
+    }
+    if (erasingRef.current) {
+      erasingRef.current = false;
+      return;
+    }
+    if (draftStroke) {
+      if (draftStroke.points.length >= 4) {
+        addStroke(draftStroke);
+      }
+      setDraftStroke(null);
+      return;
+    }
+    if (draftShape) {
+      const defaultW =
+        draftShape.type === 'section' ? 380 : draftShape.type === 'line' ? 180 : 140;
+      const defaultH =
+        draftShape.type === 'section' ? 260 : draftShape.type === 'line' ? 24 : 100;
+      const w = draftShape.width > 8 ? draftShape.width : defaultW;
+      const h = draftShape.height > 8 ? draftShape.height : defaultH;
+      const id = makeId(draftShape.type);
+      addNode({
+        id,
+        type: draftShape.type,
+        x: Math.round(draftShape.x),
+        y: Math.round(draftShape.y),
+        width: Math.round(w),
+        height: Math.round(h),
+        color:
+          draftShape.type === 'section'
+            ? 'rgba(30, 41, 59, 0.24)'
+            : settings.defaultShapeFill,
+        strokeColor:
+          draftShape.type === 'section'
+            ? 'rgba(148, 163, 184, 0.35)'
+            : settings.defaultShapeStroke,
+        strokeWidth: draftShape.type === 'section' ? 1.5 : 2,
+        strokeStyle: 'solid',
+        opacity: 1,
+        text: draftShape.type === 'section' ? 'Section' : '',
+        textColor: settings.defaultTextColor,
+        fontSize: 15,
+        fontFamily: 'sans',
+        textAlign: 'center',
+      });
+      setSelectedIds([id]);
+      setDraftShape(null);
+      if (!toolLocked) setTool('select');
+      return;
+    }
+    if (draftArrow) {
+      const [tx, ty] = draftArrow.toPoint;
+      const [fx, fy] = draftArrow.fromPoint;
+      if (Math.hypot(tx - fx, ty - fy) > 12) {
+        const id = makeId('edge');
+        addEdge({
+          id,
+          fromNode: draftArrow.fromNode,
+          fromSide: draftArrow.fromSide,
+          toNode: draftArrow.toNode,
+          toSide: draftArrow.toSide,
+          fromPoint: draftArrow.fromNode ? undefined : draftArrow.fromPoint,
+          toPoint: draftArrow.toNode ? undefined : draftArrow.toPoint,
+          color: strokeColor,
+          strokeWidth: 2.5,
+          strokeStyle: 'solid',
+          lineStyle: settings.defaultConnectorStyle,
+          arrowHead: 'end',
+        });
+        setSelectedIds([id]);
+        if (!toolLocked) setTool('select');
+      }
+      setDraftArrow(null);
+      setActiveSnapAnchor(null);
+      return;
+    }
+    if (marquee) {
+      const dragDist = Math.hypot(
+        e.evt.clientX - marquee.startClientX,
+        e.evt.clientY - marquee.startClientY,
+      );
+      if (marquee.fromRightClick && dragDist <= 4) {
+        setContextMenu({
+          x: e.evt.clientX,
+          y: e.evt.clientY,
+          worldX: marquee.startX,
+          worldY: marquee.startY,
+          targetId: null,
+        });
+      } else if (marquee.width > 3 || marquee.height > 3) {
+        clickIntentRef.current.lastInteractionEndMs = now;
+        const box = {
+          x: marquee.x,
+          y: marquee.y,
+          width: marquee.width,
+          height: marquee.height,
+        };
+        const hitIds: string[] = [];
+        for (const n of nodes) {
+          if (!n.locked && rectsIntersect(box, n)) hitIds.push(n.id);
+        }
+        for (const st of strokes) {
+          if (!st.locked && rectsIntersect(box, getStrokeBounds(st))) hitIds.push(st.id);
+        }
+        for (const ed of edges) {
+          if (ed.locked) continue;
+          const geom = computeEdgeGeometry(ed, nodeMap);
+          if (!geom) continue;
+          const minX = Math.min(geom.start.x, geom.end.x, geom.mid.x);
+          const minY = Math.min(geom.start.y, geom.end.y, geom.mid.y);
+          const maxX = Math.max(geom.start.x, geom.end.x, geom.mid.x);
+          const maxY = Math.max(geom.start.y, geom.end.y, geom.mid.y);
+          if (
+            rectsIntersect(box, {
+              x: minX,
+              y: minY,
+              width: Math.max(4, maxX - minX),
+              height: Math.max(4, maxY - minY),
+            })
+          ) {
+            hitIds.push(ed.id);
+          }
+        }
+        setSelectedIds(expandGroupSelection(hitIds));
+      }
+      setMarquee(null);
+    }
+  };
+
+  const handleStageDblClick = (e: Konva.KonvaEventObject<MouseEvent>) => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const ci = clickIntentRef.current;
+    const c1 = ci.prevClick;
+    const c2 = ci.lastClick;
+    const allowed = shouldAllowEmptyCanvasDblClick({
+      tool,
+      isEmptyTarget: e.target === stage,
+      firstClickTravelPx: c1 ? c1.travel : 999,
+      secondClickTravelPx: c2 ? c2.travel : 999,
+      clickDistancePx: c1 && c2 ? Math.hypot(c2.x - c1.x, c2.y - c1.y) : 999,
+      nowMs: performance.now(),
+      lastInteractionEndMs: ci.lastInteractionEndMs,
+    });
+    if (!allowed) return;
+
+    const pointer = stage.getPointerPosition();
+    if (!pointer) return;
+    const [wx, wy] = toWorld(pointer.x, pointer.y);
+    const id = makeId('text');
+    addNode({
+      id,
+      type: 'text',
+      x: Math.round(wx - 20),
+      y: Math.round(wy - 14),
+      width: 240,
+      height: 44,
+      text: '',
+      hasBackground: false,
+      fontSize: 16,
+      fontFamily: 'sans',
+      textColor: settings.defaultTextColor,
+      textAlign: 'left',
+    });
+    setSelectedIds([id]);
+    setEditingNodeId(id);
+  };
+
+  const handleItemSelect = (
+    id: string,
+    shiftKey: boolean,
+    ctrlKey = false,
+    clientX?: number,
+    clientY?: number,
+  ) => {
+    if (formatPainterActive) {
+      applyCopiedStyleTo([id]);
+      return;
+    }
+    if (tool !== 'select') return;
+
+    // Ctrl+Click on text containing a URL opens it; otherwise Select-Through overlapping layers
+    if (ctrlKey && clientX !== undefined && clientY !== undefined) {
+      const clickedNode = nodeMap.get(id);
+      const url = clickedNode?.type === 'text' ? extractFirstUrl(clickedNode.text) : null;
+      if (url) {
+        ipc.openUrl(url).catch((err) => showToast(String(err)));
+        return;
+      }
+      const [wx, wy] = toWorld(clientX, clientY);
+      const hitsTopDown = [...nodes]
+        .reverse()
+        .filter(
+          (n) => wx >= n.x && wx <= n.x + n.width && wy >= n.y && wy <= n.y + n.height,
+        );
+      if (hitsTopDown.length > 1) {
+        const curIdx = hitsTopDown.findIndex((n) => selectedIds.includes(n.id));
+        const next = hitsTopDown[(curIdx + 1) % hitsTopDown.length];
+        setSelectedIds(expandGroupSelection([next.id]));
+        return;
+      }
+    }
+
+    const groupIds = expandGroupSelection([id]);
+    if (shiftKey) {
+      const already = selectedIds.includes(id);
+      const groupSet = new Set(groupIds);
+      setSelectedIds(
+        already
+          ? selectedIds.filter((s) => !groupSet.has(s))
+          : Array.from(new Set([...selectedIds, ...groupIds])),
+      );
+    } else if (!selectedIds.includes(id)) {
+      setSelectedIds(groupIds);
+    }
+  };
+
+  const openObjectContextMenu = (e: Konva.KonvaEventObject<MouseEvent>, id: string) => {
+    e.evt.preventDefault();
+    e.cancelBubble = true;
+    if (!selectedIds.includes(id)) setSelectedIds(expandGroupSelection([id]));
+    const [wx, wy] = toWorld(e.evt.clientX, e.evt.clientY);
+    setContextMenu({
+      x: e.evt.clientX,
+      y: e.evt.clientY,
+      worldX: wx,
+      worldY: wy,
+      targetId: id,
+    });
+  };
+
+  // Real-time multi-select drag + Alt+Drag clone + alignment guides
+  const handleNodeDragStart = (
+    node: CanvasNode,
+    e: Konva.KonvaEventObject<DragEvent>,
+  ) => {
+    const curSel = useSlateStore.getState().selectedIds;
+    if (!curSel.includes(node.id)) {
+      setSelectedIds(expandGroupSelection([node.id]));
+    }
+    if (e.evt.altKey) {
+      // Alt+Drag: leave stationary clones behind while dragging the active selection
+      const s = useSlateStore.getState();
+      const idSet = new Set(s.selectedIds);
+      const origNodes = s.nodes.filter((n) => idSet.has(n.id) && !n.locked);
+      const origStrokes = s.strokes.filter((st) => idSet.has(st.id) && !st.locked);
+      const origEdges = s.edges.filter(
+        (ed) =>
+          !ed.locked &&
+          (idSet.has(ed.id) ||
+            (ed.fromNode && idSet.has(ed.fromNode) && ed.toNode && idSet.has(ed.toNode))),
+      );
+      if (origNodes.length > 0 || origStrokes.length > 0) {
+        pushHistory();
+        const nodeIdMap = new Map<string, string>();
+        const groupIdMap = new Map<string, string>();
+        const mapGrp = (g?: string) => {
+          if (!g) return undefined;
+          let m = groupIdMap.get(g);
+          if (!m) {
+            m = makeId('grp');
+            groupIdMap.set(g, m);
+          }
+          return m;
+        };
+        const behindNodes = origNodes.map((n) => {
+          const nid = makeId(n.type);
+          nodeIdMap.set(n.id, nid);
+          return { ...n, id: nid, groupId: mapGrp(n.groupId) };
+        });
+        const behindStrokes = origStrokes.map((st) => ({
+          ...st,
+          id: makeId('stroke'),
+          points: [...st.points],
+          groupId: mapGrp(st.groupId),
+        }));
+        const behindEdges = origEdges
+          .filter((ed) => (!ed.fromNode || nodeIdMap.has(ed.fromNode)) && (!ed.toNode || nodeIdMap.has(ed.toNode)))
+          .map((ed) => ({
+            ...ed,
+            id: makeId('edge'),
+            fromNode: ed.fromNode ? nodeIdMap.get(ed.fromNode) : undefined,
+            toNode: ed.toNode ? nodeIdMap.get(ed.toNode) : undefined,
+            groupId: mapGrp(ed.groupId),
+          }));
+        useSlateStore.setState((st) => ({
+          nodes: [...behindNodes, ...st.nodes],
+          strokes: [...behindStrokes, ...st.strokes],
+          edges: [...behindEdges, ...st.edges],
+        }));
+      }
+    } else {
+      pushHistory();
+    }
+    const sNow = useSlateStore.getState();
+    const extraChildIds =
+      node.type === 'section'
+        ? getSectionChildren(node, sNow.nodes)
+            .map((c) => c.id)
+            .filter((cid) => !sNow.selectedIds.includes(cid))
+        : [];
+    setIsDraggingNode(true);
+    groupDragRef.current = {
+      leaderId: node.id,
+      startX: node.x,
+      startY: node.y,
+      lastX: node.x,
+      lastY: node.y,
+      wasAltClone: Boolean(e.evt.altKey),
+      extraChildIds,
+      recorded: true,
+    };
+  };
+
+  const handleNodeDragMove = (
+    node: CanvasNode,
+    e: Konva.KonvaEventObject<DragEvent>,
+  ) => {
+    const target = e.target;
+    let nextX = target.x();
+    let nextY = target.y();
+
+    const altBypass = e.evt.altKey;
+    if (!altBypass && settings.snapToGrid) {
+      nextX = snapCoord(nextX);
+      nextY = snapCoord(nextY);
+    }
+
+    const selSet = new Set(useSlateStore.getState().selectedIds);
+    if (!altBypass && settings.snapToObjects && selSet.size === 1 && node.type !== 'section') {
+      const others = nodes.filter((o) => !selSet.has(o.id) && o.type !== 'section');
+      const thresh = 6 / viewport.scale;
+      const res = computeAlignmentGuides(
+        { x: nextX, y: nextY, width: node.width, height: node.height },
+        others,
+        thresh,
+      );
+      nextX = res.x;
+      nextY = res.y;
+      setGuides(res.guides);
+
+      const sp = computeSpacingGuides(
+        { x: nextX, y: nextY, width: node.width, height: node.height },
+        others,
+        thresh,
+      );
+      if (sp.spacingGuides.length > 0) {
+        nextX = sp.x;
+        nextY = sp.y;
+      }
+      setSpacingGuides(sp.spacingGuides);
+    } else {
+      if (guides.length > 0) setGuides([]);
+      if (spacingGuides.length > 0) setSpacingGuides([]);
+    }
+
+    target.x(nextX);
+    target.y(nextY);
+
+    const drag = groupDragRef.current;
+    if (!drag || drag.leaderId !== node.id) return;
+    const dx = nextX - drag.lastX;
+    const dy = nextY - drag.lastY;
+    drag.lastX = nextX;
+    drag.lastY = nextY;
+
+    if (dx !== 0 || dy !== 0) {
+      moveSelectionBy(dx, dy, false);
+      if (drag.extraChildIds.length > 0) {
+        const extraSet = new Set(drag.extraChildIds);
+        useSlateStore.setState((st) => ({
+          nodes: st.nodes.map((n) =>
+            extraSet.has(n.id) ? { ...n, x: n.x + dx, y: n.y + dy } : n,
+          ),
+        }));
+      }
+    }
+  };
+
+  const handleNodeDragEnd = () => {
+    const drag = groupDragRef.current;
+    if (drag && drag.wasAltClone) {
+      const totalDx = Math.round(drag.lastX - drag.startX);
+      const totalDy = Math.round(drag.lastY - drag.startY);
+      if (Math.abs(totalDx) > 2 || Math.abs(totalDy) > 2) {
+        recordAltDragOrigin(useSlateStore.getState().selectedIds, totalDx, totalDy);
+      }
+    }
+    groupDragRef.current = null;
+    setIsDraggingNode(false);
+    setGuides([]);
+    setSpacingGuides([]);
+    clickIntentRef.current.lastInteractionEndMs = performance.now();
+  };
+
+  const handleStrokeDragStart = (st: Stroke) => {
+    const curSel = useSlateStore.getState().selectedIds;
+    if (!curSel.includes(st.id)) {
+      setSelectedIds(expandGroupSelection([st.id]));
+    }
+    pushHistory();
+    setIsDraggingNode(true);
+    groupDragRef.current = {
+      leaderId: st.id,
+      startX: st.x ?? 0,
+      startY: st.y ?? 0,
+      lastX: st.x ?? 0,
+      lastY: st.y ?? 0,
+      wasAltClone: false,
+      extraChildIds: [],
+      recorded: true,
+    };
+  };
+
+  const handleStrokeDragMove = (
+    st: Stroke,
+    e: Konva.KonvaEventObject<DragEvent>,
+  ) => {
+    const drag = groupDragRef.current;
+    if (!drag || drag.leaderId !== st.id) return;
+    const nextX = e.target.x();
+    const nextY = e.target.y();
+    const dx = nextX - drag.lastX;
+    const dy = nextY - drag.lastY;
+    drag.lastX = nextX;
+    drag.lastY = nextY;
+    if (dx !== 0 || dy !== 0) {
+      moveSelectionBy(dx, dy, false);
+    }
+  };
+
+  const editingNode = editingNodeId ? nodeMap.get(editingNodeId) : undefined;
+  const editingEdge = editingEdgeId
+    ? edges.find((ed) => ed.id === editingEdgeId)
+    : undefined;
+  const editingEdgeGeom = editingEdge
+    ? computeEdgeGeometry(editingEdge, nodeMap)
+    : null;
+
+  const singleSelectedNode =
+    selectedIds.length === 1 ? nodeMap.get(selectedIds[0]) : undefined;
+
+  // Grid styling
+  const gridSpacing = Math.max(10, settings.gridSpacing * viewport.scale);
+  const bgStyle: React.CSSProperties = {
+    backgroundColor: settings.canvasBg,
+    backgroundPosition: `${viewport.x}px ${viewport.y}px`,
+    backgroundSize: `${gridSpacing}px ${gridSpacing}px`,
+  };
+  if (settings.gridStyle === 'dots') {
+    bgStyle.backgroundImage =
+      'radial-gradient(circle, rgba(148, 163, 184, 0.22) 1.2px, transparent 1.2px)';
+  } else if (settings.gridStyle === 'lines') {
+    bgStyle.backgroundImage =
+      'linear-gradient(to right, rgba(148, 163, 184, 0.09) 1px, transparent 1px), linear-gradient(to bottom, rgba(148, 163, 184, 0.09) 1px, transparent 1px)';
+  } else {
+    bgStyle.backgroundImage = 'none';
+  }
+
+  const stageCursor = isPanning
+    ? 'grabbing'
+    : spacePressed || (tool === 'select' && settings.emptyDragMode === 'pan' && !hoveredNodeId)
+      ? 'grab'
+      : tool === 'pen' || tool === 'highlighter' || tool === 'shapes' || tool === 'arrow'
+        ? 'crosshair'
+        : tool === 'eraser'
+          ? 'none'
+          : tool === 'text'
+            ? 'text'
+            : 'default';
+
+  const highlighterStrokes = strokes.filter((s) => s.tool === 'highlighter');
+  const penStrokes = strokes.filter((s) => s.tool !== 'highlighter');
+
+  // Show anchor dots when hovering a node in arrow tool OR dragging an arrow/endpoint
+  const anchorDisplayNodeId =
+    tool === 'arrow' || draggingEndpoint
+      ? activeSnapAnchor?.nodeId || hoveredNodeId
+      : null;
+  const anchorDisplayNode = anchorDisplayNodeId
+    ? nodeMap.get(anchorDisplayNodeId)
+    : undefined;
+
+  const selectedEdge =
+    selectedIds.length === 1
+      ? edges.find((ed) => ed.id === selectedIds[0])
+      : undefined;
+  const selectedEdgeGeom = selectedEdge
+    ? computeEdgeGeometry(selectedEdge, nodeMap)
+    : null;
+
+  return (
+    <div
+      className="canvas-wrapper"
+      style={{ ...bgStyle, cursor: stageCursor }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <Stage
+        ref={stageRef}
+        width={stageSize.width}
+        height={stageSize.height}
+        x={viewport.x}
+        y={viewport.y}
+        scaleX={viewport.scale}
+        scaleY={viewport.scale}
+        onWheel={handleWheel}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+        onDblClick={handleStageDblClick}
+      >
+        <Layer>
+          {/* Highlighter strokes behind cards/text so text stays crisp */}
+          {highlighterStrokes.map((st) => {
+            const isSelected = selectedIds.includes(st.id);
+            const isHovered = hoveredStrokeId === st.id && tool === 'select';
+            const hitW = Math.max(st.strokeWidth + 14, 18) / viewport.scale;
+            return (
+              <Group
+                key={st.id}
+                id={st.id}
+                x={st.x ?? 0}
+                y={st.y ?? 0}
+                width={st.width ?? 10}
+                height={st.height ?? 10}
+                rotation={st.rotation || 0}
+                draggable={tool === 'select' && !spacePressed && !st.locked}
+                onMouseEnter={() => setHoveredStrokeId(st.id)}
+                onMouseLeave={() =>
+                  setHoveredStrokeId((prev) => (prev === st.id ? null : prev))
+                }
+                onClick={(e) => {
+                  if (tool === 'eraser' && !st.locked) {
+                    e.cancelBubble = true;
+                    removeStroke(st.id);
+                  } else if (tool === 'select' && e.evt.button === 0) {
+                    e.cancelBubble = true;
+                    handleItemSelect(st.id, e.evt.shiftKey);
+                  }
+                }}
+                onContextMenu={(e) => openObjectContextMenu(e, st.id)}
+                onDragStart={() => handleStrokeDragStart(st)}
+                onDragMove={(e) => handleStrokeDragMove(st, e)}
+                onDragEnd={handleNodeDragEnd}
+              >
+                <Line
+                  points={st.points}
+                  stroke={st.color}
+                  strokeWidth={st.strokeWidth}
+                  opacity={isHovered && !isSelected ? Math.min(0.6, st.opacity + 0.16) : st.opacity}
+                  tension={0.5}
+                  lineCap="round"
+                  lineJoin="round"
+                  hitStrokeWidth={hitW}
+                />
+              </Group>
+            );
+          })}
+
+          {draftStroke && draftStroke.tool === 'highlighter' && (
+            <Line
+              points={draftStroke.points}
+              stroke={draftStroke.color}
+              strokeWidth={draftStroke.strokeWidth}
+              opacity={draftStroke.opacity}
+              tension={0.5}
+              lineCap="round"
+              lineJoin="round"
+            />
+          )}
+
+          {/* Nodes */}
+          {nodes.map((node) => {
+            const isSelected = selectedIds.includes(node.id);
+            const isEditing = editingNodeId === node.id;
+            const draggable =
+              tool === 'select' && !spacePressed && !isEditing && !node.locked;
+
+            return (
+              <Group
+                key={node.id}
+                id={node.id}
+                x={node.x}
+                y={node.y}
+                width={node.width}
+                height={node.height}
+                rotation={node.rotation || 0}
+                draggable={draggable}
+                onMouseEnter={() => setHoveredNodeId(node.id)}
+                onMouseLeave={() =>
+                  setHoveredNodeId((prev) => (prev === node.id ? null : prev))
+                }
+                onClick={(e) => {
+                  if (e.evt.button !== 0) return;
+                  e.cancelBubble = true;
+                  handleItemSelect(
+                    node.id,
+                    e.evt.shiftKey,
+                    e.evt.ctrlKey || e.evt.metaKey,
+                    e.evt.clientX,
+                    e.evt.clientY,
+                  );
+                }}
+                onContextMenu={(e) => openObjectContextMenu(e, node.id)}
+                onDblClick={(e) => {
+                  e.cancelBubble = true;
+                  if (node.locked) return;
+                  if (node.type === 'image') {
+                    setCroppingNodeId(node.id);
+                  } else if (node.type === 'text' || (isShapeType(node.type) && node.type !== 'line')) {
+                    setEditingNodeId(node.id);
+                  } else if (node.type === 'file' && node.file) {
+                    ipc.openLocalPath(node.file).catch((err) => showToast(String(err)));
+                  } else if (node.type === 'link' && node.url) {
+                    ipc.openUrl(node.url).catch((err) => showToast(String(err)));
+                  } else if (node.type === 'board' && node.boardTarget) {
+                    void selectBoard(node.boardTarget);
+                  }
+                }}
+                onDragStart={(e) => handleNodeDragStart(node, e)}
+                onDragMove={(e) => handleNodeDragMove(node, e)}
+                onDragEnd={handleNodeDragEnd}
+              >
+                {/* Plain Text (or optional background pill) + Canva Hover Outline */}
+                {node.type === 'text' && (() => {
+                  const fontSpec = FONT_FAMILIES[node.fontFamily || 'sans'].css;
+                  const fontStyleStr =
+                    `${node.fontWeight === 'bold' ? 'bold ' : ''}${node.fontStyle === 'italic' ? 'italic' : ''}`.trim() ||
+                    'normal';
+                  const hasBg = Boolean(node.hasBackground);
+                  const showHoverOutline =
+                    tool === 'select' &&
+                    settings.showTextHoverOutline &&
+                    hoveredNodeId === node.id &&
+                    !isSelected &&
+                    !isEditing;
+                  const padX = hasBg ? 12 : 4;
+                  const padY = hasBg ? 10 : 4;
+                  const displayText = node.text
+                    ? applyTextCase(node.text, node.textCase)
+                    : 'Type here...';
+
+                  return (
+                    <>
+                      <Rect
+                        width={node.width}
+                        height={node.height}
+                        fill={hasBg ? node.color || '#1b1f27' : 'transparent'}
+                        opacity={hasBg ? node.bgOpacity ?? 1 : 1}
+                        stroke={
+                          isSelected
+                            ? settings.accentColor
+                            : showHoverOutline
+                              ? 'rgba(148, 163, 184, 0.55)'
+                              : hasBg
+                                ? '#2e3545'
+                                : 'transparent'
+                        }
+                        strokeWidth={
+                          isSelected
+                            ? 1.2 / viewport.scale
+                            : showHoverOutline
+                              ? 1 / viewport.scale
+                              : hasBg
+                                ? 1
+                                : 0
+                        }
+                        cornerRadius={hasBg ? 10 : 4}
+                      />
+                      {!isEditing && (
+                        <Text
+                          x={padX}
+                          y={padY}
+                          width={Math.max(16, node.width - padX * 2)}
+                          height={Math.max(16, node.height - padY * 2)}
+                          text={displayText}
+                          fill={node.text ? node.textColor || '#f1f5f9' : '#64748b'}
+                          fontSize={node.fontSize || 16}
+                          fontFamily={fontSpec}
+                          fontStyle={fontStyleStr}
+                          textDecoration={node.textDecoration || ''}
+                          align={node.textAlign || 'left'}
+                          lineHeight={node.lineHeight || 1.4}
+                          letterSpacing={node.letterSpacing || 0}
+                        />
+                      )}
+                    </>
+                  );
+                })()}
+
+                {/* All 9 Shapes */}
+                {isShapeType(node.type) && (
+                  <ShapeRenderer
+                    node={node}
+                    isSelected={isSelected}
+                    isEditing={isEditing}
+                    accentColor={settings.accentColor}
+                  />
+                )}
+
+                {/* Image */}
+                {node.type === 'image' && (
+                  <ImageNodeView
+                    node={node}
+                    isSelected={isSelected}
+                    accentColor={settings.accentColor}
+                  />
+                )}
+
+                {/* Local File / Folder Card (Proportionally Scaled) */}
+                {node.type === 'file' && (() => {
+                  const badge = fileBadge(node);
+                  const sc = node.cardScale || 1;
+                  const pad = 14 * sc;
+                  const badgeW = 54 * sc;
+                  const badgeH = 24 * sc;
+                  const btnH = 24 * sc;
+                  const openW = 72 * sc;
+                  const revW = 108 * sc;
+                  const btnY = node.height - 34 * sc;
+                  return (
+                    <>
+                      <Rect
+                        width={node.width}
+                        height={node.height}
+                        fill={node.color && node.color !== 'transparent' ? node.color : '#171c26'}
+                        stroke={isSelected ? settings.accentColor : '#334155'}
+                        strokeWidth={(isSelected ? 2 : 1.2) * sc}
+                        cornerRadius={10 * sc}
+                        shadowColor="rgba(0,0,0,0.4)"
+                        shadowBlur={14 * sc}
+                        shadowOffsetY={4 * sc}
+                      />
+                      <Rect
+                        x={pad}
+                        y={pad}
+                        width={badgeW}
+                        height={badgeH}
+                        fill={badge.accent}
+                        opacity={0.18}
+                        cornerRadius={6 * sc}
+                      />
+                      <Text
+                        x={pad}
+                        y={pad}
+                        width={badgeW}
+                        height={badgeH}
+                        text={badge.tag}
+                        fill={badge.accent}
+                        fontSize={10 * sc}
+                        fontStyle="bold"
+                        align="center"
+                        verticalAlign="middle"
+                      />
+                      <Text
+                        x={pad + badgeW + 10 * sc}
+                        y={pad + 2 * sc}
+                        width={Math.max(40, node.width - (pad * 2 + badgeW + 10 * sc))}
+                        height={22 * sc}
+                        text={node.label || node.file || 'Local File'}
+                        fill="#f8fafc"
+                        fontSize={14 * sc}
+                        fontStyle="bold"
+                        ellipsis
+                        wrap="none"
+                      />
+                      <Text
+                        x={pad}
+                        y={46 * sc}
+                        width={Math.max(40, node.width - pad * 2)}
+                        height={22 * sc}
+                        text={node.file || ''}
+                        fill="#94a3b8"
+                        fontSize={11 * sc}
+                        ellipsis
+                        wrap="none"
+                      />
+                      <Group
+                        x={pad}
+                        y={btnY}
+                        onClick={(e) => {
+                          e.cancelBubble = true;
+                          if (node.file) {
+                            ipc.openLocalPath(node.file).catch((err) => showToast(String(err)));
+                          }
+                        }}
+                      >
+                        <Rect width={openW} height={btnH} fill="#2563eb" cornerRadius={6 * sc} />
+                        <Text
+                          width={openW}
+                          height={btnH}
+                          text="Open"
+                          fill="#ffffff"
+                          fontSize={11 * sc}
+                          fontStyle="bold"
+                          align="center"
+                          verticalAlign="middle"
+                        />
+                      </Group>
+                      <Group
+                        x={pad + openW + 8 * sc}
+                        y={btnY}
+                        onClick={(e) => {
+                          e.cancelBubble = true;
+                          if (node.file) {
+                            ipc
+                              .revealInExplorer(node.file)
+                              .catch((err) => showToast(String(err)));
+                          }
+                        }}
+                      >
+                        <Rect
+                          width={revW}
+                          height={btnH}
+                          fill="#1e293b"
+                          stroke="#475569"
+                          strokeWidth={1 * sc}
+                          cornerRadius={6 * sc}
+                        />
+                        <Text
+                          width={revW}
+                          height={btnH}
+                          text="Show in Folder"
+                          fill="#cbd5e1"
+                          fontSize={11 * sc}
+                          align="center"
+                          verticalAlign="middle"
+                        />
+                      </Group>
+                    </>
+                  );
+                })()}
+
+                {/* Web Link Card (Clean Structured Header + Zero Overlap + Proportional Scale) */}
+                {node.type === 'link' && (() => {
+                  const sc = node.cardScale || 1;
+                  const pad = 14 * sc;
+                  const badgeW = 46 * sc;
+                  const badgeH = 22 * sc;
+                  const btnW = 94 * sc;
+                  const btnH = 24 * sc;
+                  return (
+                    <>
+                      <Rect
+                        width={node.width}
+                        height={node.height}
+                        fill={node.color && node.color !== 'transparent' ? node.color : '#162032'}
+                        stroke={isSelected ? settings.accentColor : '#2563eb'}
+                        strokeWidth={(isSelected ? 2 : 1.2) * sc}
+                        cornerRadius={10 * sc}
+                        shadowColor="rgba(0,0,0,0.35)"
+                        shadowBlur={12 * sc}
+                        shadowOffsetY={4 * sc}
+                      />
+                      <Rect
+                        x={pad}
+                        y={pad}
+                        width={badgeW}
+                        height={badgeH}
+                        fill="#3b82f6"
+                        opacity={0.22}
+                        cornerRadius={6 * sc}
+                      />
+                      <Text
+                        x={pad}
+                        y={pad}
+                        width={badgeW}
+                        height={badgeH}
+                        text="LINK"
+                        fill="#60a5fa"
+                        fontSize={10 * sc}
+                        fontStyle="bold"
+                        align="center"
+                        verticalAlign="middle"
+                      />
+                      <Text
+                        x={pad + badgeW + 10 * sc}
+                        y={pad + 2 * sc}
+                        width={Math.max(40, node.width - (pad * 2 + badgeW + 10 * sc))}
+                        height={20 * sc}
+                        text={node.label || 'Web Link'}
+                        fill="#f1f5f9"
+                        fontSize={13.5 * sc}
+                        fontStyle="bold"
+                        ellipsis
+                        wrap="none"
+                      />
+                      <Text
+                        x={pad}
+                        y={44 * sc}
+                        width={Math.max(40, node.width - pad * 2)}
+                        height={20 * sc}
+                        text={node.url || ''}
+                        fill="#94a3b8"
+                        fontSize={11 * sc}
+                        ellipsis
+                        wrap="none"
+                      />
+                      <Group
+                        x={pad}
+                        y={node.height - 34 * sc}
+                        onClick={(e) => {
+                          e.cancelBubble = true;
+                          if (node.url) {
+                            ipc.openUrl(node.url).catch((err) => showToast(String(err)));
+                          }
+                        }}
+                      >
+                        <Rect width={btnW} height={btnH} fill="#1d4ed8" cornerRadius={6 * sc} />
+                        <Text
+                          width={btnW}
+                          height={btnH}
+                          text="Open Link ↗"
+                          fill="#ffffff"
+                          fontSize={11 * sc}
+                          fontStyle="bold"
+                          align="center"
+                          verticalAlign="middle"
+                        />
+                      </Group>
+                    </>
+                  );
+                })()}
+
+                {/* Board Link Card (Clean Structured Header + Proportional Scale) */}
+                {node.type === 'board' && (() => {
+                  const sc = node.cardScale || 1;
+                  const pad = 14 * sc;
+                  const badgeW = 54 * sc;
+                  const badgeH = 22 * sc;
+                  const btnW = 104 * sc;
+                  const btnH = 24 * sc;
+                  return (
+                    <>
+                      <Rect
+                        width={node.width}
+                        height={node.height}
+                        fill={node.color && node.color !== 'transparent' ? node.color : '#1f1b2e'}
+                        stroke={isSelected ? settings.accentColor : '#8b5cf6'}
+                        strokeWidth={(isSelected ? 2 : 1.2) * sc}
+                        cornerRadius={10 * sc}
+                        shadowColor="rgba(0,0,0,0.35)"
+                        shadowBlur={12 * sc}
+                        shadowOffsetY={4 * sc}
+                      />
+                      <Rect
+                        x={pad}
+                        y={pad}
+                        width={badgeW}
+                        height={badgeH}
+                        fill="#8b5cf6"
+                        opacity={0.22}
+                        cornerRadius={6 * sc}
+                      />
+                      <Text
+                        x={pad}
+                        y={pad}
+                        width={badgeW}
+                        height={badgeH}
+                        text="BOARD"
+                        fill="#a78bfa"
+                        fontSize={10 * sc}
+                        fontStyle="bold"
+                        align="center"
+                        verticalAlign="middle"
+                      />
+                      <Text
+                        x={pad + badgeW + 10 * sc}
+                        y={pad + 2 * sc}
+                        width={Math.max(40, node.width - (pad * 2 + badgeW + 10 * sc))}
+                        height={20 * sc}
+                        text={node.label || node.boardTarget || 'Board'}
+                        fill="#f5f3ff"
+                        fontSize={14 * sc}
+                        fontStyle="bold"
+                        ellipsis
+                        wrap="none"
+                      />
+                      <Text
+                        x={pad}
+                        y={44 * sc}
+                        width={Math.max(40, node.width - pad * 2)}
+                        height={20 * sc}
+                        text={`Slate board: ${node.boardTarget || ''}`}
+                        fill="#94a3b8"
+                        fontSize={11 * sc}
+                        ellipsis
+                        wrap="none"
+                      />
+                      <Group
+                        x={pad}
+                        y={node.height - 34 * sc}
+                        onClick={(e) => {
+                          e.cancelBubble = true;
+                          if (node.boardTarget) void selectBoard(node.boardTarget);
+                        }}
+                      >
+                        <Rect width={btnW} height={btnH} fill="#6d28d9" cornerRadius={6 * sc} />
+                        <Text
+                          width={btnW}
+                          height={btnH}
+                          text="Jump to Board"
+                          fill="#ffffff"
+                          fontSize={11 * sc}
+                          fontStyle="bold"
+                          align="center"
+                          verticalAlign="middle"
+                        />
+                      </Group>
+                    </>
+                  );
+                })()}
+
+                {/* Lock badge */}
+                {node.locked && (
+                  <Text
+                    x={node.width - 20}
+                    y={6}
+                    text="🔒"
+                    fontSize={11}
+                    listening={false}
+                  />
+                )}
+              </Group>
+            );
+          })}
+
+          {/* Smart Arrows & Connectors */}
+          {edges.map((edge) => {
+            const geom = computeEdgeGeometry(edge, nodeMap);
+            if (!geom) return null;
+            const isSelected = selectedIds.includes(edge.id);
+            const col = isSelected ? settings.accentColor : edge.color || '#94a3b8';
+            const sw = edge.strokeWidth ?? 2.5;
+            const dash = edge.strokeStyle === 'dashed' ? [8, 6] : undefined;
+            const headMode = edge.arrowHead || 'end';
+
+            return (
+              <Group key={edge.id}>
+                {headMode === 'none' ? (
+                  <Line
+                    points={geom.points}
+                    stroke={col}
+                    strokeWidth={isSelected ? sw + 1 : sw}
+                    dash={dash}
+                    lineCap="round"
+                    lineJoin="round"
+                    hitStrokeWidth={18}
+                    onClick={(e) => {
+                      if (e.evt.button !== 0) return;
+                      e.cancelBubble = true;
+                      handleItemSelect(edge.id, e.evt.shiftKey);
+                    }}
+                    onDblClick={(e) => {
+                      e.cancelBubble = true;
+                      if (!edge.locked) setEditingEdgeId(edge.id);
+                    }}
+                    onContextMenu={(e) => openObjectContextMenu(e, edge.id)}
+                  />
+                ) : (
+                  <Arrow
+                    points={geom.points}
+                    stroke={col}
+                    fill={col}
+                    strokeWidth={isSelected ? sw + 1 : sw}
+                    dash={dash}
+                    pointerLength={10}
+                    pointerWidth={9}
+                    pointerAtBeginning={headMode === 'both'}
+                    pointerAtEnding
+                    lineCap="round"
+                    lineJoin="round"
+                    hitStrokeWidth={18}
+                    onClick={(e) => {
+                      if (e.evt.button !== 0) return;
+                      e.cancelBubble = true;
+                      handleItemSelect(edge.id, e.evt.shiftKey);
+                    }}
+                    onDblClick={(e) => {
+                      e.cancelBubble = true;
+                      if (!edge.locked) setEditingEdgeId(edge.id);
+                    }}
+                    onContextMenu={(e) => openObjectContextMenu(e, edge.id)}
+                  />
+                )}
+
+                {edge.label && editingEdgeId !== edge.id && (
+                  <Group
+                    x={geom.mid.x}
+                    y={geom.mid.y}
+                    onDblClick={(e) => {
+                      e.cancelBubble = true;
+                      if (!edge.locked) setEditingEdgeId(edge.id);
+                    }}
+                  >
+                    <Rect
+                      x={-(edge.label.length * 4 + 10)}
+                      y={-12}
+                      width={edge.label.length * 8 + 20}
+                      height={24}
+                      fill="#161a22"
+                      stroke={col}
+                      strokeWidth={1}
+                      cornerRadius={6}
+                    />
+                    <Text
+                      x={-(edge.label.length * 4 + 10)}
+                      y={-12}
+                      width={edge.label.length * 8 + 20}
+                      height={24}
+                      text={edge.label}
+                      fill="#f1f5f9"
+                      fontSize={12}
+                      align="center"
+                      verticalAlign="middle"
+                    />
+                  </Group>
+                )}
+              </Group>
+            );
+          })}
+
+          {/* Draft Arrow Preview */}
+          {draftArrow && (
+            <Arrow
+              points={[
+                draftArrow.fromPoint[0],
+                draftArrow.fromPoint[1],
+                draftArrow.toPoint[0],
+                draftArrow.toPoint[1],
+              ]}
+              stroke={strokeColor}
+              fill={strokeColor}
+              strokeWidth={2.5}
+              dash={[6, 4]}
+              pointerLength={10}
+              pointerWidth={9}
+            />
+          )}
+
+          {/* Selected Arrow Endpoint Drag Handles */}
+          {selectedEdge && selectedEdgeGeom && !selectedEdge.locked && (
+            <>
+              <KonvaCircle
+                x={selectedEdgeGeom.start.x}
+                y={selectedEdgeGeom.start.y}
+                radius={7 / viewport.scale}
+                fill="#0f1115"
+                stroke={settings.accentColor}
+                strokeWidth={2 / viewport.scale}
+                onMouseDown={(e) => {
+                  e.cancelBubble = true;
+                  pushHistory();
+                  setDraggingEndpoint({ edgeId: selectedEdge.id, end: 'from' });
+                }}
+              />
+              <KonvaCircle
+                x={selectedEdgeGeom.end.x}
+                y={selectedEdgeGeom.end.y}
+                radius={7 / viewport.scale}
+                fill="#0f1115"
+                stroke={settings.accentColor}
+                strokeWidth={2 / viewport.scale}
+                onMouseDown={(e) => {
+                  e.cancelBubble = true;
+                  pushHistory();
+                  setDraggingEndpoint({ edgeId: selectedEdge.id, end: 'to' });
+                }}
+              />
+            </>
+          )}
+
+          {/* Magnetic Anchor Dots on Hovered / Target Node */}
+          {anchorDisplayNode &&
+            getNodeAnchors(anchorDisplayNode).map((a) => {
+              const isSnapped =
+                activeSnapAnchor?.nodeId === a.nodeId &&
+                activeSnapAnchor?.side === a.side;
+              return (
+                <KonvaCircle
+                  key={`${a.nodeId}-${a.side}`}
+                  x={a.x}
+                  y={a.y}
+                  radius={(isSnapped ? 7 : 5) / viewport.scale}
+                  fill={isSnapped ? settings.accentColor : '#0f1115'}
+                  stroke={settings.accentColor}
+                  strokeWidth={2 / viewport.scale}
+                  listening={false}
+                />
+              );
+            })}
+
+          {/* Freehand Pen Strokes (Normalized Group + Generous Hitbox + Hover Highlight) */}
+          {penStrokes.map((st) => {
+            const isSelected = selectedIds.includes(st.id);
+            const isHovered = hoveredStrokeId === st.id && tool === 'select';
+            const hitW = Math.max(st.strokeWidth + 14, 18) / viewport.scale;
+            return (
+              <Group
+                key={st.id}
+                id={st.id}
+                x={st.x ?? 0}
+                y={st.y ?? 0}
+                width={st.width ?? 10}
+                height={st.height ?? 10}
+                rotation={st.rotation || 0}
+                draggable={tool === 'select' && !spacePressed && !st.locked}
+                onMouseEnter={() => setHoveredStrokeId(st.id)}
+                onMouseLeave={() =>
+                  setHoveredStrokeId((prev) => (prev === st.id ? null : prev))
+                }
+                onClick={(e) => {
+                  if (tool === 'eraser' && !st.locked) {
+                    e.cancelBubble = true;
+                    removeStroke(st.id);
+                  } else if (tool === 'select' && e.evt.button === 0) {
+                    e.cancelBubble = true;
+                    handleItemSelect(st.id, e.evt.shiftKey);
+                  }
+                }}
+                onContextMenu={(e) => openObjectContextMenu(e, st.id)}
+                onDragStart={() => handleStrokeDragStart(st)}
+                onDragMove={(e) => handleStrokeDragMove(st, e)}
+                onDragEnd={handleNodeDragEnd}
+              >
+                <Line
+                  points={st.points}
+                  stroke={isSelected || isHovered ? settings.accentColor : st.color}
+                  strokeWidth={isHovered && !isSelected ? st.strokeWidth + 1.5 : st.strokeWidth}
+                  opacity={st.opacity}
+                  tension={0.45}
+                  lineCap="round"
+                  lineJoin="round"
+                  hitStrokeWidth={hitW}
+                />
+              </Group>
+            );
+          })}
+
+          {draftStroke && draftStroke.tool !== 'highlighter' && (
+            <Line
+              points={draftStroke.points}
+              stroke={draftStroke.color}
+              strokeWidth={draftStroke.strokeWidth}
+              opacity={draftStroke.opacity}
+              tension={0.45}
+              lineCap="round"
+              lineJoin="round"
+            />
+          )}
+
+          {/* Draft Shape Preview */}
+          {draftShape && (
+            <Group x={draftShape.x} y={draftShape.y}>
+              <ShapeRenderer
+                node={{
+                  id: '__draft__',
+                  type: draftShape.type,
+                  x: 0,
+                  y: 0,
+                  width: Math.max(4, draftShape.width),
+                  height: Math.max(4, draftShape.height),
+                  color: settings.defaultShapeFill,
+                  strokeColor: settings.defaultShapeStroke,
+                  strokeWidth: 2,
+                  strokeStyle: 'dashed',
+                  opacity: 0.85,
+                }}
+                isSelected={false}
+                isEditing={false}
+                accentColor={settings.accentColor}
+              />
+            </Group>
+          )}
+
+          {/* Canva-Style Smart Alignment Guides */}
+          {guides.map((g, idx) => (
+            <Line
+              key={`ag-${idx}`}
+              points={
+                g.orientation === 'v'
+                  ? [g.pos, g.start, g.pos, g.end]
+                  : [g.start, g.pos, g.end, g.pos]
+              }
+              stroke={settings.accentColor}
+              strokeWidth={1 / viewport.scale}
+              dash={[4 / viewport.scale, 4 / viewport.scale]}
+              listening={false}
+            />
+          ))}
+
+          {/* Equal-Spacing & Alt+Hover Distance Guides */}
+          {(() => {
+            const hoverDist =
+              altPressed &&
+              !isDraggingNode &&
+              singleSelectedNode &&
+              hoveredNodeId &&
+              hoveredNodeId !== singleSelectedNode.id &&
+              nodeMap.get(hoveredNodeId)
+                ? computeDistanceBetween(singleSelectedNode, nodeMap.get(hoveredNodeId)!)
+                : [];
+            const allSpacings = spacingGuides.length > 0 ? spacingGuides : hoverDist;
+            return allSpacings.map((sg, idx) => {
+              const s = viewport.scale;
+              const pts =
+                sg.orientation === 'h'
+                  ? [sg.from, sg.crossPos, sg.to, sg.crossPos]
+                  : [sg.crossPos, sg.from, sg.crossPos, sg.to];
+              const midX = sg.orientation === 'h' ? (sg.from + sg.to) / 2 : sg.crossPos;
+              const midY = sg.orientation === 'h' ? sg.crossPos : (sg.from + sg.to) / 2;
+              const label = `${sg.gapPx}px`;
+              const bw = (label.length * 6.5 + 10) / s;
+              const bh = 18 / s;
+              return (
+                <Group key={`sg-${idx}`} listening={false}>
+                  <Line
+                    points={pts}
+                    stroke="#f472b6"
+                    strokeWidth={1.2 / s}
+                  />
+                  <Rect
+                    x={midX - bw / 2}
+                    y={midY - bh / 2}
+                    width={bw}
+                    height={bh}
+                    fill="#f472b6"
+                    cornerRadius={4 / s}
+                  />
+                  <Text
+                    x={midX - bw / 2}
+                    y={midY - bh / 2}
+                    width={bw}
+                    height={bh}
+                    text={label}
+                    fill="#0f1115"
+                    fontSize={10 / s}
+                    fontStyle="bold"
+                    align="center"
+                    verticalAlign="middle"
+                  />
+                </Group>
+              );
+            });
+          })()}
+
+          {/* Quick Flow (+) Ghost Dots for Single Selected Shape */}
+          {tool === 'select' &&
+            !isDraggingNode &&
+            !editingNodeId &&
+            singleSelectedNode &&
+            !singleSelectedNode.locked &&
+            isShapeType(singleSelectedNode.type) &&
+            singleSelectedNode.type !== 'line' &&
+            singleSelectedNode.type !== 'section' &&
+            getNodeAnchors(singleSelectedNode).map((a) => {
+              const off = 20 / viewport.scale;
+              const ox = a.side === 'right' ? off : a.side === 'left' ? -off : 0;
+              const oy = a.side === 'bottom' ? off : a.side === 'top' ? -off : 0;
+              const r = 8 / viewport.scale;
+              return (
+                <Group
+                  key={`qf-${a.side}`}
+                  x={a.x + ox}
+                  y={a.y + oy}
+                  onMouseDown={(e) => {
+                    e.cancelBubble = true;
+                    quickFlowDragRef.current = {
+                      nodeId: singleSelectedNode.id,
+                      side: a.side,
+                      startX: e.evt.clientX,
+                      startY: e.evt.clientY,
+                    };
+                  }}
+                >
+                  <KonvaCircle
+                    radius={r}
+                    fill="#161a22"
+                    stroke={settings.accentColor}
+                    strokeWidth={1.5 / viewport.scale}
+                    opacity={0.85}
+                  />
+                  <Text
+                    x={-r}
+                    y={-r}
+                    width={r * 2}
+                    height={r * 2}
+                    text="+"
+                    fill={settings.accentColor}
+                    fontSize={12 / viewport.scale}
+                    fontStyle="bold"
+                    align="center"
+                    verticalAlign="middle"
+                    listening={false}
+                  />
+                </Group>
+              );
+            })}
+
+          {/* Ctrl+K Jump Pulse Highlight Ring */}
+          {pulseNodeId && nodeMap.get(pulseNodeId) && (() => {
+            const pn = nodeMap.get(pulseNodeId)!;
+            const pad = 8 / viewport.scale;
+            return (
+              <Rect
+                x={pn.x - pad}
+                y={pn.y - pad}
+                width={pn.width + pad * 2}
+                height={pn.height + pad * 2}
+                stroke={settings.accentColor}
+                strokeWidth={3 / viewport.scale}
+                cornerRadius={12 / viewport.scale}
+                shadowColor={settings.accentColor}
+                shadowBlur={18 / viewport.scale}
+                listening={false}
+              />
+            );
+          })()}
+
+          {/* Selection Marquee */}
+          {marquee && (marquee.width > 3 || marquee.height > 3) && (
+            <Rect
+              x={marquee.x}
+              y={marquee.y}
+              width={marquee.width}
+              height={marquee.height}
+              fill="rgba(56, 189, 248, 0.14)"
+              stroke={settings.accentColor}
+              strokeWidth={1.2 / viewport.scale}
+              dash={[5 / viewport.scale, 4 / viewport.scale]}
+              listening={false}
+            />
+          )}
+
+        </Layer>
+      </Stage>
+
+      {/* Zero-Jitter Pointer-Driven Transform Handles (Resize + Single Bottom Rotate) */}
+      <TransformOverlay
+        disabled={
+          isDraggingNode ||
+          isPanning ||
+          Boolean(draftStroke) ||
+          Boolean(draftShape) ||
+          Boolean(draftArrow) ||
+          Boolean(marquee)
+        }
+        onTransformingChange={setIsTransforming}
+        onRotationFeedback={setRotationFeedback}
+      />
+
+      {/* Floating Micro-Action Pill, Live Degree Pill & In-Place Image Cropper */}
+      <SelectionOverlay
+        isInteracting={
+          isDraggingNode ||
+          isTransforming ||
+          isPanning ||
+          Boolean(draftStroke) ||
+          Boolean(draftShape) ||
+          Boolean(draftArrow) ||
+          Boolean(marquee) ||
+          Boolean(rotationFeedback)
+        }
+        rotationFeedback={rotationFeedback}
+      />
+
+      {/* Eraser Cursor Indicator */}
+      {tool === 'eraser' && eraserPos && (
+        <div
+          className="eraser-cursor"
+          style={{
+            left: eraserPos.x,
+            top: eraserPos.y,
+          }}
+        />
+      )}
+
+      {/* Inline Text Editor Overlay (Zoom-Accurate Alignment + Auto-Bullets + Auto-Grow) */}
+      {editingNode && (() => {
+        const isSection = editingNode.type === 'section';
+        const isPlainText = editingNode.type === 'text';
+        const padX = isPlainText ? (editingNode.hasBackground ? 12 : 4) : 12;
+        const padY = isPlainText ? (editingNode.hasBackground ? 10 : 4) : 10;
+        const localStart = isSection
+          ? localToWorld(editingNode.x, editingNode.y, editingNode.rotation || 0, 16, -11)
+          : localToWorld(editingNode.x, editingNode.y, editingNode.rotation || 0, padX, padY);
+        const left = localStart.x * viewport.scale + viewport.x;
+        const top = localStart.y * viewport.scale + viewport.y;
+        const width = isSection
+          ? Math.max(90, 180 * viewport.scale)
+          : Math.max(40, (editingNode.width - padX * 2) * viewport.scale);
+        const height = isSection
+          ? Math.max(22, 24 * viewport.scale)
+          : Math.max(28, (editingNode.height - padY * 2) * viewport.scale);
+
+        return (
+          <textarea
+            ref={textareaRef}
+            className="inline-node-editor"
+            value={editingNode.text || ''}
+            onChange={(e) => {
+              let val = e.target.value;
+              // Clean bullet auto-formatting on "- " or "* " at line start
+              val = val.replace(/(^|\n)[-*] /g, '$1• ');
+              const patch: Partial<CanvasNode> = { text: val };
+              if (isPlainText) {
+                const tightH = measureTightTextHeight(
+                  applyTextCase(val, editingNode.textCase),
+                  editingNode.width,
+                  editingNode.fontSize || 16,
+                  FONT_FAMILIES[editingNode.fontFamily || 'sans'].css,
+                  editingNode.lineHeight || 1.4,
+                  editingNode.letterSpacing || 0,
+                  Boolean(editingNode.hasBackground),
+                  editingNode.fontWeight,
+                  editingNode.fontStyle,
+                );
+                patch.height = tightH;
+              }
+              updateNode(editingNode.id, patch, false);
+            }}
+            onBlur={() => {
+              updateNode(editingNode.id, { text: editingNode.text || '' }, true);
+              setEditingNodeId(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' || (isSection && e.key === 'Enter')) {
+                e.preventDefault();
+                setEditingNodeId(null);
+                return;
+              }
+              if (e.key === 'Enter' && !e.shiftKey && !isSection) {
+                const el = e.currentTarget;
+                const pos = el.selectionStart;
+                const before = el.value.slice(0, pos);
+                const lineStart = before.lastIndexOf('\n') + 1;
+                const curLine = before.slice(lineStart);
+                const numMatch = curLine.match(/^(\d+)\.\s(.*)$/);
+                if (curLine === '• ' || (numMatch && numMatch[2] === '')) {
+                  e.preventDefault();
+                  const next = el.value.slice(0, lineStart) + el.value.slice(pos);
+                  updateNode(editingNode.id, { text: next }, false);
+                } else if (curLine.startsWith('• ')) {
+                  e.preventDefault();
+                  const next = before + '\n• ' + el.value.slice(pos);
+                  updateNode(editingNode.id, { text: next }, false);
+                  requestAnimationFrame(() => {
+                    el.selectionStart = el.selectionEnd = pos + 3;
+                  });
+                } else if (numMatch) {
+                  e.preventDefault();
+                  const nextNum = Number(numMatch[1]) + 1;
+                  const insert = `\n${nextNum}. `;
+                  const next = before + insert + el.value.slice(pos);
+                  updateNode(editingNode.id, { text: next }, false);
+                  requestAnimationFrame(() => {
+                    el.selectionStart = el.selectionEnd = pos + insert.length;
+                  });
+                }
+              }
+            }}
+            style={{
+              left,
+              top,
+              width,
+              height,
+              fontSize: `${(isSection ? 12.5 : editingNode.fontSize || 16) * viewport.scale}px`,
+              lineHeight: editingNode.lineHeight || 1.4,
+              letterSpacing: `${(editingNode.letterSpacing || 0) * viewport.scale}px`,
+              textTransform:
+                editingNode.textCase === 'upper'
+                  ? 'uppercase'
+                  : editingNode.textCase === 'title'
+                    ? 'capitalize'
+                    : 'none',
+              fontFamily: FONT_FAMILIES[editingNode.fontFamily || 'sans'].css,
+              fontWeight: isSection ? 'bold' : editingNode.fontWeight || 'normal',
+              fontStyle: editingNode.fontStyle || 'normal',
+              textDecoration: editingNode.textDecoration || 'none',
+              color: editingNode.textColor || '#f1f5f9',
+              textAlign: isSection
+                ? 'left'
+                : editingNode.textAlign || (isPlainText ? 'left' : 'center'),
+              transformOrigin: 'top left',
+              transform: editingNode.rotation
+                ? `rotate(${editingNode.rotation}deg)`
+                : undefined,
+            }}
+          />
+        );
+      })()}
+
+      {/* Inline Edge Label Editor */}
+      {editingEdge && editingEdgeGeom && (
+        <input
+          ref={edgeInputRef}
+          className="inline-edge-editor"
+          value={editingEdge.label || ''}
+          placeholder="Connector label..."
+          onChange={(e) => updateEdge(editingEdge.id, { label: e.target.value }, false)}
+          onBlur={() => {
+            updateEdge(editingEdge.id, { label: editingEdge.label || '' }, true);
+            setEditingEdgeId(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === 'Escape') {
+              setEditingEdgeId(null);
+            }
+          }}
+          style={{
+            left: editingEdgeGeom.mid.x * viewport.scale + viewport.x,
+            top: editingEdgeGeom.mid.y * viewport.scale + viewport.y,
+          }}
+        />
+      )}
+    </div>
+  );
+};
