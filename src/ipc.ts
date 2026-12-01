@@ -1,0 +1,46 @@
+import { invoke } from '@tauri-apps/api/core';
+import type { BoardMeta, LocalPathInfo, SavedAsset, SearchHit } from './types';
+
+export const ipc = {
+  getStorageDir: () => invoke<string>('get_storage_dir'),
+  listBoards: () => invoke<BoardMeta[]>('list_boards'),
+  createBoard: (name: string) => invoke<BoardMeta>('create_board', { name }),
+  loadBoard: (boardId: string) => invoke<string>('load_board', { boardId }),
+  saveBoard: (boardId: string, jsonContent: string) =>
+    invoke<void>('save_board', { boardId, jsonContent }),
+  renameBoard: (oldId: string, newName: string) =>
+    invoke<BoardMeta>('rename_board', { oldId, newName }),
+  deleteBoard: (boardId: string) => invoke<void>('delete_board', { boardId }),
+  loadSettings: () => invoke<string>('load_settings'),
+  saveSettings: (jsonContent: string) =>
+    invoke<void>('save_settings', { jsonContent }),
+  searchBoards: (query: string) => invoke<SearchHit[]>('search_boards', { query }),
+  saveImageAsset: (base64Data: string, ext: string) =>
+    invoke<SavedAsset>('save_image_asset', { base64Data, ext }),
+  importImageFile: (sourcePath: string) =>
+    invoke<SavedAsset>('import_image_file', { sourcePath }),
+  resolveAssetPath: (relativePath: string) =>
+    invoke<string>('resolve_asset_path', { relativePath }),
+  readImageDataUrl: (relativePath: string) =>
+    invoke<string>('read_image_data_url', { relativePath }),
+  inspectLocalPath: (path: string) =>
+    invoke<LocalPathInfo>('inspect_local_path', { path }),
+  pickLocalFiles: () => invoke<LocalPathInfo[]>('pick_local_files'),
+  pickLocalFolder: () => invoke<LocalPathInfo | null>('pick_local_folder'),
+  pickImageFiles: () => invoke<SavedAsset[]>('pick_image_files'),
+  saveExportFile: (
+    defaultName: string,
+    extension: 'png' | 'svg',
+    data: string,
+    isBase64: boolean,
+  ) =>
+    invoke<string | null>('save_export_file', {
+      defaultName,
+      extension,
+      data,
+      isBase64,
+    }),
+  openLocalPath: (path: string) => invoke<void>('open_local_path', { path }),
+  revealInExplorer: (path: string) => invoke<void>('reveal_in_explorer', { path }),
+  openUrl: (url: string) => invoke<void>('open_url', { url }),
+};

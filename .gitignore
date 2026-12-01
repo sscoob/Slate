@@ -1,0 +1,37 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+dist-ssr/
+src-tauri/target/
+src-tauri/gen/
+
+# Installers & Binaries
+*.exe
+*.msi
+*.nsis
+*.dmg
+*.AppImage
+*.deb
+*.rpm
+
+# Python / Agent Harness
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+
+# Logs & OS Noise
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local User Boards & Settings (never commit personal data)
+*.canvas
+settings.json
+.env
+.env.*

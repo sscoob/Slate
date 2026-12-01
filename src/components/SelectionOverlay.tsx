@@ -1,0 +1,295 @@
+import React, { useEffect, useState } from 'react';
+import { Copy, Lock, MoreHorizontal, Paintbrush, Trash2, Unlock } from 'lucide-react';
+import { computeBoundsForItems } from '../geometry';
+import { useSlateStore } from '../store';
+
+interface SelectionOverlayProps {
+  isInteracting: boolean;
+  rotationFeedback: { deg: number; x: number; y: number } | null;
+}
+
+export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
+  isInteracting,
+  rotationFeedback,
+}) => {
+  const nodes = useSlateStore((s) => s.nodes);
+  const edges = useSlateStore((s) => s.edges);
+  const strokes = useSlateStore((s) => s.strokes);
+  const selectedIds = useSlateStore((s) => s.selectedIds);
+  const viewport = useSlateStore((s) => s.viewport);
+  const uiScale = useSlateStore((s) => s.settings.uiScale || 1);
+  const editingNodeId = useSlateStore((s) => s.editingNodeId);
+  const editingEdgeId = useSlateStore((s) => s.editingEdgeId);
+  const croppingNodeId = useSlateStore((s) => s.croppingNodeId);
+  const formatPainterActive = useSlateStore((s) => s.formatPainterActive);
+
+  const duplicateSelected = useSlateStore((s) => s.duplicateSelected);
+  const copyStyleFromSelection = useSlateStore((s) => s.copyStyleFromSelection);
+  const toggleLockSelected = useSlateStore((s) => s.toggleLockSelected);
+  const deleteSelected = useSlateStore((s) => s.deleteSelected);
+  const setContextMenu = useSlateStore((s) => s.setContextMenu);
+  const updateNode = useSlateStore((s) => s.updateNode);
+  const setCroppingNodeId = useSlateStore((s) => s.setCroppingNodeId);
+
+  const croppingNode = croppingNodeId
+    ? nodes.find((n) => n.id === croppingNodeId)
+    : undefined;
+
+  // Local non-destructive crop box (0..1 fractions) while cropping
+  const [cropRect, setCropRect] = useState({ x: 0, y: 0, w: 1, h: 1 });
+
+  useEffect(() => {
+    if (croppingNode) {
+      setCropRect({
+        x: croppingNode.cropX ?? 0,
+        y: croppingNode.cropY ?? 0,
+        w: croppingNode.cropWidth ?? 1,
+        h: croppingNode.cropHeight ?? 1,
+      });
+    }
+  }, [croppingNodeId]);
+
+  useEffect(() => {
+    if (!croppingNode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        updateNode(
+          croppingNode.id,
+          {
+            cropX: Number(cropRect.x.toFixed(4)),
+            cropY: Number(cropRect.y.toFixed(4)),
+            cropWidth: Number(cropRect.w.toFixed(4)),
+            cropHeight: Number(cropRect.h.toFixed(4)),
+          },
+          true,
+        );
+        setCroppingNodeId(null);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        setCroppingNodeId(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [croppingNode, cropRect, updateNode, setCroppingNodeId]);
+
+  const startCropDrag = (
+    edge: 'left' | 'right' | 'top' | 'bottom',
+    e: React.MouseEvent,
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (!croppingNode) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const orig = { ...cropRect };
+    const screenW = croppingNode.width * viewport.scale;
+    const screenH = croppingNode.height * viewport.scale;
+
+    const onMove = (me: MouseEvent) => {
+      const dx = (me.clientX - startX) / Math.max(1, screenW);
+      const dy = (me.clientY - startY) / Math.max(1, screenH);
+      setCropRect((prev) => {
+        const next = { ...prev };
+        if (edge === 'left') {
+          const nx = Math.max(0, Math.min(orig.x + orig.w - 0.15, orig.x + dx));
+          next.w = orig.x + orig.w - nx;
+          next.x = nx;
+        } else if (edge === 'right') {
+          next.w = Math.max(0.15, Math.min(1 - orig.x, orig.w + dx));
+        } else if (edge === 'top') {
+          const ny = Math.max(0, Math.min(orig.y + orig.h - 0.15, orig.y + dy));
+          next.h = orig.y + orig.h - ny;
+          next.y = ny;
+        } else if (edge === 'bottom') {
+          next.h = Math.max(0.15, Math.min(1 - orig.y, orig.h + dy));
+        }
+        return next;
+      });
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  // Floating Micro-Action Pill above selection
+  const showPill =
+    selectedIds.length > 0 &&
+    !isInteracting &&
+    !editingNodeId &&
+    !editingEdgeId &&
+    !croppingNodeId;
+
+  let pillPos: { left: number; top: number } | null = null;
+  let anyLocked = false;
+  if (showPill) {
+    const selSet = new Set(selectedIds);
+    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+    const selNodes = nodes.filter((n) => selSet.has(n.id));
+    const selEdges = edges.filter((e) => selSet.has(e.id));
+    const selStrokes = strokes.filter((s) => selSet.has(s.id));
+    anyLocked =
+      selNodes.some((n) => n.locked) ||
+      selEdges.some((e) => e.locked) ||
+      selStrokes.some((s) => s.locked);
+
+    const bounds = computeBoundsForItems(selNodes, selEdges, selStrokes, nodeMap);
+    if (bounds) {
+      const centerX = (bounds.x + bounds.width / 2) * viewport.scale + viewport.x;
+      const topY = bounds.y * viewport.scale + viewport.y - 50 * uiScale;
+      pillPos = {
+        left: Math.max(120 * uiScale, Math.min(window.innerWidth - 120 * uiScale, centerX)),
+        top: Math.max(82 * uiScale, Math.min(window.innerHeight - 60 * uiScale, topY)),
+      };
+    }
+  }
+
+  return (
+    <>
+      {pillPos && (
+        <div
+          className="micro-action-pill"
+          style={{ left: pillPos.left, top: pillPos.top }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            className="micro-btn"
+            title="Duplicate (Ctrl+D)"
+            onClick={duplicateSelected}
+          >
+            <Copy size={13} />
+          </button>
+          <button
+            className={`micro-btn ${formatPainterActive ? 'active' : ''}`}
+            title="Copy Style / Format Painter (Ctrl+Alt+C)"
+            onClick={() => copyStyleFromSelection(true)}
+          >
+            <Paintbrush size={13} />
+          </button>
+          <button
+            className={`micro-btn ${anyLocked ? 'active' : ''}`}
+            title={anyLocked ? 'Unlock (Ctrl+L)' : 'Lock (Ctrl+L)'}
+            onClick={toggleLockSelected}
+          >
+            {anyLocked ? <Unlock size={13} /> : <Lock size={13} />}
+          </button>
+          <button
+            className="micro-btn danger"
+            title="Delete (Del)"
+            onClick={deleteSelected}
+          >
+            <Trash2 size={13} />
+          </button>
+          <button
+            className="micro-btn"
+            title="More actions"
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              setContextMenu({
+                x: rect.left,
+                y: rect.bottom + 6,
+                worldX: (rect.left - viewport.x) / viewport.scale,
+                worldY: (rect.bottom - viewport.y) / viewport.scale,
+                targetId: selectedIds[0],
+              });
+            }}
+          >
+            <MoreHorizontal size={13} />
+          </button>
+        </div>
+      )}
+
+      {/* Live Rotation Degree Pill */}
+      {rotationFeedback && (
+        <div
+          className="degree-pill"
+          style={{ left: rotationFeedback.x, top: rotationFeedback.y }}
+        >
+          {rotationFeedback.deg}°
+        </div>
+      )}
+
+      {/* In-Place Image Cropper */}
+      {croppingNode && (
+        <div
+          className="crop-overlay-backdrop"
+          onMouseDown={() => {
+            updateNode(
+              croppingNode.id,
+              {
+                cropX: Number(cropRect.x.toFixed(4)),
+                cropY: Number(cropRect.y.toFixed(4)),
+                cropWidth: Number(cropRect.w.toFixed(4)),
+                cropHeight: Number(cropRect.h.toFixed(4)),
+              },
+              true,
+            );
+            setCroppingNodeId(null);
+          }}
+        >
+          <div
+            className="crop-frame"
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{
+              left: croppingNode.x * viewport.scale + viewport.x,
+              top: croppingNode.y * viewport.scale + viewport.y,
+              width: croppingNode.width * viewport.scale,
+              height: croppingNode.height * viewport.scale,
+            }}
+          >
+            <div
+              className="crop-window"
+              style={{
+                left: `${cropRect.x * 100}%`,
+                top: `${cropRect.y * 100}%`,
+                width: `${cropRect.w * 100}%`,
+                height: `${cropRect.h * 100}%`,
+              }}
+            >
+              <div className="crop-handle left" onMouseDown={(e) => startCropDrag('left', e)} />
+              <div className="crop-handle right" onMouseDown={(e) => startCropDrag('right', e)} />
+              <div className="crop-handle top" onMouseDown={(e) => startCropDrag('top', e)} />
+              <div className="crop-handle bottom" onMouseDown={(e) => startCropDrag('bottom', e)} />
+            </div>
+            <div className="crop-actions">
+              <button
+                className="mini-pill-btn"
+                onClick={() => setCropRect({ x: 0, y: 0, w: 1, h: 1 })}
+              >
+                Reset
+              </button>
+              <button
+                className="mini-pill-btn"
+                onClick={() => setCroppingNodeId(null)}
+              >
+                Cancel
+              </button>
+              <button
+                className="mini-pill-btn active"
+                onClick={() => {
+                  updateNode(
+                    croppingNode.id,
+                    {
+                      cropX: Number(cropRect.x.toFixed(4)),
+                      cropY: Number(cropRect.y.toFixed(4)),
+                      cropWidth: Number(cropRect.w.toFixed(4)),
+                      cropHeight: Number(cropRect.h.toFixed(4)),
+                    },
+                    true,
+                  );
+                  setCroppingNodeId(null);
+                }}
+              >
+                Apply
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};

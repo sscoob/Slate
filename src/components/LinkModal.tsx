@@ -1,0 +1,158 @@
+import React, { useState } from 'react';
+import { X } from 'lucide-react';
+import { makeId, useSlateStore } from '../store';
+
+export const LinkModal: React.FC = () => {
+  const open = useSlateStore((s) => s.linkModalOpen);
+  const boards = useSlateStore((s) => s.boards);
+  const activeBoardId = useSlateStore((s) => s.activeBoardId);
+  const viewport = useSlateStore((s) => s.viewport);
+  const setLinkModalOpen = useSlateStore((s) => s.setLinkModalOpen);
+  const addNode = useSlateStore((s) => s.addNode);
+
+  const [tab, setTab] = useState<'web' | 'board'>('web');
+  const [url, setUrl] = useState('https://');
+  const [label, setLabel] = useState('');
+  const [targetBoard, setTargetBoard] = useState('');
+
+  if (!open) return null;
+
+  const otherBoards = boards.filter((b) => b.id !== activeBoardId);
+
+  const getCenter = (): [number, number] => [
+    Math.round((window.innerWidth / 2 - viewport.x) / viewport.scale - 130),
+    Math.round((window.innerHeight / 2 - viewport.y) / viewport.scale - 55),
+  ];
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const [x, y] = getCenter();
+    if (tab === 'web') {
+      const cleanUrl = url.trim();
+      if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) return;
+      addNode({
+        id: makeId('link'),
+        type: 'link',
+        x,
+        y,
+        width: 260,
+        height: 110,
+        url: cleanUrl,
+        label: label.trim() || cleanUrl.replace(/^https?:\/\//, ''),
+      });
+    } else {
+      const chosen = targetBoard || otherBoards[0]?.id;
+      if (!chosen) return;
+      addNode({
+        id: makeId('board'),
+        type: 'board',
+        x,
+        y,
+        width: 240,
+        height: 108,
+        boardTarget: chosen,
+        label: label.trim() || chosen,
+      });
+    }
+    setUrl('https://');
+    setLabel('');
+    setLinkModalOpen(false);
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={() => setLinkModalOpen(false)}>
+      <form
+        className="modal-card"
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={handleSubmit}
+      >
+        <div className="modal-header">
+          <div className="modal-tabs">
+            <button
+              type="button"
+              className={tab === 'web' ? 'active' : ''}
+              onClick={() => setTab('web')}
+            >
+              Web Link
+            </button>
+            <button
+              type="button"
+              className={tab === 'board' ? 'active' : ''}
+              onClick={() => setTab('board')}
+            >
+              Slate Board
+            </button>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setLinkModalOpen(false)}
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        {tab === 'web' ? (
+          <>
+            <label className="field-label">URL</label>
+            <input
+              type="url"
+              required
+              autoFocus
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://example.com"
+            />
+            <label className="field-label">Title (optional)</label>
+            <input
+              type="text"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              placeholder="Design doc, repo, reference..."
+            />
+          </>
+        ) : otherBoards.length === 0 ? (
+          <p className="modal-hint">Create another board in the sidebar to link to it.</p>
+        ) : (
+          <>
+            <label className="field-label">Target Board</label>
+            <select
+              value={targetBoard || otherBoards[0]?.id || ''}
+              onChange={(e) => setTargetBoard(e.target.value)}
+            >
+              {otherBoards.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+            <label className="field-label">Label (optional)</label>
+            <input
+              type="text"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              placeholder="Defaults to board name"
+            />
+          </>
+        )}
+
+        <div className="modal-actions">
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => setLinkModalOpen(false)}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="btn-primary"
+            disabled={tab === 'board' && otherBoards.length === 0}
+          >
+            Add Card
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};

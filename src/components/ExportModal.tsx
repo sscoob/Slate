@@ -1,0 +1,137 @@
+import React, { useState } from 'react';
+import { Download, X } from 'lucide-react';
+import { buildSvgExport } from '../geometry';
+import { ipc } from '../ipc';
+import { exportStageToPngDataUrl, useSlateStore } from '../store';
+
+export const ExportModal: React.FC = () => {
+  const open = useSlateStore((s) => s.exportModalOpen);
+  const setExportModalOpen = useSlateStore((s) => s.setExportModalOpen);
+  const activeBoardId = useSlateStore((s) => s.activeBoardId);
+  const selectedIds = useSlateStore((s) => s.selectedIds);
+  const showToast = useSlateStore((s) => s.showToast);
+
+  const [format, setFormat] = useState<'png' | 'svg'>('png');
+  const [scope, setScope] = useState<'all' | 'selection'>('all');
+  const [transparentBg, setTransparentBg] = useState(false);
+
+  if (!open) return null;
+
+  const hasSelection = selectedIds.length > 0;
+  const effectiveScope = scope === 'selection' && hasSelection ? 'selection' : 'all';
+
+  const handleExport = async () => {
+    const s = useSlateStore.getState();
+    const baseName = `${activeBoardId || 'slate'}.${format}`;
+    try {
+      if (format === 'png') {
+        const dataUrl = exportStageToPngDataUrl({
+          selectionOnly: effectiveScope === 'selection',
+          transparentBg,
+        });
+        if (!dataUrl) {
+          showToast('Nothing to export');
+          return;
+        }
+        const saved = await ipc.saveExportFile(baseName, 'png', dataUrl, true);
+        if (saved) showToast(`Exported PNG to ${saved}`);
+      } else {
+        const selSet = new Set(s.selectedIds);
+        const nodeMap = new Map(s.nodes.map((n) => [n.id, n]));
+        const nodes =
+          effectiveScope === 'selection'
+            ? s.nodes.filter((n) => selSet.has(n.id))
+            : s.nodes;
+        const edges =
+          effectiveScope === 'selection'
+            ? s.edges.filter((e) => selSet.has(e.id))
+            : s.edges;
+        const strokes =
+          effectiveScope === 'selection'
+            ? s.strokes.filter((st) => selSet.has(st.id))
+            : s.strokes;
+        const svg = buildSvgExport(
+          nodes,
+          edges,
+          strokes,
+          nodeMap,
+          transparentBg,
+          s.settings.canvasBg,
+        );
+        const saved = await ipc.saveExportFile(baseName, 'svg', svg, false);
+        if (saved) showToast(`Exported SVG to ${saved}`);
+      }
+      setExportModalOpen(false);
+    } catch (err) {
+      showToast(`Export failed: ${String(err)}`);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={() => setExportModalOpen(false)}>
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <span className="sidebar-brand">Export Board</span>
+          <button className="icon-btn" onClick={() => setExportModalOpen(false)}>
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="setting-row">
+          <span>Format</span>
+          <div className="modal-tabs">
+            <button
+              className={format === 'png' ? 'active' : ''}
+              onClick={() => setFormat('png')}
+            >
+              PNG
+            </button>
+            <button
+              className={format === 'svg' ? 'active' : ''}
+              onClick={() => setFormat('svg')}
+            >
+              SVG
+            </button>
+          </div>
+        </div>
+
+        <div className="setting-row">
+          <span>Area</span>
+          <div className="modal-tabs">
+            <button
+              className={effectiveScope === 'all' ? 'active' : ''}
+              onClick={() => setScope('all')}
+            >
+              Full Board
+            </button>
+            <button
+              className={effectiveScope === 'selection' ? 'active' : ''}
+              disabled={!hasSelection}
+              onClick={() => setScope('selection')}
+            >
+              Selection
+            </button>
+          </div>
+        </div>
+
+        <label className="setting-row">
+          <span>Transparent background</span>
+          <input
+            type="checkbox"
+            checked={transparentBg}
+            onChange={(e) => setTransparentBg(e.target.checked)}
+          />
+        </label>
+
+        <div className="modal-actions">
+          <button className="btn-secondary" onClick={() => setExportModalOpen(false)}>
+            Cancel
+          </button>
+          <button className="btn-primary" onClick={() => void handleExport()}>
+            <Download size={14} /> Export {format.toUpperCase()}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

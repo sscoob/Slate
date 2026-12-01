@@ -1,0 +1,196 @@
+import React, { useEffect, useState } from 'react';
+import { Download, FolderOpen, Pencil, Plus, Search, Settings, Trash2, X } from 'lucide-react';
+import { ipc } from '../ipc';
+import { useSlateStore } from '../store';
+import type { SearchHit } from '../types';
+
+export const Sidebar: React.FC = () => {
+  const open = useSlateStore((s) => s.sidebarOpen);
+  const boards = useSlateStore((s) => s.boards);
+  const activeBoardId = useSlateStore((s) => s.activeBoardId);
+  const storageDir = useSlateStore((s) => s.storageDir);
+
+  const setSidebarOpen = useSlateStore((s) => s.setSidebarOpen);
+  const setSettingsOpen = useSlateStore((s) => s.setSettingsOpen);
+  const setExportModalOpen = useSlateStore((s) => s.setExportModalOpen);
+  const selectBoard = useSlateStore((s) => s.selectBoard);
+  const createNewBoard = useSlateStore((s) => s.createNewBoard);
+  const renameActiveBoard = useSlateStore((s) => s.renameActiveBoard);
+  const deleteBoardById = useSlateStore((s) => s.deleteBoardById);
+  const showToast = useSlateStore((s) => s.showToast);
+
+  const [query, setQuery] = useState('');
+  const [hits, setHits] = useState<SearchHit[]>([]);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameVal, setRenameVal] = useState('');
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setHits([]);
+      return;
+    }
+    const timer = setTimeout(() => {
+      ipc
+        .searchBoards(trimmed)
+        .then(setHits)
+        .catch(() => setHits([]));
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  if (!open) return null;
+
+  const commitRename = async (id: string) => {
+    const next = renameVal.trim();
+    setRenamingId(null);
+    if (next && next !== id) {
+      await renameActiveBoard(id, next);
+    }
+  };
+
+  return (
+    <aside className="sidebar">
+      <div className="sidebar-header">
+        <span className="sidebar-brand">Slate Boards</span>
+        <div className="sidebar-actions">
+          <button
+            className="icon-btn"
+            title="New Board"
+            onClick={() => void createNewBoard('Untitled Board')}
+          >
+            <Plus size={16} />
+          </button>
+          <button
+            className="icon-btn"
+            title="Close Sidebar"
+            onClick={() => setSidebarOpen(false)}
+          >
+            <X size={16} />
+          </button>
+        </div>
+      </div>
+
+      <div className="sidebar-search">
+        <Search size={14} className="search-icon" />
+        <input
+          type="text"
+          placeholder="Search across all boards..."
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        {query && (
+          <button className="clear-search" onClick={() => setQuery('')}>
+            <X size={12} />
+          </button>
+        )}
+      </div>
+
+      <div className="sidebar-list">
+        {query.trim() ? (
+          hits.length === 0 ? (
+            <div className="sidebar-empty">No matches</div>
+          ) : (
+            hits.map((h) => (
+              <button
+                key={`${h.boardId}-${h.snippet}`}
+                className="board-row search-hit"
+                onClick={() => {
+                  void selectBoard(h.boardId);
+                  setQuery('');
+                }}
+              >
+                <div className="board-row-name">{h.boardName}</div>
+                <div className="board-row-snippet">{h.snippet}</div>
+              </button>
+            ))
+          )
+        ) : (
+          boards.map((b) => (
+            <div
+              key={b.id}
+              className={`board-row ${b.id === activeBoardId ? 'active' : ''}`}
+            >
+              {renamingId === b.id ? (
+                <input
+                  className="rename-input"
+                  autoFocus
+                  value={renameVal}
+                  onChange={(e) => setRenameVal(e.target.value)}
+                  onBlur={() => void commitRename(b.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void commitRename(b.id);
+                    if (e.key === 'Escape') setRenamingId(null);
+                  }}
+                />
+              ) : (
+                <>
+                  <button
+                    className="board-row-main"
+                    onClick={() => void selectBoard(b.id)}
+                  >
+                    <span className="board-row-name">{b.name}</span>
+                  </button>
+                  <div className="board-row-controls">
+                    <button
+                      className="mini-btn"
+                      title="Rename"
+                      onClick={() => {
+                        setRenamingId(b.id);
+                        setRenameVal(b.name);
+                      }}
+                    >
+                      <Pencil size={13} />
+                    </button>
+                    <button
+                      className="mini-btn danger"
+                      title="Delete Board"
+                      onClick={() => {
+                        if (boards.length <= 1) {
+                          showToast('Keep at least one board.');
+                          return;
+                        }
+                        void deleteBoardById(b.id);
+                      }}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="sidebar-footer">
+        <button
+          className="folder-btn"
+          title={storageDir}
+          onClick={() => {
+            if (storageDir) {
+              ipc.openLocalPath(storageDir).catch((err) => showToast(String(err)));
+            }
+          }}
+        >
+          <FolderOpen size={14} />
+          <span>Open Slate Folder</span>
+        </button>
+        <button
+          className="settings-gear-btn"
+          title="Export Board (PNG / SVG)"
+          onClick={() => setExportModalOpen(true)}
+        >
+          <Download size={15} />
+        </button>
+        <button
+          className="settings-gear-btn"
+          title="Settings"
+          onClick={() => setSettingsOpen(true)}
+        >
+          <Settings size={15} />
+        </button>
+      </div>
+    </aside>
+  );
+};
