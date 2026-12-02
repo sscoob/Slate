@@ -281,6 +281,7 @@ function mergeSettings(raw: string): SlateSettings {
       ...DEFAULT_SETTINGS,
       ...parsed,
       uiScale: clampUiScale(parsed.uiScale ?? DEFAULT_SETTINGS.uiScale),
+      pinnedBoards: Array.isArray(parsed.pinnedBoards) ? parsed.pinnedBoards : [],
       keybindings: {
         ...DEFAULT_KEYBINDINGS,
         ...(parsed.keybindings || {}),
