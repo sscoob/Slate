@@ -80,6 +80,18 @@ export function getLastCursorWorld(): { x: number; y: number } | null {
   return fastCursorWorld;
 }
 
+function dataUrlToBlob(dataUrl: string): Blob {
+  const comma = dataUrl.indexOf(',');
+  const header = comma >= 0 ? dataUrl.slice(0, comma) : '';
+  const b64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+  const mimeMatch = header.match(/data:([^;]+)/);
+  const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
 function useBoardImage(relativePath?: string): { img: HTMLImageElement | null; failed: boolean } {
   const [img, setImg] = useState<HTMLImageElement | null>(() =>
     relativePath ? loadedImageCache.get(relativePath) || null : null,
@@ -102,10 +114,9 @@ function useBoardImage(relativePath?: string): { img: HTMLImageElement | null; f
 
     ipc
       .readImageDataUrl(relativePath)
-      .then((dataUrl) => fetch(dataUrl))
-      .then((res) => res.blob())
-      .then((blob) => {
+      .then((dataUrl) => {
         if (cancelled) return;
+        const blob = dataUrlToBlob(dataUrl);
         objUrl = URL.createObjectURL(blob);
         const el = new window.Image();
         el.decoding = 'async';

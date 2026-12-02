@@ -117,6 +117,7 @@ export const Toolbar: React.FC = () => {
   const topCenterRef = useRef<HTMLDivElement | null>(null);
   const [pillGeom, setPillGeom] = useState<{ left: number; width: number } | null>(null);
   const [toolbarNudgeX, setToolbarNudgeX] = useState(0);
+  const toolbarNudgeRef = useRef(0);
 
   const tool = useSlateStore((s) => s.tool);
   const toolLocked = useSlateStore((s) => s.toolLocked);
@@ -187,30 +188,37 @@ export const Toolbar: React.FC = () => {
   useLayoutEffect(() => {
     const computeNudge = () => {
       if (sidebarOpen) {
-        setToolbarNudgeX(0);
+        if (toolbarNudgeRef.current !== 0) {
+          toolbarNudgeRef.current = 0;
+          setToolbarNudgeX(0);
+        }
         return;
       }
       const leftEl = boardPillRef.current;
       const centerEl = topCenterRef.current;
       if (!leftEl || !centerEl) return;
       const scale = settings.uiScale || 1;
+      const curNudge = toolbarNudgeRef.current;
       const lRect = leftEl.getBoundingClientRect();
       const cRect = centerEl.getBoundingClientRect();
-      // Remove any current nudge to measure natural centered left
-      const naturalLeft = cRect.left - toolbarNudgeX * scale;
+      const naturalLeft = cRect.left - curNudge * scale;
+      const naturalRight = cRect.right - curNudge * scale;
       const minClearLeft = lRect.right + 12;
+      let nextNudge = 0;
       if (naturalLeft < minClearLeft) {
         const needed = (minClearLeft - naturalLeft) / scale;
-        const maxRightRoom = Math.max(0, (window.innerWidth - 14 - (cRect.right - toolbarNudgeX * scale)) / scale);
-        setToolbarNudgeX(Math.min(needed, maxRightRoom));
-      } else if (toolbarNudgeX !== 0) {
-        setToolbarNudgeX(0);
+        const maxRightRoom = Math.max(0, (window.innerWidth - 14 - naturalRight) / scale);
+        nextNudge = Math.round(Math.min(needed, maxRightRoom));
+      }
+      if (Math.abs(nextNudge - curNudge) >= 1) {
+        toolbarNudgeRef.current = nextNudge;
+        setToolbarNudgeX(nextNudge);
       }
     };
     computeNudge();
     window.addEventListener('resize', computeNudge);
     return () => window.removeEventListener('resize', computeNudge);
-  }, [settings.uiScale, sidebarOpen, showKbd, selectedIds.length, activeBoardId, kb, toolbarNudgeX]);
+  }, [settings.uiScale, sidebarOpen, showKbd, selectedIds.length, activeBoardId, kb]);
 
   const getCenterWorld = (): [number, number] => [
     (window.innerWidth / 2 - viewport.x) / viewport.scale,
