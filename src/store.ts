@@ -200,7 +200,7 @@ interface SlateState {
   flushSaveNow: () => Promise<void>;
 }
 
-const MAX_HISTORY = 80;
+const MAX_HISTORY = 50;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let pulseTimer: ReturnType<typeof setTimeout> | null = null;
@@ -212,14 +212,11 @@ export function makeId(prefix = 'id'): string {
 }
 
 function cloneSnapshot(state: Pick<SlateState, 'nodes' | 'edges' | 'strokes'>): Snapshot {
+  // Structural sharing: Zustand updates are immutable, so shallow array copies avoid redundant object cloning
   return {
-    nodes: state.nodes.map((n) => ({ ...n })),
-    edges: state.edges.map((e) => ({
-      ...e,
-      fromPoint: e.fromPoint ? ([...e.fromPoint] as [number, number]) : undefined,
-      toPoint: e.toPoint ? ([...e.toPoint] as [number, number]) : undefined,
-    })),
-    strokes: state.strokes.map((s) => ({ ...s, points: [...s.points] })),
+    nodes: [...state.nodes],
+    edges: [...state.edges],
+    strokes: [...state.strokes],
   };
 }
 

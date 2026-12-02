@@ -557,23 +557,23 @@ export function formatCompactKeybind(combo: string): string {
   if (parts.length === 0) return '';
   const key = parts[parts.length - 1];
   const mods = parts.slice(0, -1);
-  let prefix = '';
-  if (mods.includes('ctrl') || mods.includes('meta')) prefix += '^';
-  if (mods.includes('alt')) prefix += '⌥';
-  if (mods.includes('shift')) prefix += '⇧';
+  const modLabels: string[] = [];
+  if (mods.includes('ctrl') || mods.includes('meta')) modLabels.push('CTRL');
+  if (mods.includes('alt')) modLabels.push('ALT');
+  if (mods.includes('shift')) modLabels.push('SHIFT');
   const keyMap: Record<string, string> = {
-    delete: 'Del',
-    backspace: '⌫',
-    escape: 'Esc',
-    space: 'Spc',
-    arrowup: '↑',
-    arrowdown: '↓',
-    arrowleft: '←',
-    arrowright: '→',
+    delete: 'DEL',
+    backspace: 'BKSP',
+    escape: 'ESC',
+    space: 'SPACE',
+    arrowup: 'UP',
+    arrowdown: 'DOWN',
+    arrowleft: 'LEFT',
+    arrowright: 'RIGHT',
     '=': '+',
   };
-  const label = keyMap[key] || (key.length === 1 ? key.toUpperCase() : key.slice(0, 3).toUpperCase());
-  return `${prefix}${label}`;
+  const label = keyMap[key] || (key.length === 1 ? key.toUpperCase() : key.toUpperCase());
+  return modLabels.length > 0 ? `${modLabels.join('+')}+${label}` : label;
 }
 
 export function computeFanOutPositions(

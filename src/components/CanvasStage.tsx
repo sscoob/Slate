@@ -45,7 +45,35 @@ import { SelectionOverlay } from './SelectionOverlay';
 import { ShapeRenderer } from './ShapeRenderer';
 import { TransformOverlay } from './TransformOverlay';
 
+// Cap Konva backing-store pixelRatio at 2x to keep HiDPI sharpness without 3x/4x VRAM bloat
+Konva.hitOnDragEnabled = false;
+if (typeof window !== 'undefined') {
+  Konva.pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+}
+
+const MAX_IMAGE_CACHE = 48;
 const loadedImageCache = new Map<string, HTMLImageElement>();
+
+function touchImageCache(key: string, img: HTMLImageElement) {
+  loadedImageCache.delete(key);
+  loadedImageCache.set(key, img);
+  while (loadedImageCache.size > MAX_IMAGE_CACHE) {
+    const oldestKey = loadedImageCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldImg = loadedImageCache.get(oldestKey);
+    loadedImageCache.delete(oldestKey);
+    if (oldImg) oldImg.src = '';
+  }
+}
+
+export function evictUnusedBoardImages(activePaths: Set<string>) {
+  for (const [key, img] of Array.from(loadedImageCache.entries())) {
+    if (!activePaths.has(key)) {
+      loadedImageCache.delete(key);
+      img.src = '';
+    }
+  }
+}
 
 let fastCursorWorld: { x: number; y: number } | null = null;
 export function getLastCursorWorld(): { x: number; y: number } | null {
@@ -62,30 +90,44 @@ function useBoardImage(relativePath?: string): { img: HTMLImageElement | null; f
     if (!relativePath) return;
     const cached = loadedImageCache.get(relativePath);
     if (cached) {
+      touchImageCache(relativePath, cached);
       setImg(cached);
       setFailed(false);
       return;
     }
 
     let cancelled = false;
+    let objUrl: string | null = null;
     setFailed(false);
 
     ipc
       .readImageDataUrl(relativePath)
-      .then((dataUrl) => {
+      .then((dataUrl) => fetch(dataUrl))
+      .then((res) => res.blob())
+      .then((blob) => {
         if (cancelled) return;
+        objUrl = URL.createObjectURL(blob);
         const el = new window.Image();
+        el.decoding = 'async';
         el.onload = () => {
-          loadedImageCache.set(relativePath, el);
+          if (objUrl) {
+            URL.revokeObjectURL(objUrl);
+            objUrl = null;
+          }
+          touchImageCache(relativePath, el);
           if (!cancelled) {
             setImg(el);
             setFailed(false);
           }
         };
         el.onerror = () => {
+          if (objUrl) {
+            URL.revokeObjectURL(objUrl);
+            objUrl = null;
+          }
           if (!cancelled) setFailed(true);
         };
-        el.src = dataUrl;
+        el.src = objUrl;
       })
       .catch(() => {
         if (!cancelled) setFailed(true);
@@ -93,6 +135,10 @@ function useBoardImage(relativePath?: string): { img: HTMLImageElement | null; f
 
     return () => {
       cancelled = true;
+      if (objUrl) {
+        URL.revokeObjectURL(objUrl);
+        objUrl = null;
+      }
     };
   }, [relativePath]);
 
@@ -418,6 +464,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   const edgeInputRef = useRef<HTMLInputElement | null>(null);
 
   const nodes = useSlateStore((s) => s.nodes);
+  const activeBoardId = useSlateStore((s) => s.activeBoardId);
   const edges = useSlateStore((s) => s.edges);
   const strokes = useSlateStore((s) => s.strokes);
   const viewport = useSlateStore((s) => s.viewport);
@@ -624,6 +671,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     for (const n of nodes) m.set(n.id, n);
     return m;
   }, [nodes]);
+
+  // Evict decoded image bitmaps belonging to inactive boards when switching boards
+  useEffect(() => {
+    const activePaths = new Set<string>();
+    for (const n of useSlateStore.getState().nodes) {
+      if (n.type === 'image' && n.file) activePaths.add(n.file);
+      if (n.type === 'app' && n.iconFile) activePaths.add(n.iconFile);
+    }
+    evictUnusedBoardImages(activePaths);
+  }, [activeBoardId]);
 
   useEffect(() => {
     const onResize = () =>

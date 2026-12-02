@@ -242,10 +242,11 @@ test('V7: unrestricted max scale for text, cards, and app tiles + group-aware al
   assert.equal(aligned.get('g1a')?.x, 20);
   assert.equal(aligned.get('g1b')?.x, 80); // Preserves +60 internal offset!
 
-  // Compact keybind formatting & multi-drop fan-out
-  assert.equal(formatCompactKeybind('ctrl+shift+a'), '^⇧A');
+  // Compact keybind formatting (readable uppercase text) & multi-drop fan-out
+  assert.equal(formatCompactKeybind('ctrl+shift+a'), 'CTRL+SHIFT+A');
+  assert.equal(formatCompactKeybind('ctrl+z'), 'CTRL+Z');
   assert.equal(formatCompactKeybind('v'), 'V');
-  assert.equal(formatCompactKeybind('delete'), 'Del');
+  assert.equal(formatCompactKeybind('delete'), 'DEL');
 
   const fan = computeFanOutPositions(4, { x: 500, y: 500 }, 200, 100, 20);
   assert.equal(fan.length, 4);

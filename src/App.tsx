@@ -35,6 +35,7 @@ function isTypingTarget(el: EventTarget | null): boolean {
 export const App: React.FC = () => {
   const init = useSlateStore((s) => s.init);
   const toast = useSlateStore((s) => s.toast);
+  const sidebarOpen = useSlateStore((s) => s.sidebarOpen);
   const [spacePressed, setSpacePressed] = useState(false);
 
   useEffect(() => {
@@ -587,7 +588,7 @@ export const App: React.FC = () => {
   }, []);
 
   return (
-    <div className="slate-app">
+    <div className="slate-app" data-sidebar-open={sidebarOpen ? 'true' : 'false'}>
       <CanvasStage spacePressed={spacePressed} />
       <Toolbar />
       <Sidebar />

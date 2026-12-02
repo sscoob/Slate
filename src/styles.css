@@ -106,6 +106,14 @@ body,
   position: static;
 }
 
+.slate-app {
+  --sidebar-offset: 0px;
+}
+
+.slate-app[data-sidebar-open='true'] {
+  --sidebar-offset: 274px;
+}
+
 .top-left {
   top: 14px;
   left: 14px;
@@ -114,13 +122,16 @@ body,
 
 .top-center {
   top: 14px;
-  left: 50%;
+  left: calc(50% + var(--sidebar-offset) / 2);
   transform: translateX(-50%);
+  max-width: calc((100vw - var(--sidebar-offset) * var(--ui-scale) - 28px) / var(--ui-scale));
+  transition: left 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .bottom-left {
   bottom: 14px;
-  left: 14px;
+  left: calc(14px + var(--sidebar-offset));
+  transition: left 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .bottom-right {
@@ -1013,15 +1024,21 @@ body,
 .toast {
   position: fixed;
   bottom: 18px;
-  right: 18px;
+  left: calc(50% + var(--sidebar-offset) / 2);
+  transform: translateX(-50%);
   z-index: 65;
-  padding: 9px 14px;
+  padding: 8px 16px;
   background: var(--panel-solid);
   border: 1px solid var(--border);
   border-radius: 10px;
   font-size: 12.5px;
   color: var(--text);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  white-space: nowrap;
+  max-width: calc((100vw - 40px) / var(--ui-scale));
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Floating Micro-Action Pill Above Selection */
@@ -1266,7 +1283,7 @@ body,
 .minimap-panel {
   position: fixed;
   right: 14px;
-  bottom: 58px;
+  bottom: 66px;
   z-index: 32;
   background: var(--panel);
   backdrop-filter: blur(12px);
@@ -1455,11 +1472,25 @@ body,
   transform: scale(0.975);
 }
 
+.main-toolbar {
+  align-items: center;
+  gap: 3px;
+  padding: 5px 6px;
+  max-width: calc((100vw - var(--sidebar-offset) * var(--ui-scale) - 28px) / var(--ui-scale));
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.main-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
 .tool-group {
   position: relative;
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  flex-shrink: 0;
 }
 
 .tool-active-pill {
@@ -1469,38 +1500,51 @@ body,
   left: 0;
   border-radius: 8px;
   background: var(--accent-bg);
-  border: 1px solid rgba(56, 189, 248, 0.28);
+  border: 1px solid rgba(56, 189, 248, 0.3);
   pointer-events: none;
   z-index: 0;
   transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), width 200ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform, width;
 }
 
-.tool-btn {
+.main-toolbar .tool-btn {
   position: relative;
   z-index: 1;
-  flex-direction: column;
-  gap: 1px;
+  width: auto;
   min-width: 34px;
+  height: 34px;
+  padding: 0 7px;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
-.tool-btn.active {
+.main-toolbar .tool-btn.active {
   background: transparent;
   color: var(--accent);
 }
 
 .main-toolbar.with-kbds .tool-btn {
-  height: 40px;
-  min-width: 36px;
-  padding: 3px 4px 2px;
+  height: 44px;
+  min-width: 38px;
+  padding: 4px 7px 3px;
+}
+
+.main-toolbar.with-kbds .divider {
+  height: 26px;
 }
 
 .tool-kbd {
   font-family: 'Cascadia Code', Consolas, monospace;
-  font-size: 9px;
+  font-size: 8.5px;
+  font-weight: 600;
   line-height: 1;
-  letter-spacing: -0.02em;
-  color: rgba(148, 163, 184, 0.7);
+  letter-spacing: 0.01em;
+  color: rgba(148, 163, 184, 0.78);
+  white-space: nowrap;
   transition: color 140ms ease;
 }
 

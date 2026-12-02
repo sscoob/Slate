@@ -18,6 +18,7 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
   const selectedIds = useSlateStore((s) => s.selectedIds);
   const viewport = useSlateStore((s) => s.viewport);
   const uiScale = useSlateStore((s) => s.settings.uiScale || 1);
+  const sidebarOpen = useSlateStore((s) => s.sidebarOpen);
   const editingNodeId = useSlateStore((s) => s.editingNodeId);
   const editingEdgeId = useSlateStore((s) => s.editingEdgeId);
   const croppingNodeId = useSlateStore((s) => s.croppingNodeId);
@@ -139,11 +140,19 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
 
     const bounds = computeBoundsForItems(selNodes, selEdges, selStrokes, nodeMap);
     if (bounds) {
+      const minLeft = (sidebarOpen ? 286 : 120) * uiScale;
+      const maxLeft = Math.max(minLeft, window.innerWidth - 120 * uiScale);
       const centerX = (bounds.x + bounds.width / 2) * viewport.scale + viewport.x;
-      const topY = bounds.y * viewport.scale + viewport.y - 50 * uiScale;
+      const safeTop = 128 * uiScale;
+      const aboveY = bounds.y * viewport.scale + viewport.y - 52 * uiScale;
+      const belowY = (bounds.y + bounds.height) * viewport.scale + viewport.y + 54 * uiScale;
+      const chosenTop =
+        aboveY >= safeTop
+          ? aboveY
+          : Math.min(window.innerHeight - 64 * uiScale, belowY);
       pillPos = {
-        left: Math.max(120 * uiScale, Math.min(window.innerWidth - 120 * uiScale, centerX)),
-        top: Math.max(82 * uiScale, Math.min(window.innerHeight - 60 * uiScale, topY)),
+        left: Math.max(minLeft, Math.min(maxLeft, centerX)),
+        top: Math.max(76 * uiScale, Math.min(window.innerHeight - 64 * uiScale, chosenTop)),
       };
     }
   }

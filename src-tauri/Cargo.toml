@@ -1,6 +1,6 @@
 [package]
 name = "slate"
-version = "7.0.0"
+version = "8.0.0"
 description = "Slate - Minimalist Local-First Digital Whiteboard"
 authors = ["Slate"]
 edition = "2021"
