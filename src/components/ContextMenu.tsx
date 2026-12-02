@@ -143,8 +143,9 @@ export const ContextMenu: React.FC = () => {
     }
   };
 
-  const left = Math.min(menu.x, window.innerWidth - 204);
-  const top = Math.min(menu.y, window.innerHeight - 330);
+  const uiScale = useSlateStore((s) => s.settings.uiScale || 1);
+  const left = Math.max(8, Math.min(window.innerWidth - 212 * uiScale, menu.x));
+  const top = Math.max(8, Math.min(window.innerHeight - 360 * uiScale, menu.y));
 
   return (
     <div

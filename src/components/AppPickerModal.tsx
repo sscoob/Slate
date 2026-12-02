@@ -4,8 +4,6 @@ import { ipc } from '../ipc';
 import { makeId, useSlateStore } from '../store';
 import type { InstalledAppInfo } from '../types';
 
-let cachedInstalledApps: InstalledAppInfo[] | null = null;
-
 export async function spawnAppNodeAt(
   name: string,
   appPath: string,
@@ -45,28 +43,35 @@ export const AppPickerModal: React.FC = () => {
   const viewport = useSlateStore((s) => s.viewport);
   const showToast = useSlateStore((s) => s.showToast);
 
-  const [apps, setApps] = useState<InstalledAppInfo[]>(cachedInstalledApps || []);
+  const [apps, setApps] = useState<InstalledAppInfo[]>([]);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      // Release temporary app list from JS heap when picker closes
+      setApps([]);
+      return;
+    }
+    let cancelled = false;
     setQuery('');
     setActiveIdx(0);
     setTimeout(() => inputRef.current?.focus(), 20);
-    if (!cachedInstalledApps) {
-      setLoading(true);
-      ipc
-        .listInstalledApps()
-        .then((list) => {
-          cachedInstalledApps = list;
-          setApps(list);
-        })
-        .catch(() => {})
-        .finally(() => setLoading(false));
-    }
+    setLoading(true);
+    ipc
+      .listInstalledApps()
+      .then((list) => {
+        if (!cancelled) setApps(list);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [open]);
 
   const filtered = useMemo(() => {

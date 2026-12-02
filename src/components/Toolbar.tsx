@@ -113,7 +113,10 @@ export const Toolbar: React.FC = () => {
   const [spacingOpen, setSpacingOpen] = useState(false);
   const toolGroupRef = useRef<HTMLDivElement | null>(null);
   const toolBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const boardPillRef = useRef<HTMLButtonElement | null>(null);
+  const topCenterRef = useRef<HTMLDivElement | null>(null);
   const [pillGeom, setPillGeom] = useState<{ left: number; width: number } | null>(null);
+  const [toolbarNudgeX, setToolbarNudgeX] = useState(0);
 
   const tool = useSlateStore((s) => s.tool);
   const toolLocked = useSlateStore((s) => s.toolLocked);
@@ -178,7 +181,36 @@ export const Toolbar: React.FC = () => {
       left: (bRect.left - gRect.left) / scale,
       width: bRect.width / scale,
     });
-  }, [tool, showKbd, settings.uiScale]);
+  }, [tool, showKbd, settings.uiScale, kb]);
+
+  // Prevent Top-Left Board Pill from colliding with Top-Center Toolbar at high UI Scale or narrow widths
+  useLayoutEffect(() => {
+    const computeNudge = () => {
+      if (sidebarOpen) {
+        setToolbarNudgeX(0);
+        return;
+      }
+      const leftEl = boardPillRef.current;
+      const centerEl = topCenterRef.current;
+      if (!leftEl || !centerEl) return;
+      const scale = settings.uiScale || 1;
+      const lRect = leftEl.getBoundingClientRect();
+      const cRect = centerEl.getBoundingClientRect();
+      // Remove any current nudge to measure natural centered left
+      const naturalLeft = cRect.left - toolbarNudgeX * scale;
+      const minClearLeft = lRect.right + 12;
+      if (naturalLeft < minClearLeft) {
+        const needed = (minClearLeft - naturalLeft) / scale;
+        const maxRightRoom = Math.max(0, (window.innerWidth - 14 - (cRect.right - toolbarNudgeX * scale)) / scale);
+        setToolbarNudgeX(Math.min(needed, maxRightRoom));
+      } else if (toolbarNudgeX !== 0) {
+        setToolbarNudgeX(0);
+      }
+    };
+    computeNudge();
+    window.addEventListener('resize', computeNudge);
+    return () => window.removeEventListener('resize', computeNudge);
+  }, [settings.uiScale, sidebarOpen, showKbd, selectedIds.length, activeBoardId, kb, toolbarNudgeX]);
 
   const getCenterWorld = (): [number, number] => [
     (window.innerWidth / 2 - viewport.x) / viewport.scale,
@@ -376,6 +408,7 @@ export const Toolbar: React.FC = () => {
     <>
       {/* Top-Left Full-Pill Board Menu Trigger */}
       <button
+        ref={boardPillRef}
         type="button"
         className={`floating-bar top-left board-pill-btn ${sidebarOpen ? 'active' : ''}`}
         title={`Boards (${formatKeybinding(kb.toggleSidebar)})`}
@@ -387,7 +420,15 @@ export const Toolbar: React.FC = () => {
       </button>
 
       {/* Top-Center Tool Palette */}
-      <div className="floating-stack top-center">
+      <div
+        ref={topCenterRef}
+        className="floating-stack top-center"
+        style={
+          toolbarNudgeX > 0
+            ? { transform: `translateX(calc(-50% + ${Math.round(toolbarNudgeX)}px))` }
+            : undefined
+        }
+      >
         <div className={`floating-bar main-toolbar ${showKbd ? 'with-kbds' : ''}`}>
           <div className="tool-group" ref={toolGroupRef}>
             {pillGeom && (
@@ -588,38 +629,42 @@ export const Toolbar: React.FC = () => {
           <div className="divider" />
 
           <button
-            className="icon-btn"
+            className="icon-btn tool-btn"
             title={`Undo (${formatKeybinding(kb.undo)})`}
             disabled={pastLen === 0}
             onClick={undo}
           >
             <Undo2 size={16} />
+            {showKbd && <span className="tool-kbd">{formatCompactKeybind(kb.undo)}</span>}
           </button>
           <button
-            className="icon-btn"
+            className="icon-btn tool-btn"
             title={`Redo (${formatKeybinding(kb.redo)})`}
             disabled={futureLen === 0}
             onClick={redo}
           >
             <Redo2 size={16} />
+            {showKbd && <span className="tool-kbd">{formatCompactKeybind(kb.redo)}</span>}
           </button>
 
           {selectedIds.length > 0 && (
             <>
               <div className="divider" />
               <button
-                className="icon-btn"
+                className="icon-btn tool-btn"
                 title={`Duplicate (${formatKeybinding(kb.duplicate)})`}
                 onClick={duplicateSelected}
               >
                 <Copy size={16} />
+                {showKbd && <span className="tool-kbd">{formatCompactKeybind(kb.duplicate)}</span>}
               </button>
               <button
-                className="icon-btn danger"
+                className="icon-btn tool-btn danger"
                 title={`Delete (${formatKeybinding(kb.delete)})`}
                 onClick={deleteSelected}
               >
                 <Trash2 size={16} />
+                {showKbd && <span className="tool-kbd">{formatCompactKeybind(kb.delete)}</span>}
               </button>
             </>
           )}
