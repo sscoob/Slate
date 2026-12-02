@@ -12,6 +12,7 @@ import {
   AlignStartVertical,
   AlignVerticalDistributeCenter,
   AppWindow,
+  ArrowLeftRight,
   ArrowUpRight,
   Bold,
   Circle,
@@ -37,6 +38,7 @@ import {
   Minus,
   MousePointer2,
   Pencil,
+  Pipette,
   Plus,
   RectangleHorizontal,
   Redo2,
@@ -156,6 +158,9 @@ export const Toolbar: React.FC = () => {
   const setLinkModalOpen = useSlateStore((s) => s.setLinkModalOpen);
   const setAppPickerOpen = useSlateStore((s) => s.setAppPickerOpen);
   const pulseNode = useSlateStore((s) => s.pulseNode);
+  const brokenPaths = useSlateStore((s) => s.brokenPaths);
+  const checkBoardPaths = useSlateStore((s) => s.checkBoardPaths);
+  const swapEdgeDirection = useSlateStore((s) => s.swapEdgeDirection);
   const undo = useSlateStore((s) => s.undo);
   const redo = useSlateStore((s) => s.redo);
   const deleteSelected = useSlateStore((s) => s.deleteSelected);
@@ -170,6 +175,52 @@ export const Toolbar: React.FC = () => {
 
   const kb = settings.keybindings;
   const showKbd = settings.showToolbarKeybinds !== false;
+  const hasEyeDropper =
+    typeof window !== 'undefined' &&
+    typeof (window as unknown as { EyeDropper?: new () => { open: () => Promise<{ sRGBHex: string }> } }).EyeDropper === 'function';
+
+  const pickEyedropperColor = async (onPick: (hex: string) => void) => {
+    const Ctor = (window as unknown as { EyeDropper?: new () => { open: () => Promise<{ sRGBHex: string }> } }).EyeDropper;
+    if (!Ctor) return;
+    try {
+      const res = await new Ctor().open();
+      if (res?.sRGBHex) onPick(res.sRGBHex);
+    } catch {
+      // User cancelled eyedropper
+    }
+  };
+
+  const relinkBrokenNode = async (node: CanvasNode) => {
+    try {
+      if (node.type === 'app') {
+        const info = await ipc.pickAppFile();
+        if (!info) return;
+        const cleanName = info.name.replace(/\.(exe|lnk|bat|cmd|url)$/i, '');
+        const icon = await ipc.extractAppIcon(info.path).catch(() => null);
+        updateNode(
+          node.id,
+          { appPath: info.path, label: cleanName || node.label, iconFile: icon?.relativePath || node.iconFile },
+          true,
+        );
+      } else if (node.isDir) {
+        const info = await ipc.pickLocalFolder();
+        if (!info) return;
+        updateNode(node.id, { file: info.path, label: info.name }, true);
+      } else {
+        const infos = await ipc.pickLocalFiles();
+        if (infos.length === 0) return;
+        updateNode(
+          node.id,
+          { file: infos[0].path, label: infos[0].name, extension: infos[0].extension },
+          true,
+        );
+      }
+      await checkBoardPaths();
+      showToast('Relinked path');
+    } catch (err) {
+      showToast(`Relink failed: ${String(err)}`);
+    }
+  };
 
   useLayoutEffect(() => {
     const groupEl = toolGroupRef.current;
@@ -689,6 +740,15 @@ export const Toolbar: React.FC = () => {
                 onClick={() => setStrokeColor(c)}
               />
             ))}
+            {hasEyeDropper && (
+              <button
+                className="mini-icon-btn"
+                title="Sample Color (Eyedropper)"
+                onClick={() => void pickEyedropperColor((hex) => setStrokeColor(hex))}
+              >
+                <Pipette size={13} />
+              </button>
+            )}
             {docColors.length > 0 && (
               <>
                 <div className="divider" />
@@ -987,6 +1047,15 @@ export const Toolbar: React.FC = () => {
                 onClick={() => updateTextNode({ textColor: c }, true)}
               />
             ))}
+            {hasEyeDropper && (
+              <button
+                className="mini-icon-btn"
+                title="Sample Text Color (Eyedropper)"
+                onClick={() => void pickEyedropperColor((hex) => updateTextNode({ textColor: hex }, true))}
+              >
+                <Pipette size={13} />
+              </button>
+            )}
 
             {primaryNode.type === 'text' && (
               <>
@@ -1144,6 +1213,13 @@ export const Toolbar: React.FC = () => {
                     {hm === 'none' ? '—' : hm === 'end' ? '→' : '↔'}
                   </button>
                 ))}
+                <button
+                  className="mini-icon-btn"
+                  title="Swap Arrow Direction"
+                  onClick={() => swapEdgeDirection(primaryEdge.id)}
+                >
+                  <ArrowLeftRight size={13} />
+                </button>
                 <button
                   className={`mini-pill-btn ${primaryEdge.strokeStyle === 'dashed' ? 'active' : ''}`}
                   onClick={() =>
@@ -1376,6 +1452,25 @@ export const Toolbar: React.FC = () => {
             />
           </div>
         )}
+
+        {/* Contextual Pill: Broken File / App Relink */}
+        {primaryNode &&
+          selectedIds.length === 1 &&
+          !editingNodeId &&
+          ((primaryNode.type === 'file' && primaryNode.file && brokenPaths.has(primaryNode.file)) ||
+            (primaryNode.type === 'app' && primaryNode.appPath && brokenPaths.has(primaryNode.appPath))) && (
+            <div className="floating-bar sub-bar">
+              <span className="sub-label" style={{ color: '#fbbf24' }}>
+                Target missing on disk
+              </span>
+              <button
+                className="mini-pill-btn active"
+                onClick={() => void relinkBrokenNode(primaryNode)}
+              >
+                Relink...
+              </button>
+            </div>
+          )}
 
         {/* Contextual Pill: Unlock Locked Item */}
         {showUnlockBar && (

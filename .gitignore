@@ -33,5 +33,7 @@ desktop.ini
 # Local User Boards & Settings (never commit personal data)
 *.canvas
 settings.json
+.trash/
+.backups/
 .env
 .env.*

@@ -271,6 +271,8 @@ export function computeEdgeGeometry(
   const start = startRes.point;
   const end = endRes.point;
   const style = edge.lineStyle || 'straight';
+  const bx = edge.bendOffset?.[0] ?? 0;
+  const by = edge.bendOffset?.[1] ?? 0;
 
   if (style === 'curved') {
     const dist = Math.hypot(end.x - start.x, end.y - start.y);
@@ -282,8 +284,8 @@ export function computeEdgeGeometry(
       ? sideNormal(endRes.resolvedSide)
       : { x: (start.x - end.x) / (dist || 1), y: 0 };
 
-    const cp1 = { x: start.x + n1.x * offset, y: start.y + n1.y * offset };
-    const cp2 = { x: end.x + n2.x * offset, y: end.y + n2.y * offset };
+    const cp1 = { x: start.x + n1.x * offset + bx, y: start.y + n1.y * offset + by };
+    const cp2 = { x: end.x + n2.x * offset + bx, y: end.y + n2.y * offset + by };
 
     const pts: number[] = [];
     const steps = 22;
@@ -314,15 +316,17 @@ export function computeEdgeGeometry(
     const p2 = { x: end.x + n2.x * stub, y: end.y + n2.y * stub };
 
     const horizFirst = Math.abs(n1.x) > 0;
+    const midX = (p1.x + p2.x) / 2 + bx;
+    const midY = (p1.y + p2.y) / 2 + by;
     const pts = horizFirst
       ? [
           start.x,
           start.y,
           p1.x,
           p1.y,
-          (p1.x + p2.x) / 2,
+          midX,
           p1.y,
-          (p1.x + p2.x) / 2,
+          midX,
           p2.y,
           p2.x,
           p2.y,
@@ -335,15 +339,15 @@ export function computeEdgeGeometry(
           p1.x,
           p1.y,
           p1.x,
-          (p1.y + p2.y) / 2,
+          midY,
           p2.x,
-          (p1.y + p2.y) / 2,
+          midY,
           p2.x,
           p2.y,
           end.x,
           end.y,
         ];
-    const mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+    const mid = horizFirst ? { x: midX, y: (p1.y + p2.y) / 2 } : { x: (p1.x + p2.x) / 2, y: midY };
     return { points: pts, start, end, mid };
   }
 
@@ -1721,5 +1725,173 @@ export function computeCenterLockedRotation(
     x: Number(newX.toFixed(2)),
     y: Number(newY.toFixed(2)),
     rotation: newRot,
+  };
+}
+
+// =====================================================================
+// V9 Spatial Viewport Culling, In-Board Find, Section Fit & Edge Flip
+// =====================================================================
+
+export function computeViewportWorldBox(
+  viewport: { x: number; y: number; scale: number },
+  stageWidth: number,
+  stageHeight: number,
+  screenMarginPx = 220,
+): RectBox {
+  const s = Math.max(0.05, viewport.scale);
+  const wx0 = (-screenMarginPx - viewport.x) / s;
+  const wy0 = (-screenMarginPx - viewport.y) / s;
+  const wx1 = (stageWidth + screenMarginPx - viewport.x) / s;
+  const wy1 = (stageHeight + screenMarginPx - viewport.y) / s;
+  return {
+    x: wx0,
+    y: wy0,
+    width: Math.max(1, wx1 - wx0),
+    height: Math.max(1, wy1 - wy0),
+  };
+}
+
+export function filterVisibleBoardItems(
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+  strokes: Stroke[],
+  nodeMap: Map<string, CanvasNode>,
+  viewBox: RectBox,
+  alwaysVisibleIds: Set<string>,
+): { nodes: CanvasNode[]; edges: CanvasEdge[]; strokes: Stroke[] } {
+  const visibleNodeIds = new Set<string>();
+  const visNodes: CanvasNode[] = [];
+  for (const n of nodes) {
+    if (alwaysVisibleIds.has(n.id) || rectsIntersect(getRotatedAABB(n), viewBox)) {
+      visNodes.push(n);
+      visibleNodeIds.add(n.id);
+    }
+  }
+
+  const visStrokes: Stroke[] = [];
+  for (const st of strokes) {
+    if (alwaysVisibleIds.has(st.id) || rectsIntersect(getStrokeBounds(st), viewBox)) {
+      visStrokes.push(st);
+    }
+  }
+
+  const visEdges: CanvasEdge[] = [];
+  for (const e of edges) {
+    if (
+      alwaysVisibleIds.has(e.id) ||
+      (e.fromNode && visibleNodeIds.has(e.fromNode)) ||
+      (e.toNode && visibleNodeIds.has(e.toNode))
+    ) {
+      visEdges.push(e);
+      continue;
+    }
+    const geom = computeEdgeGeometry(e, nodeMap);
+    if (!geom) continue;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < geom.points.length; i += 2) {
+      if (geom.points[i] < minX) minX = geom.points[i];
+      if (geom.points[i] > maxX) maxX = geom.points[i];
+      if (geom.points[i + 1] < minY) minY = geom.points[i + 1];
+      if (geom.points[i + 1] > maxY) maxY = geom.points[i + 1];
+    }
+    if (
+      rectsIntersect(
+        { x: minX - 12, y: minY - 12, width: Math.max(24, maxX - minX + 24), height: Math.max(24, maxY - minY + 24) },
+        viewBox,
+      )
+    ) {
+      visEdges.push(e);
+    }
+  }
+
+  return { nodes: visNodes, edges: visEdges, strokes: visStrokes };
+}
+
+export interface InBoardMatch {
+  id: string;
+  kind: 'node' | 'edge';
+  center: Point;
+  label: string;
+}
+
+export function findInBoardItems(
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+  nodeMap: Map<string, CanvasNode>,
+  query: string,
+): InBoardMatch[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const matches: InBoardMatch[] = [];
+
+  for (const n of nodes) {
+    const haystack = [n.text, n.label, n.url, n.file, n.appPath, n.boardTarget]
+      .filter((v): v is string => typeof v === 'string' && v.length > 0)
+      .join(' ')
+      .toLowerCase();
+    if (haystack.includes(q)) {
+      matches.push({
+        id: n.id,
+        kind: 'node',
+        center: getNodeCenter(n),
+        label: (n.text || n.label || n.url || n.file || n.type).slice(0, 48),
+      });
+    }
+  }
+
+  for (const e of edges) {
+    if (e.label && e.label.toLowerCase().includes(q)) {
+      const geom = computeEdgeGeometry(e, nodeMap);
+      if (geom) {
+        matches.push({
+          id: e.id,
+          kind: 'edge',
+          center: geom.mid,
+          label: e.label.slice(0, 48),
+        });
+      }
+    }
+  }
+
+  return matches;
+}
+
+export function computeSectionFitBounds(
+  section: CanvasNode,
+  allNodes: CanvasNode[],
+  pad = 28,
+): RectBox | null {
+  const children = getSectionChildren(section, allNodes);
+  if (children.length === 0) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const c of children) {
+    const b = getRotatedAABB(c);
+    if (b.x < minX) minX = b.x;
+    if (b.y < minY) minY = b.y;
+    if (b.x + b.width > maxX) maxX = b.x + b.width;
+    if (b.y + b.height > maxY) maxY = b.y + b.height;
+  }
+  return {
+    x: Math.round(minX - pad),
+    y: Math.round(minY - pad - 14),
+    width: Math.max(160, Math.round(maxX - minX + pad * 2)),
+    height: Math.max(120, Math.round(maxY - minY + pad * 2 + 14)),
+  };
+}
+
+export function swapEdgeEndpoints(edge: CanvasEdge): Partial<CanvasEdge> {
+  return {
+    fromNode: edge.toNode,
+    fromSide: edge.toSide,
+    fromPoint: edge.toPoint ? ([...edge.toPoint] as [number, number]) : undefined,
+    toNode: edge.fromNode,
+    toSide: edge.fromSide,
+    toPoint: edge.fromPoint ? ([...edge.fromPoint] as [number, number]) : undefined,
   };
 }

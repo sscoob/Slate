@@ -6,7 +6,12 @@ import {
   computeAnchoredResize,
   computeBoundsForItems,
   computeCenterLockedRotation,
+  computeEdgeGeometry,
   computeFanOutPositions,
+  computeSectionFitBounds,
+  computeViewportWorldBox,
+  filterVisibleBoardItems,
+  findInBoardItems,
   formatCompactKeybind,
   getNodeAnchorPoint,
   getNodeAnchors,
@@ -17,8 +22,9 @@ import {
   getStrokeWorldPoints,
   localToWorld,
   normalizeStroke,
+  swapEdgeEndpoints,
 } from '../src/geometry.ts';
-import type { CanvasNode, Stroke } from '../src/types.ts';
+import type { CanvasEdge, CanvasNode, Stroke } from '../src/types.ts';
 
 function assertClose(actual: number, expected: number, eps = 0.05, msg?: string) {
   assert.ok(
@@ -252,4 +258,40 @@ test('V7: unrestricted max scale for text, cards, and app tiles + group-aware al
   assert.equal(fan.length, 4);
   assert.notEqual(fan[0].x, fan[1].x);
   assert.notEqual(fan[0].y, fan[2].y);
+});
+
+test('V9: viewport culling, in-board find, arrow bend/flip, and section fit-to-contents', () => {
+  const nVis: CanvasNode = { id: 'n1', type: 'rect', x: 100, y: 100, width: 120, height: 80, text: 'Alpha Roadmap' };
+  const nFar: CanvasNode = { id: 'n2', type: 'rect', x: 5000, y: 5000, width: 120, height: 80, text: 'Offscreen Node' };
+  const nSelFar: CanvasNode = { id: 'n3', type: 'rect', x: 6000, y: 6000, width: 120, height: 80, text: 'Selected Far' };
+  const edgeSpan: CanvasEdge = { id: 'e1', fromNode: 'n1', toNode: 'n2', lineStyle: 'curved', label: 'Alpha Link' };
+  const edgeFar: CanvasEdge = { id: 'e2', fromNode: 'n2', toNode: 'n3', lineStyle: 'straight' };
+  const nodeMap = new Map([nVis, nFar, nSelFar].map((n) => [n.id, n]));
+
+  const viewBox = computeViewportWorldBox({ x: 0, y: 0, scale: 1 }, 1200, 800, 200);
+  const culled = filterVisibleBoardItems([nVis, nFar, nSelFar], [edgeSpan, edgeFar], [], nodeMap, viewBox, new Set(['n3']));
+  assert.deepEqual(culled.nodes.map((n) => n.id), ['n1', 'n3']);
+  assert.deepEqual(culled.edges.map((e) => e.id), ['e1', 'e2']); // e1 has n1 visible, e2 has selected n3 visible
+
+  // In-board find matches both nodes and edge labels
+  const hits = findInBoardItems([nVis, nFar], [edgeSpan], nodeMap, 'alpha');
+  assert.equal(hits.length, 2);
+  assert.equal(hits[0].id, 'n1');
+  assert.equal(hits[1].id, 'e1');
+
+  // Arrow midpoint bend shifts curved midpoint; swap flips endpoints
+  const baseGeom = computeEdgeGeometry(edgeSpan, nodeMap)!;
+  const bentGeom = computeEdgeGeometry({ ...edgeSpan, bendOffset: [0, 80] }, nodeMap)!;
+  assert.ok(bentGeom.mid.y > baseGeom.mid.y + 40);
+  const swapped = swapEdgeEndpoints(edgeSpan);
+  assert.equal(swapped.fromNode, 'n2');
+  assert.equal(swapped.toNode, 'n1');
+
+  // Section Fit to Contents hugs inner children cleanly
+  const sec: CanvasNode = { id: 'sec1', type: 'section', x: 0, y: 0, width: 600, height: 500 };
+  const c1: CanvasNode = { id: 'c1', type: 'rect', x: 100, y: 120, width: 80, height: 60 };
+  const c2: CanvasNode = { id: 'c2', type: 'rect', x: 240, y: 200, width: 100, height: 60 };
+  const fit = computeSectionFitBounds(sec, [sec, c1, c2], 24)!;
+  assert.equal(fit.x, 76);
+  assert.equal(fit.width, 288);
 });

@@ -5,8 +5,10 @@ import {
   cloneClipboardItems,
   computeBoundsForItems,
   computeQuickFlowTarget,
+  computeSectionFitBounds,
   distributeNodes,
   normalizeStroke,
+  swapEdgeEndpoints,
   tidyUpNodes,
 } from './geometry';
 import { ipc } from './ipc';
@@ -93,9 +95,14 @@ interface SlateState {
   shortcutsOpen: boolean;
   exportModalOpen: boolean;
   commandPaletteOpen: boolean;
+  findOpen: boolean;
+  findQuery: string;
+  findMatchIndex: number;
   minimapOpen: boolean;
   contextMenu: ContextMenuState | null;
   toast: string | null;
+  undoDeleteBoard: { id: string; name: string } | null;
+  brokenPaths: Set<string>;
   pendingExternalReload: boolean;
 
   copiedStyle: CopiedStyle | null;
@@ -115,6 +122,12 @@ interface SlateState {
   createNewBoard: (name?: string) => Promise<void>;
   renameActiveBoard: (boardId: string, newName: string) => Promise<void>;
   deleteBoardById: (boardId: string) => Promise<void>;
+  restoreDeletedBoard: () => Promise<void>;
+  duplicateBoardById: (boardId: string) => Promise<void>;
+  togglePinBoard: (boardId: string) => void;
+  checkBoardPaths: () => Promise<void>;
+  swapEdgeDirection: (edgeId: string) => void;
+  fitSectionToContents: (sectionId: string) => void;
 
   updateSettings: (patch: Partial<SlateSettings>) => void;
   resetKeybindings: () => void;
@@ -132,6 +145,9 @@ interface SlateState {
   setShortcutsOpen: (open: boolean) => void;
   setExportModalOpen: (open: boolean) => void;
   setCommandPaletteOpen: (open: boolean) => void;
+  setFindOpen: (open: boolean) => void;
+  setFindQuery: (q: string) => void;
+  setFindMatchIndex: (idx: number) => void;
   setMinimapOpen: (open: boolean) => void;
   setCroppingNodeId: (id: string | null) => void;
   setDrilledGroupNodeId: (id: string | null) => void;
@@ -329,9 +345,14 @@ export const useSlateStore = create<SlateState>((set, get) => {
     shortcutsOpen: false,
     exportModalOpen: false,
     commandPaletteOpen: false,
+    findOpen: false,
+    findQuery: '',
+    findMatchIndex: 0,
     minimapOpen: false,
     contextMenu: null,
     toast: null,
+    undoDeleteBoard: null,
+    brokenPaths: new Set<string>(),
     pendingExternalReload: false,
 
     copiedStyle: null,
@@ -361,7 +382,11 @@ export const useSlateStore = create<SlateState>((set, get) => {
           cardColor: settings.defaultShapeFill,
         });
         if (boards.length > 0) {
-          await get().selectBoard(boards[0].id);
+          const preferred =
+            settings.lastBoardId && boards.some((b) => b.id === settings.lastBoardId)
+              ? settings.lastBoardId
+              : boards[0].id;
+          await get().selectBoard(preferred);
         }
       } catch (err) {
         get().showToast(`Init failed: ${String(err)}`);
@@ -433,8 +458,16 @@ export const useSlateStore = create<SlateState>((set, get) => {
           editingNodeId: null,
           editingEdgeId: null,
           contextMenu: null,
+          findOpen: false,
+          findQuery: '',
+          findMatchIndex: 0,
+          brokenPaths: new Set<string>(),
           saveStatus: 'saved',
         });
+        if (get().settings.lastBoardId !== boardId) {
+          get().updateSettings({ lastBoardId: boardId });
+        }
+        void get().checkBoardPaths();
       } catch (err) {
         get().showToast(`Could not open board: ${String(err)}`);
       }
@@ -469,19 +502,103 @@ export const useSlateStore = create<SlateState>((set, get) => {
 
     async deleteBoardById(boardId: string) {
       try {
+        const targetMeta = get().boards.find((b) => b.id === boardId);
         if (get().activeBoardId === boardId && saveTimer) {
           clearTimeout(saveTimer);
           saveTimer = null;
         }
         await ipc.deleteBoard(boardId);
         const boards = await ipc.listBoards();
-        set({ boards });
+        const pinned = (get().settings.pinnedBoards || []).filter((id) => id !== boardId);
+        if (pinned.length !== (get().settings.pinnedBoards || []).length) {
+          get().updateSettings({ pinnedBoards: pinned });
+        }
+        set({
+          boards,
+          undoDeleteBoard: { id: boardId, name: targetMeta?.name || boardId },
+          toast: `Deleted "${targetMeta?.name || boardId}"`,
+        });
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => set({ toast: null, undoDeleteBoard: null }), 6000);
         if (get().activeBoardId === boardId && boards.length > 0) {
           await get().selectBoard(boards[0].id);
         }
       } catch (err) {
         get().showToast(`Delete failed: ${String(err)}`);
       }
+    },
+
+    async restoreDeletedBoard() {
+      const pending = get().undoDeleteBoard;
+      if (!pending) return;
+      try {
+        const restored = await ipc.restoreTrashedBoard(pending.id);
+        const boards = await ipc.listBoards();
+        set({ boards, undoDeleteBoard: null });
+        await get().selectBoard(restored.id);
+        get().showToast(`Restored "${restored.name}"`);
+      } catch (err) {
+        get().showToast(`Restore failed: ${String(err)}`);
+      }
+    },
+
+    async duplicateBoardById(boardId: string) {
+      await get().flushSaveNow();
+      try {
+        const dup = await ipc.duplicateBoard(boardId);
+        const boards = await ipc.listBoards();
+        set({ boards });
+        await get().selectBoard(dup.id);
+        get().showToast(`Duplicated "${dup.name}"`);
+      } catch (err) {
+        get().showToast(`Duplicate failed: ${String(err)}`);
+      }
+    },
+
+    togglePinBoard(boardId: string) {
+      const cur = get().settings.pinnedBoards || [];
+      const next = cur.includes(boardId)
+        ? cur.filter((id) => id !== boardId)
+        : [boardId, ...cur];
+      get().updateSettings({ pinnedBoards: next });
+    },
+
+    async checkBoardPaths() {
+      const nodes = get().nodes;
+      const paths = new Set<string>();
+      for (const n of nodes) {
+        if (n.type === 'file' && n.file) paths.add(n.file);
+        if (n.type === 'app' && n.appPath) paths.add(n.appPath);
+      }
+      if (paths.size === 0) {
+        set({ brokenPaths: new Set<string>() });
+        return;
+      }
+      try {
+        const missing = await ipc.checkPathsExist(Array.from(paths));
+        set({ brokenPaths: new Set(missing) });
+      } catch {
+        // Ignore transient checks
+      }
+    },
+
+    swapEdgeDirection(edgeId: string) {
+      const edge = get().edges.find((e) => e.id === edgeId);
+      if (!edge || edge.locked) return;
+      get().updateEdge(edgeId, swapEdgeEndpoints(edge), true);
+    },
+
+    fitSectionToContents(sectionId: string) {
+      const s = get();
+      const sec = s.nodes.find((n) => n.id === sectionId && n.type === 'section');
+      if (!sec || sec.locked) return;
+      const fit = computeSectionFitBounds(sec, s.nodes, 28);
+      if (!fit) {
+        get().showToast('Section has no items inside');
+        return;
+      }
+      get().updateNode(sectionId, fit, true);
+      get().pulseNode(sectionId);
     },
 
     updateSettings(patch) {
@@ -533,6 +650,14 @@ export const useSlateStore = create<SlateState>((set, get) => {
     setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
     setExportModalOpen: (exportModalOpen) => set({ exportModalOpen }),
     setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+    setFindOpen: (findOpen) =>
+      set((s) => ({
+        findOpen,
+        findQuery: findOpen ? s.findQuery : '',
+        findMatchIndex: 0,
+      })),
+    setFindQuery: (findQuery) => set({ findQuery, findMatchIndex: 0 }),
+    setFindMatchIndex: (findMatchIndex) => set({ findMatchIndex }),
     setMinimapOpen: (minimapOpen) => set({ minimapOpen }),
     setCroppingNodeId: (croppingNodeId) => set({ croppingNodeId }),
     setDrilledGroupNodeId: (drilledGroupNodeId) => set({ drilledGroupNodeId }),

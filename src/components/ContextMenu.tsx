@@ -60,6 +60,7 @@ export const ContextMenu: React.FC = () => {
   const setEditingNodeId = useSlateStore((s) => s.setEditingNodeId);
   const updateNode = useSlateStore((s) => s.updateNode);
   const pulseNode = useSlateStore((s) => s.pulseNode);
+  const fitSectionToContents = useSlateStore((s) => s.fitSectionToContents);
   const addNode = useSlateStore((s) => s.addNode);
   const showToast = useSlateStore((s) => s.showToast);
 
@@ -70,6 +71,9 @@ export const ContextMenu: React.FC = () => {
   const hasGrouped = nodes.some((n) => selectedIds.includes(n.id) && Boolean(n.groupId));
   const targetAppNode = menu.targetId
     ? nodes.find((n) => n.id === menu.targetId && n.type === 'app')
+    : undefined;
+  const targetSectionNode = menu.targetId
+    ? nodes.find((n) => n.id === menu.targetId && n.type === 'section')
     : undefined;
 
   const insertImageHere = async () => {
@@ -155,6 +159,19 @@ export const ContextMenu: React.FC = () => {
     >
       {menu.targetId ? (
         <>
+          {targetSectionNode && (
+            <>
+              <button
+                onClick={() => {
+                  fitSectionToContents(targetSectionNode.id);
+                  close();
+                }}
+              >
+                <Maximize2 size={14} /> Fit to Contents
+              </button>
+              <div className="menu-sep" />
+            </>
+          )}
           {targetAppNode && (
             <>
               <button

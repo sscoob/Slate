@@ -118,6 +118,7 @@ export interface CanvasEdge {
   strokeStyle?: 'solid' | 'dashed';
   lineStyle?: EdgeLineStyle;
   arrowHead?: ArrowHeadMode;
+  bendOffset?: [number, number];
   label?: string;
   locked?: boolean;
   groupId?: string;
@@ -220,6 +221,25 @@ export interface InstalledAppInfo {
   path: string;
 }
 
+export interface StorageStats {
+  boardCount: number;
+  assetCount: number;
+  assetBytes: number;
+}
+
+export interface CleanupResult {
+  removedCount: number;
+  freedBytes: number;
+}
+
+export interface WindowSessionState {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  maximized: boolean;
+}
+
 export type ActionId =
   | 'toolSelect'
   | 'toolShapes'
@@ -259,6 +279,7 @@ export type ActionId =
   | 'toggleSidebar'
   | 'openSettings'
   | 'commandPalette'
+  | 'findInBoard'
   | 'showShortcuts';
 
 export interface SlateSettings {
@@ -284,6 +305,9 @@ export interface SlateSettings {
   defaultShapeStroke: string;
   defaultTextColor: string;
   autosaveDebounceMs: number;
+  pinnedBoards?: string[];
+  lastBoardId?: string;
+  windowState?: WindowSessionState;
 }
 
 export const DEFAULT_KEYBINDINGS: Record<ActionId, string> = {
@@ -325,6 +349,7 @@ export const DEFAULT_KEYBINDINGS: Record<ActionId, string> = {
   toggleSidebar: 'ctrl+b',
   openSettings: 'ctrl+,',
   commandPalette: 'ctrl+k',
+  findInBoard: 'ctrl+f',
   showShortcuts: 'shift+/',
 };
 

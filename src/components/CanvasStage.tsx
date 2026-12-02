@@ -18,7 +18,10 @@ import {
   computeDistanceBetween,
   computeEdgeGeometry,
   computeSpacingGuides,
+  computeViewportWorldBox,
   extractFirstUrl,
+  filterVisibleBoardItems,
+  findInBoardItems,
   findMagneticAnchor,
   getNodeAnchors,
   getSectionChildren,
@@ -488,6 +491,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   const editingNodeId = useSlateStore((s) => s.editingNodeId);
   const editingEdgeId = useSlateStore((s) => s.editingEdgeId);
   const pulseNodeId = useSlateStore((s) => s.pulseNodeId);
+  const findOpen = useSlateStore((s) => s.findOpen);
+  const findQuery = useSlateStore((s) => s.findQuery);
+  const brokenPaths = useSlateStore((s) => s.brokenPaths);
   const formatPainterActive = useSlateStore((s) => s.formatPainterActive);
   const settings = useSlateStore((s) => s.settings);
 
@@ -682,6 +688,26 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     for (const n of nodes) m.set(n.id, n);
     return m;
   }, [nodes]);
+
+  // Multi-monitor / HiDPI DPR change listener
+  useEffect(() => {
+    let mq: MediaQueryList | null = null;
+    const onDprChange = () => {
+      Konva.pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+      setStageSize({ width: window.innerWidth, height: window.innerHeight });
+      stageRef.current?.batchDraw();
+      bind();
+    };
+    const bind = () => {
+      if (mq) mq.removeEventListener('change', onDprChange);
+      mq = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      mq.addEventListener('change', onDprChange);
+    };
+    bind();
+    return () => {
+      if (mq) mq.removeEventListener('change', onDprChange);
+    };
+  }, []);
 
   // Evict decoded image bitmaps belonging to inactive boards when switching boards
   useEffect(() => {
@@ -1625,10 +1651,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
             ? 'text'
             : 'default';
 
-  const highlighterStrokes = strokes.filter((s) => s.tool === 'highlighter');
-  const penStrokes = strokes.filter((s) => s.tool !== 'highlighter');
-
-  // Show anchor dots when hovering a node in arrow tool OR dragging an arrow/endpoint
   const anchorDisplayNodeId =
     tool === 'arrow' || draggingEndpoint
       ? activeSnapAnchor?.nodeId || hoveredNodeId
@@ -1645,12 +1667,36 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     ? computeEdgeGeometry(selectedEdge, nodeMap)
     : null;
 
+  // V9 Spatial Viewport Culling (always keeps selected/editing items & edges with >=1 visible endpoint)
+  const visibleItems = useMemo(() => {
+    const viewBox = computeViewportWorldBox(viewport, stageSize.width, stageSize.height, 220);
+    const always = new Set<string>(selectedIds);
+    if (editingNodeId) always.add(editingNodeId);
+    if (editingEdgeId) always.add(editingEdgeId);
+    if (pulseNodeId) always.add(pulseNodeId);
+    return filterVisibleBoardItems(nodes, edges, strokes, nodeMap, viewBox, always);
+  }, [nodes, edges, strokes, nodeMap, viewport, stageSize.width, stageSize.height, selectedIds, editingNodeId, editingEdgeId, pulseNodeId]);
+
+  const findMatchIds = useMemo(() => {
+    if (!findOpen || !findQuery.trim()) return new Set<string>();
+    return new Set(findInBoardItems(nodes, edges, nodeMap, findQuery).map((m) => m.id));
+  }, [findOpen, findQuery, nodes, edges, nodeMap]);
+
+  const visibleHighlighterStrokes = visibleItems.strokes.filter((s) => s.tool === 'highlighter');
+  const visiblePenStrokes = visibleItems.strokes.filter((s) => s.tool !== 'highlighter');
+  const isBoardEmpty = nodes.length === 0 && edges.length === 0 && strokes.length === 0;
+
   return (
     <div
       className="canvas-wrapper"
       style={{ ...bgStyle, cursor: stageCursor }}
       onContextMenu={(e) => e.preventDefault()}
     >
+      {isBoardEmpty && (
+        <div className="empty-board-hint" aria-hidden="true">
+          Double-click anywhere to type · Drop images, files, or apps · Press <kbd>?</kbd> for shortcuts
+        </div>
+      )}
       <Stage
         ref={stageRef}
         width={stageSize.width}
@@ -1667,7 +1713,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       >
         <Layer>
           {/* Highlighter strokes behind cards/text so text stays crisp */}
-          {highlighterStrokes.map((st) => {
+          {visibleHighlighterStrokes.map((st) => {
             const isSelected = selectedIds.includes(st.id);
             const isHovered = hoveredStrokeId === st.id && tool === 'select';
             const hitW = Math.max(st.strokeWidth + 14, 18) / viewport.scale;
@@ -1725,8 +1771,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
             />
           )}
 
-          {/* Nodes */}
-          {nodes.map((node) => {
+          {/* Nodes (viewport-culled) */}
+          {visibleItems.nodes.map((node) => {
             const isSelected = selectedIds.includes(node.id);
             const isEditing = editingNodeId === node.id;
             const draggable =
@@ -2208,6 +2254,46 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                   />
                 )}
 
+                {/* Broken Path Missing Badge */}
+                {((node.type === 'file' && node.file && brokenPaths.has(node.file)) ||
+                  (node.type === 'app' && node.appPath && brokenPaths.has(node.appPath))) && (
+                  <Group x={Math.max(6, node.width - 62)} y={6} listening={false}>
+                    <Rect
+                      width={56}
+                      height={18}
+                      fill="rgba(245, 158, 11, 0.22)"
+                      stroke="rgba(245, 158, 11, 0.7)"
+                      strokeWidth={1}
+                      cornerRadius={5}
+                    />
+                    <Text
+                      width={56}
+                      height={18}
+                      text="Missing"
+                      fill="#fbbf24"
+                      fontSize={9.5}
+                      fontStyle="bold"
+                      align="center"
+                      verticalAlign="middle"
+                    />
+                  </Group>
+                )}
+
+                {/* In-Board Find Match Highlight */}
+                {findMatchIds.has(node.id) && (
+                  <Rect
+                    x={-4}
+                    y={-4}
+                    width={node.width + 8}
+                    height={node.height + 8}
+                    stroke="#fbbf24"
+                    strokeWidth={2.5 / viewport.scale}
+                    cornerRadius={8}
+                    dash={[6 / viewport.scale, 4 / viewport.scale]}
+                    listening={false}
+                  />
+                )}
+
                 {/* Lock badge */}
                 {node.locked && (
                   <Text
@@ -2222,8 +2308,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
             );
           })}
 
-          {/* Smart Arrows & Connectors */}
-          {edges.map((edge) => {
+          {/* Smart Arrows & Connectors (viewport-culled) */}
+          {visibleItems.edges.map((edge) => {
             const geom = computeEdgeGeometry(edge, nodeMap);
             if (!geom) return null;
             const isSelected = selectedIds.includes(edge.id);
@@ -2335,9 +2421,48 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
             />
           )}
 
-          {/* Selected Arrow Endpoint Drag Handles */}
+          {/* Selected Arrow Endpoint & Midpoint Bend Drag Handles */}
           {selectedEdge && selectedEdgeGeom && !selectedEdge.locked && (
             <>
+              {(selectedEdge.lineStyle === 'curved' || selectedEdge.lineStyle === 'elbow') && (
+                <KonvaCircle
+                  x={selectedEdgeGeom.mid.x}
+                  y={selectedEdgeGeom.mid.y}
+                  radius={6 / viewport.scale}
+                  fill="#161a22"
+                  stroke="#fbbf24"
+                  strokeWidth={2 / viewport.scale}
+                  draggable
+                  onDragStart={(e) => {
+                    e.cancelBubble = true;
+                    pushHistory();
+                  }}
+                  onDragMove={(e) => {
+                    e.cancelBubble = true;
+                    const baseGeom = computeEdgeGeometry(
+                      { ...selectedEdge, bendOffset: undefined },
+                      nodeMap,
+                    );
+                    if (!baseGeom) return;
+                    const dx = e.target.x() - baseGeom.mid.x;
+                    const dy = e.target.y() - baseGeom.mid.y;
+                    // For cubic bezier, shifting both control points by (4/3 * delta) moves t=0.5 by exact delta
+                    const mul = selectedEdge.lineStyle === 'curved' ? 4 / 3 : 1;
+                    updateEdge(
+                      selectedEdge.id,
+                      { bendOffset: [Math.round(dx * mul), Math.round(dy * mul)] },
+                      false,
+                    );
+                  }}
+                  onDragEnd={(e) => {
+                    e.cancelBubble = true;
+                  }}
+                  onDblClick={(e) => {
+                    e.cancelBubble = true;
+                    updateEdge(selectedEdge.id, { bendOffset: undefined }, true);
+                  }}
+                />
+              )}
               <KonvaCircle
                 x={selectedEdgeGeom.start.x}
                 y={selectedEdgeGeom.start.y}
@@ -2387,8 +2512,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
               );
             })}
 
-          {/* Freehand Pen Strokes (Normalized Group + Generous Hitbox + Hover Highlight) */}
-          {penStrokes.map((st) => {
+          {/* Freehand Pen Strokes (Viewport-Culled + Normalized Group + Generous Hitbox) */}
+          {visiblePenStrokes.map((st) => {
             const isSelected = selectedIds.includes(st.id);
             const isHovered = hoveredStrokeId === st.id && tool === 'select';
             const hitW = Math.max(st.strokeWidth + 14, 18) / viewport.scale;
@@ -2741,9 +2866,63 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
               setEditingNodeId(null);
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Escape' || ((isSection || isApp) && e.key === 'Enter')) {
+              if (
+                e.key === 'Escape' ||
+                ((e.ctrlKey || e.metaKey) && e.key === 'Enter') ||
+                ((isSection || isApp) && e.key === 'Enter')
+              ) {
                 e.preventDefault();
                 setEditingNodeId(null);
+                return;
+              }
+              // Ctrl+Shift+V: paste unformatted plain text cleanly
+              if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'v') {
+                e.preventDefault();
+                const el = e.currentTarget;
+                navigator.clipboard
+                  ?.readText()
+                  .then((plain) => {
+                    if (!plain) return;
+                    const start = el.selectionStart;
+                    const end = el.selectionEnd;
+                    const next = el.value.slice(0, start) + plain + el.value.slice(end);
+                    updateNode(editingNode.id, isApp ? { label: next } : { text: next }, false);
+                    requestAnimationFrame(() => {
+                      el.selectionStart = el.selectionEnd = start + plain.length;
+                    });
+                  })
+                  .catch(() => {});
+                return;
+              }
+              // Tab / Shift+Tab: indent / outdent list lines cleanly without losing focus
+              if (e.key === 'Tab' && !isSection && !isApp) {
+                e.preventDefault();
+                const el = e.currentTarget;
+                const pos = el.selectionStart;
+                const before = el.value.slice(0, pos);
+                const lineStart = before.lastIndexOf('\n') + 1;
+                const lineEndIdx = el.value.indexOf('\n', pos);
+                const lineEnd = lineEndIdx === -1 ? el.value.length : lineEndIdx;
+                const line = el.value.slice(lineStart, lineEnd);
+                let nextLine = line;
+                let delta = 0;
+                if (e.shiftKey) {
+                  if (line.startsWith('  ')) {
+                    nextLine = line.slice(2);
+                    delta = -2;
+                  } else if (line.startsWith('\t')) {
+                    nextLine = line.slice(1);
+                    delta = -1;
+                  }
+                } else {
+                  nextLine = '  ' + line;
+                  delta = 2;
+                }
+                const next = el.value.slice(0, lineStart) + nextLine + el.value.slice(lineEnd);
+                updateNode(editingNode.id, { text: next }, false);
+                requestAnimationFrame(() => {
+                  el.selectionStart = el.selectionEnd = Math.max(lineStart, pos + delta);
+                });
                 return;
               }
               if (e.key === 'Enter' && !e.shiftKey && !isSection) {
