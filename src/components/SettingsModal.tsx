@@ -1,53 +1,109 @@
-import React, { useEffect, useState } from 'react';
-import { FolderOpen, RotateCcw, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  FolderOpen,
+  Keyboard,
+  Palette,
+  RotateCcw,
+  Search,
+  Sliders,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { formatKeybinding, normalizeKeyEvent } from '../geometry';
 import { ipc } from '../ipc';
 import { useSlateStore } from '../store';
 import {
+  DEFAULT_KEYBINDINGS,
   STROKE_COLORS,
   type ActionId,
   type EdgeLineStyle,
 } from '../types';
 
-const ACTION_LABELS: { id: ActionId; label: string }[] = [
-  { id: 'toolSelect', label: 'Select / Pan Tool' },
-  { id: 'toolShapes', label: 'Shapes Tool' },
-  { id: 'toolPen', label: 'Pen Tool' },
-  { id: 'toolHighlighter', label: 'Highlighter Tool' },
-  { id: 'toolEraser', label: 'Eraser Tool' },
-  { id: 'toolText', label: 'Text Tool' },
-  { id: 'toolArrow', label: 'Arrow / Connector Tool' },
-  { id: 'insertImage', label: 'Insert Image' },
-  { id: 'insertFile', label: 'Insert Local File' },
-  { id: 'insertFolder', label: 'Insert Local Folder' },
-  { id: 'copy', label: 'Copy Selection' },
-  { id: 'cut', label: 'Cut Selection' },
-  { id: 'paste', label: 'Paste' },
-  { id: 'copyStyle', label: 'Copy Style / Format Painter' },
-  { id: 'pasteStyle', label: 'Apply Copied Style' },
-  { id: 'copyAsPng', label: 'Copy as PNG' },
-  { id: 'selectAll', label: 'Select All' },
-  { id: 'undo', label: 'Undo' },
-  { id: 'redo', label: 'Redo' },
-  { id: 'duplicate', label: 'Duplicate Selection' },
-  { id: 'delete', label: 'Delete Selection' },
-  { id: 'group', label: 'Group Selection' },
-  { id: 'ungroup', label: 'Ungroup Selection' },
-  { id: 'bringForward', label: 'Bring Forward' },
-  { id: 'sendBackward', label: 'Send Backward' },
-  { id: 'bringToFront', label: 'Bring to Front' },
-  { id: 'sendToBack', label: 'Send to Back' },
-  { id: 'toggleLock', label: 'Lock / Unlock' },
-  { id: 'toggleGrid', label: 'Cycle Grid Style' },
-  { id: 'resetView', label: 'Reset View (100%)' },
-  { id: 'zoomFitAll', label: 'Zoom to Fit All' },
-  { id: 'zoomFitSelection', label: 'Zoom to Fit Selection' },
-  { id: 'zoomIn', label: 'Zoom In' },
-  { id: 'zoomOut', label: 'Zoom Out' },
-  { id: 'toggleSidebar', label: 'Toggle Sidebar' },
-  { id: 'openSettings', label: 'Open Settings' },
-  { id: 'commandPalette', label: 'Command Palette' },
-  { id: 'showShortcuts', label: 'Shortcuts Cheat Sheet' },
+type SettingsTab = 'workspace' | 'controls' | 'appearance' | 'keys';
+
+interface KeybindGroup {
+  id: string;
+  title: string;
+  items: { id: ActionId; label: string }[];
+}
+
+const KEYBIND_GROUPS: KeybindGroup[] = [
+  {
+    id: 'tools',
+    title: 'Tools',
+    items: [
+      { id: 'toolSelect', label: 'Select / Pan Tool' },
+      { id: 'toolShapes', label: 'Shapes Tool' },
+      { id: 'toolPen', label: 'Pen Tool' },
+      { id: 'toolHighlighter', label: 'Highlighter Tool' },
+      { id: 'toolEraser', label: 'Eraser Tool' },
+      { id: 'toolText', label: 'Plain Text Tool' },
+      { id: 'toolArrow', label: 'Smart Arrow Tool' },
+    ],
+  },
+  {
+    id: 'insert',
+    title: 'Insert',
+    items: [
+      { id: 'insertImage', label: 'Insert Image' },
+      { id: 'insertFile', label: 'Insert Local File Card' },
+      { id: 'insertFolder', label: 'Insert Local Folder Card' },
+      { id: 'insertApp', label: 'Insert App Launcher' },
+    ],
+  },
+  {
+    id: 'editing',
+    title: 'Editing & Clipboard',
+    items: [
+      { id: 'copy', label: 'Copy Selection' },
+      { id: 'cut', label: 'Cut Selection' },
+      { id: 'paste', label: 'Paste' },
+      { id: 'copyStyle', label: 'Copy Style / Format Painter' },
+      { id: 'pasteStyle', label: 'Apply Copied Style' },
+      { id: 'copyAsPng', label: 'Copy as PNG' },
+      { id: 'duplicate', label: 'Duplicate Selection' },
+      { id: 'delete', label: 'Delete Selection' },
+      { id: 'selectAll', label: 'Select All' },
+      { id: 'undo', label: 'Undo' },
+      { id: 'redo', label: 'Redo' },
+    ],
+  },
+  {
+    id: 'arrange',
+    title: 'Arrange & Grouping',
+    items: [
+      { id: 'group', label: 'Group Selection' },
+      { id: 'ungroup', label: 'Ungroup Selection' },
+      { id: 'bringForward', label: 'Bring Forward' },
+      { id: 'sendBackward', label: 'Send Backward' },
+      { id: 'bringToFront', label: 'Bring to Front' },
+      { id: 'sendToBack', label: 'Send to Back' },
+      { id: 'toggleLock', label: 'Lock / Unlock' },
+    ],
+  },
+  {
+    id: 'viewport',
+    title: 'Viewport & App',
+    items: [
+      { id: 'toggleGrid', label: 'Cycle Grid Style' },
+      { id: 'resetView', label: 'Reset View (100%)' },
+      { id: 'zoomFitAll', label: 'Zoom to Fit All' },
+      { id: 'zoomFitSelection', label: 'Zoom to Fit Selection' },
+      { id: 'zoomIn', label: 'Zoom In' },
+      { id: 'zoomOut', label: 'Zoom Out' },
+      { id: 'toggleSidebar', label: 'Toggle Boards Sidebar' },
+      { id: 'openSettings', label: 'Open Settings' },
+      { id: 'commandPalette', label: 'Command Palette' },
+      { id: 'showShortcuts', label: 'Shortcuts Cheat Sheet' },
+    ],
+  },
+];
+
+const NAV_ITEMS: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
+  { id: 'workspace', label: 'Workspace', icon: <Sparkles size={14} /> },
+  { id: 'controls', label: 'Canvas & Controls', icon: <Sliders size={14} /> },
+  { id: 'appearance', label: 'Appearance', icon: <Palette size={14} /> },
+  { id: 'keys', label: 'Keybindings', icon: <Keyboard size={14} /> },
 ];
 
 const ACCENT_PRESETS = ['#38bdf8', '#60a5fa', '#34d399', '#a78bfa', '#fbbf24', '#f87171'];
@@ -67,7 +123,8 @@ export const SettingsModal: React.FC = () => {
   const resetKeybindings = useSlateStore((s) => s.resetKeybindings);
   const showToast = useSlateStore((s) => s.showToast);
 
-  const [tab, setTab] = useState<'keys' | 'controls' | 'appearance'>('keys');
+  const [tab, setTab] = useState<SettingsTab>('workspace');
+  const [query, setQuery] = useState('');
   const [capturing, setCapturing] = useState<ActionId | null>(null);
 
   useEffect(() => {
@@ -93,14 +150,39 @@ export const SettingsModal: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [capturing, settings.keybindings, updateSettings]);
 
+  const comboCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const val of Object.values(settings.keybindings)) {
+      if (!val) continue;
+      counts.set(val, (counts.get(val) || 0) + 1);
+    }
+    return counts;
+  }, [settings.keybindings]);
+
   if (!open) return null;
 
-  // Detect duplicate keybindings
-  const comboCounts = new Map<string, number>();
-  for (const val of Object.values(settings.keybindings)) {
-    if (!val) continue;
-    comboCounts.set(val, (comboCounts.get(val) || 0) + 1);
-  }
+  const q = query.trim().toLowerCase();
+  const matches = (text: string) => !q || text.toLowerCase().includes(q);
+  const activeNavIdx = NAV_ITEMS.findIndex((n) => n.id === tab);
+
+  const resetCategory = (group: KeybindGroup) => {
+    const next = { ...settings.keybindings };
+    for (const item of group.items) {
+      next[item.id] = DEFAULT_KEYBINDINGS[item.id];
+    }
+    updateSettings({ keybindings: next });
+    showToast(`Reset ${group.title} keybindings`);
+  };
+
+  const filteredKeyGroups = KEYBIND_GROUPS.map((g) => ({
+    ...g,
+    items: g.items.filter(
+      (item) =>
+        matches(item.label) ||
+        matches(g.title) ||
+        matches(formatKeybinding(settings.keybindings[item.id] || '')),
+    ),
+  })).filter((g) => g.items.length > 0);
 
   return (
     <div
@@ -111,32 +193,46 @@ export const SettingsModal: React.FC = () => {
       }}
     >
       <div
-        className="modal-card settings-modal"
+        className="modal-card settings-modal-v7"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="modal-header">
-          <div className="modal-tabs">
-            <button
-              className={tab === 'keys' ? 'active' : ''}
-              onClick={() => setTab('keys')}
-            >
-              Keybindings
-            </button>
-            <button
-              className={tab === 'controls' ? 'active' : ''}
-              onClick={() => setTab('controls')}
-            >
-              Controls & Canvas
-            </button>
-            <button
-              className={tab === 'appearance' ? 'active' : ''}
-              onClick={() => setTab('appearance')}
-            >
-              Appearance
-            </button>
+        {/* Top Header + Live Search */}
+        <div className="settings-v7-header">
+          <span className="settings-v7-title">Settings</span>
+          <div className="settings-search-wrap">
+            <Search size={13} className="muted-icon" />
+            <input
+              type="text"
+              placeholder="Filter settings or shortcuts..."
+              value={query}
+              onChange={(e) => {
+                const v = e.target.value;
+                setQuery(v);
+                if (v.trim()) {
+                  const hasKeyMatch = KEYBIND_GROUPS.some((g) =>
+                    g.items.some((i) =>
+                      i.label.toLowerCase().includes(v.trim().toLowerCase()),
+                    ),
+                  );
+                  if (hasKeyMatch && tab !== 'keys') {
+                    // Keep user on current tab unless they only match keybindings
+                  }
+                }
+              }}
+            />
+            {query && (
+              <button
+                className="mini-icon-btn"
+                title="Clear filter"
+                onClick={() => setQuery('')}
+              >
+                <X size={12} />
+              </button>
+            )}
           </div>
           <button
             className="icon-btn"
+            title="Close Settings"
             onClick={() => {
               setCapturing(null);
               setSettingsOpen(false);
@@ -146,275 +242,433 @@ export const SettingsModal: React.FC = () => {
           </button>
         </div>
 
-        <div className="settings-body">
-          {tab === 'keys' && (
-            <>
-              <div className="settings-top-row">
-                <span className="modal-hint">
-                  Click any binding and press a new key or combo (Esc cancels).
-                </span>
-                <button className="btn-secondary sm" onClick={resetKeybindings}>
-                  <RotateCcw size={12} /> Reset Defaults
-                </button>
-              </div>
-              <div className="keybind-list">
-                {ACTION_LABELS.map((item) => {
-                  const val = settings.keybindings[item.id];
-                  const conflict = Boolean(val && (comboCounts.get(val) || 0) > 1);
-                  const isCap = capturing === item.id;
-                  return (
-                    <div key={item.id} className="keybind-row">
-                      <span>{item.label}</span>
-                      <div className="keybind-right">
-                        {conflict && <span className="conflict-tag">Duplicate</span>}
+        {/* Left Sidebar + Right Structured Content */}
+        <div className="settings-v7-layout">
+          <nav className="settings-v7-nav">
+            <div
+              className="settings-nav-indicator"
+              style={{ transform: `translateY(${Math.max(0, activeNavIdx) * 38}px)` }}
+            />
+            {NAV_ITEMS.map((item) => (
+              <button
+                key={item.id}
+                className={`settings-nav-item ${tab === item.id ? 'active' : ''}`}
+                onClick={() => setTab(item.id)}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </nav>
+
+          <div className="settings-v7-content">
+            {/* WORKSPACE TAB */}
+            {tab === 'workspace' && (
+              <div className="settings-sections">
+                <section className="settings-section">
+                  <div className="settings-section-title">Storage & Sync</div>
+                  {matches('storage folder path documents') && (
+                    <div className="setting-row">
+                      <div className="setting-meta">
+                        <span>Storage folder</span>
+                        <small>{storageDir || 'Documents\\Slate'}</small>
+                      </div>
+                      <button
+                        className="btn-secondary sm"
+                        onClick={() =>
+                          ipc
+                            .openLocalPath(storageDir)
+                            .catch((err) => showToast(String(err)))
+                        }
+                      >
+                        <FolderOpen size={13} /> Open
+                      </button>
+                    </div>
+                  )}
+                  {matches('live sync external cli reload') && (
+                    <div className="setting-row">
+                      <div className="setting-meta">
+                        <span>Live disk sync</span>
+                        <small>Auto-reloads changes from external tools &amp; CLI</small>
+                      </div>
+                      <span className="status-badge live">Active</span>
+                    </div>
+                  )}
+                  {matches('auto save debounce interval') && (
+                    <div className="setting-row">
+                      <div className="setting-meta">
+                        <span>Auto-save delay</span>
+                        <small>{settings.autosaveDebounceMs}ms after edits</small>
+                      </div>
+                      <input
+                        type="range"
+                        min={200}
+                        max={2000}
+                        step={100}
+                        value={settings.autosaveDebounceMs}
+                        onChange={(e) =>
+                          updateSettings({ autosaveDebounceMs: Number(e.target.value) })
+                        }
+                      />
+                    </div>
+                  )}
+                </section>
+
+                <section className="settings-section">
+                  <div className="settings-section-title">Motion & Accessibility</div>
+                  {matches('motion animations reduced full') && (
+                    <div className="setting-row">
+                      <div className="setting-meta">
+                        <span>Interface motion</span>
+                        <small>Subtle spring transitions &amp; canvas pulses</small>
+                      </div>
+                      <div className="swatch-row">
                         <button
-                          className={`keybind-btn ${isCap ? 'capturing' : ''} ${conflict ? 'conflict' : ''}`}
-                          onClick={() => setCapturing(item.id)}
+                          className={`mini-pill-btn ${!settings.reducedMotion ? 'active' : ''}`}
+                          onClick={() => updateSettings({ reducedMotion: false })}
                         >
-                          {isCap ? 'Press key...' : formatKeybinding(val)}
+                          Full
+                        </button>
+                        <button
+                          className={`mini-pill-btn ${settings.reducedMotion ? 'active' : ''}`}
+                          onClick={() => updateSettings({ reducedMotion: true })}
+                        >
+                          Reduced
                         </button>
                       </div>
                     </div>
-                  );
-                })}
+                  )}
+                </section>
               </div>
-            </>
-          )}
+            )}
 
-          {tab === 'controls' && (
-            <div className="settings-grid">
-              <div className="setting-row">
-                <span>Empty-canvas left-drag</span>
-                <select
-                  value={settings.emptyDragMode}
-                  onChange={(e) =>
-                    updateSettings({ emptyDragMode: e.target.value as 'pan' | 'marquee' })
-                  }
-                >
-                  <option value="pan">Pan Canvas (default)</option>
-                  <option value="marquee">Marquee Select</option>
-                </select>
+            {/* CANVAS & CONTROLS TAB */}
+            {tab === 'controls' && (
+              <div className="settings-sections">
+                <section className="settings-section">
+                  <div className="settings-section-title">Navigation</div>
+                  {matches('empty canvas left drag pan marquee') && (
+                    <div className="setting-row">
+                      <span>Empty-canvas left-drag</span>
+                      <select
+                        value={settings.emptyDragMode}
+                        onChange={(e) =>
+                          updateSettings({
+                            emptyDragMode: e.target.value as 'pan' | 'marquee',
+                          })
+                        }
+                      >
+                        <option value="pan">Pan Canvas (default)</option>
+                        <option value="marquee">Marquee Select</option>
+                      </select>
+                    </div>
+                  )}
+                  {matches('zoom speed wheel') && (
+                    <div className="setting-row">
+                      <span>Zoom speed ({settings.zoomSpeed.toFixed(1)}x)</span>
+                      <input
+                        type="range"
+                        min={0.5}
+                        max={2.0}
+                        step={0.1}
+                        value={settings.zoomSpeed}
+                        onChange={(e) =>
+                          updateSettings({ zoomSpeed: Number(e.target.value) })
+                        }
+                      />
+                    </div>
+                  )}
+                  {matches('invert mouse wheel zoom') && (
+                    <label className="setting-row clickable-row">
+                      <span>Invert mouse-wheel zoom</span>
+                      <input
+                        type="checkbox"
+                        checked={settings.invertZoom}
+                        onChange={(e) =>
+                          updateSettings({ invertZoom: e.target.checked })
+                        }
+                      />
+                    </label>
+                  )}
+                </section>
+
+                <section className="settings-section">
+                  <div className="settings-section-title">Grid &amp; Snapping</div>
+                  {matches('snap objects alignment guides') && (
+                    <label className="setting-row clickable-row">
+                      <span>Snap to objects &amp; alignment guides</span>
+                      <input
+                        type="checkbox"
+                        checked={settings.snapToObjects}
+                        onChange={(e) =>
+                          updateSettings({ snapToObjects: e.target.checked })
+                        }
+                      />
+                    </label>
+                  )}
+                  {matches('snap to grid') && (
+                    <label className="setting-row clickable-row">
+                      <span>Snap to grid</span>
+                      <input
+                        type="checkbox"
+                        checked={settings.snapToGrid}
+                        onChange={(e) =>
+                          updateSettings({ snapToGrid: e.target.checked })
+                        }
+                      />
+                    </label>
+                  )}
+                  {matches('grid style dots lines off') && (
+                    <div className="setting-row">
+                      <span>Grid style</span>
+                      <select
+                        value={settings.gridStyle}
+                        onChange={(e) =>
+                          updateSettings({
+                            gridStyle: e.target.value as 'dots' | 'lines' | 'off',
+                          })
+                        }
+                      >
+                        <option value="dots">Dots</option>
+                        <option value="lines">Lines</option>
+                        <option value="off">Off</option>
+                      </select>
+                    </div>
+                  )}
+                  {matches('grid spacing') && (
+                    <div className="setting-row">
+                      <span>Grid spacing ({settings.gridSpacing}px)</span>
+                      <input
+                        type="range"
+                        min={16}
+                        max={56}
+                        step={4}
+                        value={settings.gridSpacing}
+                        onChange={(e) =>
+                          updateSettings({ gridSpacing: Number(e.target.value) })
+                        }
+                      />
+                    </div>
+                  )}
+                </section>
+
+                <section className="settings-section">
+                  <div className="settings-section-title">Editing</div>
+                  {matches('text outline hover') && (
+                    <label className="setting-row clickable-row">
+                      <span>Show text outline on hover</span>
+                      <input
+                        type="checkbox"
+                        checked={settings.showTextHoverOutline}
+                        onChange={(e) =>
+                          updateSettings({ showTextHoverOutline: e.target.checked })
+                        }
+                      />
+                    </label>
+                  )}
+                  {matches('default connector arrow style') && (
+                    <div className="setting-row">
+                      <span>Default connector style</span>
+                      <select
+                        value={settings.defaultConnectorStyle}
+                        onChange={(e) =>
+                          updateSettings({
+                            defaultConnectorStyle: e.target.value as EdgeLineStyle,
+                          })
+                        }
+                      >
+                        <option value="straight">Straight</option>
+                        <option value="curved">Curved</option>
+                        <option value="elbow">Elbow</option>
+                      </select>
+                    </div>
+                  )}
+                </section>
               </div>
+            )}
 
-              <div className="setting-row">
-                <span>Zoom speed ({settings.zoomSpeed.toFixed(1)}x)</span>
-                <input
-                  type="range"
-                  min={0.5}
-                  max={2.0}
-                  step={0.1}
-                  value={settings.zoomSpeed}
-                  onChange={(e) => updateSettings({ zoomSpeed: Number(e.target.value) })}
-                />
+            {/* APPEARANCE TAB */}
+            {tab === 'appearance' && (
+              <div className="settings-sections">
+                <section className="settings-section">
+                  <div className="settings-section-title">Interface</div>
+                  {matches('ui scale zoom interface') && (
+                    <div className="setting-row ui-scale-row">
+                      <div className="ui-scale-header">
+                        <span>UI Scale ({Math.round((settings.uiScale || 1) * 100)}%)</span>
+                        <button
+                          className="btn-secondary sm"
+                          disabled={Math.abs((settings.uiScale || 1) - 1) < 0.005}
+                          onClick={() => updateSettings({ uiScale: 1.0 })}
+                        >
+                          Reset 100%
+                        </button>
+                      </div>
+                      <div className="ui-scale-controls">
+                        <div className="swatch-row ui-scale-presets">
+                          {[0.85, 1.0, 1.15, 1.25, 1.4, 1.5].map((sc) => (
+                            <button
+                              key={sc}
+                              className={`mini-pill-btn ${Math.abs((settings.uiScale || 1) - sc) < 0.01 ? 'active' : ''}`}
+                              onClick={() => updateSettings({ uiScale: sc })}
+                            >
+                              {Math.round(sc * 100)}%
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          type="range"
+                          min={0.85}
+                          max={1.5}
+                          step={0.05}
+                          className="ui-scale-slider"
+                          value={settings.uiScale || 1}
+                          onChange={(e) =>
+                            updateSettings({ uiScale: Number(e.target.value) })
+                          }
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {matches('show keybinds toolbar labels shortcuts') && (
+                    <label className="setting-row clickable-row">
+                      <span>Show keybinds on toolbar</span>
+                      <input
+                        type="checkbox"
+                        checked={settings.showToolbarKeybinds ?? true}
+                        onChange={(e) =>
+                          updateSettings({ showToolbarKeybinds: e.target.checked })
+                        }
+                      />
+                    </label>
+                  )}
+                </section>
+
+                <section className="settings-section">
+                  <div className="settings-section-title">Theme &amp; Defaults</div>
+                  {matches('accent color') && (
+                    <div className="setting-row">
+                      <span>Accent color</span>
+                      <div className="swatch-row">
+                        {ACCENT_PRESETS.map((c) => (
+                          <button
+                            key={c}
+                            className={`swatch ${settings.accentColor === c ? 'selected' : ''}`}
+                            style={{ background: c }}
+                            onClick={() => updateSettings({ accentColor: c })}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {matches('canvas background dark theme') && (
+                    <div className="setting-row">
+                      <span>Canvas background</span>
+                      <div className="swatch-row">
+                        {BG_PRESETS.map((p) => (
+                          <button
+                            key={p.color}
+                            className={`mini-pill-btn ${settings.canvasBg === p.color ? 'active' : ''}`}
+                            onClick={() => updateSettings({ canvasBg: p.color })}
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {matches('default pen color') && (
+                    <div className="setting-row">
+                      <span>Default pen color</span>
+                      <div className="swatch-row">
+                        {STROKE_COLORS.slice(0, 6).map((c) => (
+                          <button
+                            key={c}
+                            className={`swatch sm ${settings.defaultPenColor === c ? 'selected' : ''}`}
+                            style={{ background: c }}
+                            onClick={() => updateSettings({ defaultPenColor: c })}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {matches('default shape border') && (
+                    <div className="setting-row">
+                      <span>Default shape border</span>
+                      <div className="swatch-row">
+                        {STROKE_COLORS.slice(0, 6).map((c) => (
+                          <button
+                            key={c}
+                            className={`swatch sm ${settings.defaultShapeStroke === c ? 'selected' : ''}`}
+                            style={{ background: c }}
+                            onClick={() => updateSettings({ defaultShapeStroke: c })}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </section>
               </div>
+            )}
 
-              <label className="setting-row">
-                <span>Invert mouse-wheel zoom</span>
-                <input
-                  type="checkbox"
-                  checked={settings.invertZoom}
-                  onChange={(e) => updateSettings({ invertZoom: e.target.checked })}
-                />
-              </label>
-
-              <label className="setting-row">
-                <span>Snap to objects & alignment guides</span>
-                <input
-                  type="checkbox"
-                  checked={settings.snapToObjects}
-                  onChange={(e) => updateSettings({ snapToObjects: e.target.checked })}
-                />
-              </label>
-
-              <label className="setting-row">
-                <span>Snap to grid</span>
-                <input
-                  type="checkbox"
-                  checked={settings.snapToGrid}
-                  onChange={(e) => updateSettings({ snapToGrid: e.target.checked })}
-                />
-              </label>
-
-              <label className="setting-row">
-                <span>Show text outline on hover</span>
-                <input
-                  type="checkbox"
-                  checked={settings.showTextHoverOutline}
-                  onChange={(e) =>
-                    updateSettings({ showTextHoverOutline: e.target.checked })
-                  }
-                />
-              </label>
-
-              <div className="setting-row">
-                <span>Grid style</span>
-                <select
-                  value={settings.gridStyle}
-                  onChange={(e) =>
-                    updateSettings({
-                      gridStyle: e.target.value as 'dots' | 'lines' | 'off',
-                    })
-                  }
-                >
-                  <option value="dots">Dots</option>
-                  <option value="lines">Lines</option>
-                  <option value="off">Off</option>
-                </select>
-              </div>
-
-              <div className="setting-row">
-                <span>Grid spacing ({settings.gridSpacing}px)</span>
-                <input
-                  type="range"
-                  min={16}
-                  max={56}
-                  step={4}
-                  value={settings.gridSpacing}
-                  onChange={(e) => updateSettings({ gridSpacing: Number(e.target.value) })}
-                />
-              </div>
-
-              <div className="setting-row">
-                <span>Default connector style</span>
-                <select
-                  value={settings.defaultConnectorStyle}
-                  onChange={(e) =>
-                    updateSettings({
-                      defaultConnectorStyle: e.target.value as EdgeLineStyle,
-                    })
-                  }
-                >
-                  <option value="straight">Straight</option>
-                  <option value="curved">Curved</option>
-                  <option value="elbow">Elbow</option>
-                </select>
-              </div>
-            </div>
-          )}
-
-          {tab === 'appearance' && (
-            <div className="settings-grid">
-              <div className="setting-row ui-scale-row">
-                <div className="ui-scale-header">
-                  <span>UI Scale ({Math.round((settings.uiScale || 1) * 100)}%)</span>
-                  <button
-                    className="btn-secondary sm"
-                    disabled={Math.abs((settings.uiScale || 1) - 1) < 0.005}
-                    onClick={() => updateSettings({ uiScale: 1.0 })}
-                  >
-                    Reset 100%
+            {/* KEYBINDINGS TAB */}
+            {tab === 'keys' && (
+              <div className="settings-sections">
+                <div className="settings-top-row">
+                  <span className="modal-hint">
+                    Click any row to rebind. Press Esc to cancel.
+                  </span>
+                  <button className="btn-secondary sm" onClick={resetKeybindings}>
+                    <RotateCcw size={12} /> Reset All
                   </button>
                 </div>
-                <div className="ui-scale-controls">
-                  <div className="swatch-row ui-scale-presets">
-                    {[0.85, 1.0, 1.15, 1.25, 1.4, 1.5].map((sc) => (
-                      <button
-                        key={sc}
-                        className={`mini-pill-btn ${Math.abs((settings.uiScale || 1) - sc) < 0.01 ? 'active' : ''}`}
-                        onClick={() => updateSettings({ uiScale: sc })}
-                      >
-                        {Math.round(sc * 100)}%
-                      </button>
-                    ))}
-                  </div>
-                  <input
-                    type="range"
-                    min={0.85}
-                    max={1.5}
-                    step={0.05}
-                    className="ui-scale-slider"
-                    value={settings.uiScale || 1}
-                    onChange={(e) =>
-                      updateSettings({ uiScale: Number(e.target.value) })
-                    }
-                  />
-                </div>
-              </div>
 
-              <div className="setting-row">
-                <span>Accent color</span>
-                <div className="swatch-row">
-                  {ACCENT_PRESETS.map((c) => (
-                    <button
-                      key={c}
-                      className={`swatch ${settings.accentColor === c ? 'selected' : ''}`}
-                      style={{ background: c }}
-                      onClick={() => updateSettings({ accentColor: c })}
-                    />
-                  ))}
-                </div>
+                {filteredKeyGroups.length === 0 ? (
+                  <div className="empty-hint">No shortcuts match &ldquo;{query}&rdquo;.</div>
+                ) : (
+                  filteredKeyGroups.map((group) => (
+                    <section key={group.id} className="settings-section">
+                      <div className="settings-section-header">
+                        <span className="settings-section-title">{group.title}</span>
+                        <button
+                          className="mini-pill-btn"
+                          title={`Reset ${group.title} shortcuts`}
+                          onClick={() => resetCategory(group)}
+                        >
+                          Reset
+                        </button>
+                      </div>
+                      <div className="keybind-group-list">
+                        {group.items.map((item) => {
+                          const val = settings.keybindings[item.id];
+                          const conflict = Boolean(val && (comboCounts.get(val) || 0) > 1);
+                          const isCap = capturing === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              className={`keybind-row clickable-row ${isCap ? 'capturing-row' : ''}`}
+                              onClick={() => setCapturing(item.id)}
+                            >
+                              <span>{item.label}</span>
+                              <div className="keybind-right">
+                                {conflict && <span className="conflict-tag">Duplicate</span>}
+                                <span
+                                  className={`keybind-btn ${isCap ? 'capturing' : ''} ${conflict ? 'conflict' : ''}`}
+                                >
+                                  {isCap ? 'Press key...' : formatKeybinding(val)}
+                                </span>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  ))
+                )}
               </div>
-
-              <div className="setting-row">
-                <span>Canvas background</span>
-                <div className="swatch-row">
-                  {BG_PRESETS.map((p) => (
-                    <button
-                      key={p.color}
-                      className={`mini-pill-btn ${settings.canvasBg === p.color ? 'active' : ''}`}
-                      onClick={() => updateSettings({ canvasBg: p.color })}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="setting-row">
-                <span>Default pen color</span>
-                <div className="swatch-row">
-                  {STROKE_COLORS.slice(0, 6).map((c) => (
-                    <button
-                      key={c}
-                      className={`swatch sm ${settings.defaultPenColor === c ? 'selected' : ''}`}
-                      style={{ background: c }}
-                      onClick={() => updateSettings({ defaultPenColor: c })}
-                    />
-                  ))}
-                </div>
-              </div>
-
-              <div className="setting-row">
-                <span>Default shape border</span>
-                <div className="swatch-row">
-                  {STROKE_COLORS.slice(0, 6).map((c) => (
-                    <button
-                      key={c}
-                      className={`swatch sm ${settings.defaultShapeStroke === c ? 'selected' : ''}`}
-                      style={{ background: c }}
-                      onClick={() => updateSettings({ defaultShapeStroke: c })}
-                    />
-                  ))}
-                </div>
-              </div>
-
-              <div className="setting-row">
-                <span>Auto-save debounce ({settings.autosaveDebounceMs}ms)</span>
-                <input
-                  type="range"
-                  min={200}
-                  max={2000}
-                  step={100}
-                  value={settings.autosaveDebounceMs}
-                  onChange={(e) =>
-                    updateSettings({ autosaveDebounceMs: Number(e.target.value) })
-                  }
-                />
-              </div>
-
-              <div className="setting-row">
-                <span>Storage folder</span>
-                <button
-                  className="btn-secondary sm"
-                  onClick={() =>
-                    ipc.openLocalPath(storageDir).catch((err) => showToast(String(err)))
-                  }
-                >
-                  <FolderOpen size={13} /> {storageDir || 'Documents\\Slate'}
-                </button>
-              </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </div>
     </div>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignCenterHorizontal,
@@ -11,6 +11,7 @@ import {
   AlignStartHorizontal,
   AlignStartVertical,
   AlignVerticalDistributeCenter,
+  AppWindow,
   ArrowUpRight,
   Bold,
   Circle,
@@ -18,7 +19,9 @@ import {
   Crop,
   Diamond,
   Eraser,
+  ExternalLink,
   FilePlus,
+  FolderOpen,
   FolderPlus,
   Frame,
   Grid3X3,
@@ -53,8 +56,10 @@ import {
 } from 'lucide-react';
 import {
   applyTextCase,
+  computeFanOutPositions,
   cycleListFormat,
   extractDocumentColors,
+  formatCompactKeybind,
   formatKeybinding,
   measureTightTextHeight,
 } from '../geometry';
@@ -106,6 +111,9 @@ export async function measureDataUrl(dataUrl: string): Promise<{ width: number; 
 export const Toolbar: React.FC = () => {
   const [shapesOpen, setShapesOpen] = useState(false);
   const [spacingOpen, setSpacingOpen] = useState(false);
+  const toolGroupRef = useRef<HTMLDivElement | null>(null);
+  const toolBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [pillGeom, setPillGeom] = useState<{ left: number; width: number } | null>(null);
 
   const tool = useSlateStore((s) => s.tool);
   const toolLocked = useSlateStore((s) => s.toolLocked);
@@ -142,17 +150,35 @@ export const Toolbar: React.FC = () => {
   const setCroppingNodeId = useSlateStore((s) => s.setCroppingNodeId);
   const setSidebarOpen = useSlateStore((s) => s.setSidebarOpen);
   const setLinkModalOpen = useSlateStore((s) => s.setLinkModalOpen);
+  const setAppPickerOpen = useSlateStore((s) => s.setAppPickerOpen);
+  const pulseNode = useSlateStore((s) => s.pulseNode);
   const undo = useSlateStore((s) => s.undo);
   const redo = useSlateStore((s) => s.redo);
   const deleteSelected = useSlateStore((s) => s.deleteSelected);
   const duplicateSelected = useSlateStore((s) => s.duplicateSelected);
   const updateNode = useSlateStore((s) => s.updateNode);
+  const updateSelectedNodes = useSlateStore((s) => s.updateSelectedNodes);
   const updateEdge = useSlateStore((s) => s.updateEdge);
   const updateSelectedStrokes = useSlateStore((s) => s.updateSelectedStrokes);
+  const pushHistory = useSlateStore((s) => s.pushHistory);
   const addNode = useSlateStore((s) => s.addNode);
   const showToast = useSlateStore((s) => s.showToast);
 
   const kb = settings.keybindings;
+  const showKbd = settings.showToolbarKeybinds !== false;
+
+  useLayoutEffect(() => {
+    const groupEl = toolGroupRef.current;
+    const btnEl = toolBtnRefs.current[tool];
+    if (!groupEl || !btnEl) return;
+    const gRect = groupEl.getBoundingClientRect();
+    const bRect = btnEl.getBoundingClientRect();
+    const scale = settings.uiScale || 1;
+    setPillGeom({
+      left: (bRect.left - gRect.left) / scale,
+      width: bRect.width / scale,
+    });
+  }, [tool, showKbd, settings.uiScale]);
 
   const getCenterWorld = (): [number, number] => [
     (window.innerWidth / 2 - viewport.x) / viewport.scale,
@@ -162,22 +188,32 @@ export const Toolbar: React.FC = () => {
   const handleInsertImages = async () => {
     try {
       const assets = await ipc.pickImageFiles();
+      if (assets.length === 0) return;
       const [cx, cy] = getCenterWorld();
-      for (let i = 0; i < assets.length; i++) {
-        const a = assets[i];
-        const dataUrl = await ipc.readImageDataUrl(a.relativePath);
-        const dims = await measureDataUrl(dataUrl);
+      const loaded = await Promise.all(
+        assets.map(async (a) => {
+          const dataUrl = await ipc.readImageDataUrl(a.relativePath);
+          const dims = await measureDataUrl(dataUrl);
+          return { a, dims };
+        }),
+      );
+      const maxW = Math.max(...loaded.map((l) => l.dims.width));
+      const maxH = Math.max(...loaded.map((l) => l.dims.height));
+      const positions = computeFanOutPositions(loaded.length, { x: cx, y: cy }, maxW, maxH, 24);
+      loaded.forEach(({ a, dims }, i) => {
+        const id = makeId('img');
         addNode({
-          id: makeId('img'),
+          id,
           type: 'image',
-          x: Math.round(cx - dims.width / 2 + i * 28),
-          y: Math.round(cy - dims.height / 2 + i * 28),
+          x: positions[i].x,
+          y: positions[i].y,
           width: dims.width,
           height: dims.height,
           file: a.relativePath,
           label: a.name,
         });
-      }
+        if (i === 0) pulseNode(id);
+      });
     } catch (err) {
       showToast(`Insert image failed: ${String(err)}`);
     }
@@ -186,14 +222,16 @@ export const Toolbar: React.FC = () => {
   const handleInsertFiles = async () => {
     try {
       const infos = await ipc.pickLocalFiles();
+      if (infos.length === 0) return;
       const [cx, cy] = getCenterWorld();
-      for (let i = 0; i < infos.length; i++) {
-        const info = infos[i];
+      const positions = computeFanOutPositions(infos.length, { x: cx, y: cy }, 280, 122, 24);
+      infos.forEach((info, i) => {
+        const id = makeId('file');
         addNode({
-          id: makeId('file'),
+          id,
           type: 'file',
-          x: Math.round(cx - 140 + i * 28),
-          y: Math.round(cy - 60 + i * 28),
+          x: positions[i].x,
+          y: positions[i].y,
           width: 280,
           height: 122,
           file: info.path,
@@ -202,7 +240,8 @@ export const Toolbar: React.FC = () => {
           extension: info.extension,
           color: '#171c26',
         });
-      }
+        if (i === 0) pulseNode(id);
+      });
     } catch (err) {
       showToast(`Insert file failed: ${String(err)}`);
     }
@@ -231,55 +270,76 @@ export const Toolbar: React.FC = () => {
     }
   };
 
+  const selectedNodes = nodes.filter((n) => selectedIds.includes(n.id));
+  const selectedStrokes = strokes.filter((st) => selectedIds.includes(st.id) && !st.locked);
+  const unlockedSelectedNodes = selectedNodes.filter((n) => !n.locked);
+  const selectedTextTargets = editingNodeId
+    ? nodes.filter((n) => n.id === editingNodeId)
+    : unlockedSelectedNodes.filter(
+        (n) => n.type === 'text' || (isShapeType(n.type) && Boolean(n.text)),
+      );
+  const selectedShapeTargets = unlockedSelectedNodes.filter((n) => isShapeType(n.type));
+
   const primaryNode =
     editingNodeId
       ? nodes.find((n) => n.id === editingNodeId)
-      : selectedIds.length === 1
-        ? nodes.find((n) => n.id === selectedIds[0])
-        : undefined;
+      : selectedTextTargets[0] ||
+        selectedShapeTargets[0] ||
+        (selectedIds.length === 1 ? nodes.find((n) => n.id === selectedIds[0]) : undefined);
   const primaryEdge =
     selectedIds.length === 1 ? edges.find((e) => e.id === selectedIds[0]) : undefined;
 
   const showDrawBar = tool === 'pen' || tool === 'highlighter';
-  const showTextBar =
-    Boolean(editingNodeId) ||
-    (primaryNode?.type === 'text') ||
-    (primaryNode && isShapeType(primaryNode.type) && Boolean(primaryNode.text));
-  const showShapeBar = Boolean(primaryNode && isShapeType(primaryNode.type));
+  const showTextBar = selectedTextTargets.length > 0;
+  const showShapeBar = selectedShapeTargets.length > 0 && !editingNodeId;
   const showArrowBar = Boolean(primaryEdge) || tool === 'arrow';
-  const selectedNodes = nodes.filter((n) => selectedIds.includes(n.id));
-  const selectedStrokes = strokes.filter((st) => selectedIds.includes(st.id) && !st.locked);
-  const unlockedSelectedNodes = selectedNodes.filter((n) => !n.locked);
   const anySelectedLocked =
     selectedNodes.some((n) => n.locked) ||
     edges.some((e) => selectedIds.includes(e.id) && e.locked) ||
     strokes.some((st) => selectedIds.includes(st.id) && st.locked);
   const showAlignBar = unlockedSelectedNodes.length >= 2 && !editingNodeId;
   const showUnlockBar = anySelectedLocked && !editingNodeId;
-  const showImageBar = Boolean(primaryNode && primaryNode.type === 'image' && !editingNodeId);
+  const showImageBar = Boolean(
+    selectedIds.length === 1 && primaryNode && primaryNode.type === 'image' && !editingNodeId,
+  );
+  const showAppBar = Boolean(
+    selectedIds.length === 1 && primaryNode && primaryNode.type === 'app' && !editingNodeId,
+  );
   const showStrokeBar = selectedStrokes.length > 0 && !showDrawBar && !editingNodeId;
   const docColors = extractDocumentColors(nodes, edges, strokes);
 
   const updateTextNode = (patch: Partial<CanvasNode>, recordHistory = true) => {
-    if (!primaryNode) return;
-    const nextNode = { ...primaryNode, ...patch };
-    if (nextNode.type === 'text') {
-      const fontCss = FONT_FAMILIES[nextNode.fontFamily || 'sans'].css;
-      const nextH = measureTightTextHeight(
-        applyTextCase(nextNode.text || '', nextNode.textCase),
-        nextNode.width,
-        nextNode.fontSize || 16,
-        fontCss,
-        nextNode.lineHeight || 1.4,
-        nextNode.letterSpacing || 0,
-        Boolean(nextNode.hasBackground),
-        nextNode.fontWeight,
-        nextNode.fontStyle,
-      );
-      updateNode(primaryNode.id, { ...patch, height: nextH }, recordHistory);
-    } else {
-      updateNode(primaryNode.id, patch, recordHistory);
+    const targets = selectedTextTargets.length > 0 ? selectedTextTargets : primaryNode ? [primaryNode] : [];
+    if (targets.length === 0) return;
+    if (recordHistory) pushHistory();
+    for (const t of targets) {
+      const nextNode = { ...t, ...patch };
+      if (nextNode.type === 'text') {
+        const fontCss = FONT_FAMILIES[nextNode.fontFamily || 'sans'].css;
+        const nextH = measureTightTextHeight(
+          applyTextCase(nextNode.text || '', nextNode.textCase),
+          nextNode.width,
+          nextNode.fontSize || 16,
+          fontCss,
+          nextNode.lineHeight || 1.4,
+          nextNode.letterSpacing || 0,
+          Boolean(nextNode.hasBackground),
+          nextNode.fontWeight,
+          nextNode.fontStyle,
+        );
+        updateNode(t.id, { ...patch, height: nextH }, false);
+      } else {
+        updateNode(t.id, patch, false);
+      }
     }
+  };
+
+  const updateShapeTargets = (patch: Partial<CanvasNode>, recordHistory = true) => {
+    if (selectedShapeTargets.length <= 1 && primaryNode) {
+      updateNode(primaryNode.id, patch, recordHistory);
+      return;
+    }
+    updateSelectedNodes(patch, recordHistory);
   };
 
   const applyTextPreset = (preset: 'heading' | 'subheading' | 'body') => {
@@ -306,8 +366,7 @@ export const Toolbar: React.FC = () => {
     const has = cur.includes(part);
     const parts = cur.split(' ').filter(Boolean);
     const next = has ? parts.filter((p) => p !== part) : [...parts, part];
-    updateNode(
-      primaryNode.id,
+    updateTextNode(
       { textDecoration: next.join(' ') as typeof primaryNode.textDecoration },
       true,
     );
@@ -315,164 +374,215 @@ export const Toolbar: React.FC = () => {
 
   return (
     <>
-      {/* Top-Left Board Pill */}
-      <div className="floating-bar top-left">
-        <button
-          className={`icon-btn ${sidebarOpen ? 'active' : ''}`}
-          title={`Boards (${formatKeybinding(kb.toggleSidebar)})`}
-          onClick={() => setSidebarOpen(!sidebarOpen)}
-        >
-          <Menu size={16} />
-        </button>
+      {/* Top-Left Full-Pill Board Menu Trigger */}
+      <button
+        type="button"
+        className={`floating-bar top-left board-pill-btn ${sidebarOpen ? 'active' : ''}`}
+        title={`Boards (${formatKeybinding(kb.toggleSidebar)})`}
+        onClick={() => setSidebarOpen(!sidebarOpen)}
+      >
+        <Menu size={16} />
         <span className="board-title">{activeBoardId || 'Slate'}</span>
         <span className={`save-dot ${saveStatus}`} title={`Status: ${saveStatus}`} />
-      </div>
+      </button>
 
       {/* Top-Center Tool Palette */}
       <div className="floating-stack top-center">
-        <div className="floating-bar">
-          <button
-            className={`icon-btn ${tool === 'select' ? 'active' : ''}`}
-            title={`Select / Pan (${formatKeybinding(kb.toolSelect)})`}
-            onClick={() => {
-              setTool('select');
-              setShapesOpen(false);
-            }}
-          >
-            <MousePointer2 size={16} />
-          </button>
+        <div className={`floating-bar main-toolbar ${showKbd ? 'with-kbds' : ''}`}>
+          <div className="tool-group" ref={toolGroupRef}>
+            {pillGeom && (
+              <span
+                className="tool-active-pill"
+                style={{
+                  transform: `translateX(${pillGeom.left}px)`,
+                  width: pillGeom.width,
+                }}
+              />
+            )}
 
-          <div className="popover-anchor">
             <button
-              className={`icon-btn ${tool === 'shapes' ? 'active' : ''} ${tool === 'shapes' && toolLocked ? 'tool-locked' : ''}`}
-              title={`Shapes (${formatKeybinding(kb.toolShapes)}) — double-click to keep active`}
-              onClick={() => {
-                if (tool === 'shapes') {
-                  setShapesOpen((v) => !v);
-                } else {
-                  setTool('shapes', false);
-                  setShapesOpen(true);
-                }
+              ref={(el) => {
+                toolBtnRefs.current.select = el;
               }}
-              onDoubleClick={() => {
-                setTool('shapes', !toolLocked);
+              className={`icon-btn tool-btn ${tool === 'select' ? 'active' : ''}`}
+              title={`Select / Pan (${formatKeybinding(kb.toolSelect)})`}
+              onClick={() => {
+                setTool('select');
                 setShapesOpen(false);
               }}
             >
-              <Shapes size={16} />
+              <MousePointer2 size={16} />
+              {showKbd && <span className="tool-kbd">{formatCompactKeybind(kb.toolSelect)}</span>}
             </button>
-            {shapesOpen && (
-              <div className="shape-popover">
-                {SHAPE_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.kind}
-                    className={`shape-opt ${activeShapeKind === opt.kind ? 'active' : ''}`}
-                    title={opt.label}
-                    onClick={() => {
-                      setActiveShapeKind(opt.kind);
-                      setShapesOpen(false);
-                    }}
-                  >
-                    {opt.icon}
-                  </button>
-                ))}
-              </div>
-            )}
+
+            <div className="popover-anchor">
+              <button
+                ref={(el) => {
+                  toolBtnRefs.current.shapes = el;
+                }}
+                className={`icon-btn tool-btn ${tool === 'shapes' ? 'active' : ''} ${tool === 'shapes' && toolLocked ? 'tool-locked' : ''}`}
+                title={`Shapes (${formatKeybinding(kb.toolShapes)}) — double-click to keep active`}
+                onClick={() => {
+                  if (tool === 'shapes') {
+                    setShapesOpen((v) => !v);
+                  } else {
+                    setTool('shapes', false);
+                    setShapesOpen(true);
+                  }
+                }}
+                onDoubleClick={() => {
+                  setTool('shapes', !toolLocked);
+                  setShapesOpen(false);
+                }}
+              >
+                <Shapes size={16} />
+                {showKbd && <span className="tool-kbd">{formatCompactKeybind(kb.toolShapes)}</span>}
+              </button>
+              {shapesOpen && (
+                <div className="shape-popover">
+                  {SHAPE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.kind}
+                      className={`shape-opt ${activeShapeKind === opt.kind ? 'active' : ''}`}
+                      title={opt.label}
+                      onClick={() => {
+                        setActiveShapeKind(opt.kind);
+                        setShapesOpen(false);
+                      }}
+                    >
+                      {opt.icon}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <button
+              ref={(el) => {
+                toolBtnRefs.current.pen = el;
+              }}
+              className={`icon-btn tool-btn ${tool === 'pen' ? 'active' : ''}`}
+              title={`Pen (${formatKeybinding(kb.toolPen)})`}
+              onClick={() => {
+                setTool('pen');
+                setShapesOpen(false);
+              }}
+            >
+              <Pencil size={16} />
+              {showKbd && <span className="tool-kbd">{formatCompactKeybind(kb.toolPen)}</span>}
+            </button>
+
+            <button
+              ref={(el) => {
+                toolBtnRefs.current.highlighter = el;
+              }}
+              className={`icon-btn tool-btn ${tool === 'highlighter' ? 'active' : ''}`}
+              title={`Highlighter (${formatKeybinding(kb.toolHighlighter)})`}
+              onClick={() => {
+                setTool('highlighter');
+                setStrokeColor(settings.defaultHighlighterColor);
+                setShapesOpen(false);
+              }}
+            >
+              <Highlighter size={16} />
+              {showKbd && <span className="tool-kbd">{formatCompactKeybind(kb.toolHighlighter)}</span>}
+            </button>
+
+            <button
+              ref={(el) => {
+                toolBtnRefs.current.eraser = el;
+              }}
+              className={`icon-btn tool-btn ${tool === 'eraser' ? 'active' : ''}`}
+              title={`Eraser (${formatKeybinding(kb.toolEraser)})`}
+              onClick={() => {
+                setTool('eraser');
+                setShapesOpen(false);
+              }}
+            >
+              <Eraser size={16} />
+              {showKbd && <span className="tool-kbd">{formatCompactKeybind(kb.toolEraser)}</span>}
+            </button>
+
+            <button
+              ref={(el) => {
+                toolBtnRefs.current.text = el;
+              }}
+              className={`icon-btn tool-btn ${tool === 'text' ? 'active' : ''} ${tool === 'text' && toolLocked ? 'tool-locked' : ''}`}
+              title={`Plain Text (${formatKeybinding(kb.toolText)}) — double-click to keep active`}
+              onClick={() => {
+                setTool('text', false);
+                setShapesOpen(false);
+              }}
+              onDoubleClick={() => {
+                setTool('text', !toolLocked);
+                setShapesOpen(false);
+              }}
+            >
+              <Type size={16} />
+              {showKbd && <span className="tool-kbd">{formatCompactKeybind(kb.toolText)}</span>}
+            </button>
+
+            <button
+              ref={(el) => {
+                toolBtnRefs.current.arrow = el;
+              }}
+              className={`icon-btn tool-btn ${tool === 'arrow' ? 'active' : ''} ${tool === 'arrow' && toolLocked ? 'tool-locked' : ''}`}
+              title={`Smart Arrow (${formatKeybinding(kb.toolArrow)}) — double-click to keep active`}
+              onClick={() => {
+                setTool('arrow', false);
+                setShapesOpen(false);
+              }}
+              onDoubleClick={() => {
+                setTool('arrow', !toolLocked);
+                setShapesOpen(false);
+              }}
+            >
+              <ArrowUpRight size={16} />
+              {showKbd && <span className="tool-kbd">{formatCompactKeybind(kb.toolArrow)}</span>}
+            </button>
           </div>
-
-          <button
-            className={`icon-btn ${tool === 'pen' ? 'active' : ''}`}
-            title={`Pen (${formatKeybinding(kb.toolPen)})`}
-            onClick={() => {
-              setTool('pen');
-              setShapesOpen(false);
-            }}
-          >
-            <Pencil size={16} />
-          </button>
-
-          <button
-            className={`icon-btn ${tool === 'highlighter' ? 'active' : ''}`}
-            title={`Highlighter (${formatKeybinding(kb.toolHighlighter)})`}
-            onClick={() => {
-              setTool('highlighter');
-              setStrokeColor(settings.defaultHighlighterColor);
-              setShapesOpen(false);
-            }}
-          >
-            <Highlighter size={16} />
-          </button>
-
-          <button
-            className={`icon-btn ${tool === 'eraser' ? 'active' : ''}`}
-            title={`Eraser (${formatKeybinding(kb.toolEraser)})`}
-            onClick={() => {
-              setTool('eraser');
-              setShapesOpen(false);
-            }}
-          >
-            <Eraser size={16} />
-          </button>
-
-          <button
-            className={`icon-btn ${tool === 'text' ? 'active' : ''} ${tool === 'text' && toolLocked ? 'tool-locked' : ''}`}
-            title={`Plain Text (${formatKeybinding(kb.toolText)}) — double-click to keep active`}
-            onClick={() => {
-              setTool('text', false);
-              setShapesOpen(false);
-            }}
-            onDoubleClick={() => {
-              setTool('text', !toolLocked);
-              setShapesOpen(false);
-            }}
-          >
-            <Type size={16} />
-          </button>
-
-          <button
-            className={`icon-btn ${tool === 'arrow' ? 'active' : ''} ${tool === 'arrow' && toolLocked ? 'tool-locked' : ''}`}
-            title={`Smart Arrow (${formatKeybinding(kb.toolArrow)}) — double-click to keep active`}
-            onClick={() => {
-              setTool('arrow', false);
-              setShapesOpen(false);
-            }}
-            onDoubleClick={() => {
-              setTool('arrow', !toolLocked);
-              setShapesOpen(false);
-            }}
-          >
-            <ArrowUpRight size={16} />
-          </button>
 
           <div className="divider" />
 
           <button
-            className="icon-btn"
+            className="icon-btn tool-btn"
             title={`Insert Image (${formatKeybinding(kb.insertImage)})`}
             onClick={() => void handleInsertImages()}
           >
             <ImagePlus size={16} />
+            {showKbd && <span className="tool-kbd">{formatCompactKeybind(kb.insertImage)}</span>}
           </button>
           <button
-            className="icon-btn"
+            className="icon-btn tool-btn"
             title={`Insert Local File Card (${formatKeybinding(kb.insertFile)})`}
             onClick={() => void handleInsertFiles()}
           >
             <FilePlus size={16} />
+            {showKbd && <span className="tool-kbd">{formatCompactKeybind(kb.insertFile)}</span>}
           </button>
           <button
-            className="icon-btn"
+            className="icon-btn tool-btn"
             title={`Insert Local Folder Card (${formatKeybinding(kb.insertFolder)})`}
             onClick={() => void handleInsertFolder()}
           >
             <FolderPlus size={16} />
+            {showKbd && <span className="tool-kbd">{formatCompactKeybind(kb.insertFolder)}</span>}
           </button>
           <button
-            className="icon-btn"
+            className="icon-btn tool-btn"
+            title={`Insert App Launcher (${formatKeybinding(kb.insertApp)})`}
+            onClick={() => setAppPickerOpen(true)}
+          >
+            <AppWindow size={16} />
+            {showKbd && <span className="tool-kbd">{formatCompactKeybind(kb.insertApp)}</span>}
+          </button>
+          <button
+            className="icon-btn tool-btn"
             title="Insert Web or Board Link"
             onClick={() => setLinkModalOpen(true)}
           >
             <Link2 size={16} />
+            {showKbd && <span className="tool-kbd">URL</span>}
           </button>
 
           <div className="divider" />
@@ -617,14 +727,13 @@ export const Toolbar: React.FC = () => {
               <input
                 type="number"
                 min={8}
-                max={200}
                 className="font-size-input"
                 list="slate-font-sizes"
                 title="Font size (px)"
                 value={Math.round(primaryNode.fontSize || 16)}
                 onChange={(e) => {
                   const val = Number(e.target.value);
-                  if (Number.isFinite(val) && val >= 8 && val <= 200) {
+                  if (Number.isFinite(val) && val >= 8) {
                     updateTextNode({ fontSize: Math.round(val) }, true);
                   }
                 }}
@@ -639,7 +748,7 @@ export const Toolbar: React.FC = () => {
                 title="Larger"
                 onClick={() =>
                   updateTextNode(
-                    { fontSize: Math.min(200, (primaryNode.fontSize || 16) + 2) },
+                    { fontSize: (primaryNode.fontSize || 16) + 2 },
                     true,
                   )
                 }
@@ -714,21 +823,21 @@ export const Toolbar: React.FC = () => {
             <button
               className={`mini-icon-btn ${(primaryNode.textAlign || 'left') === 'left' ? 'active' : ''}`}
               title="Align Left"
-              onClick={() => updateNode(primaryNode.id, { textAlign: 'left' }, true)}
+              onClick={() => updateTextNode({ textAlign: 'left' }, true)}
             >
               <AlignLeft size={13} />
             </button>
             <button
               className={`mini-icon-btn ${primaryNode.textAlign === 'center' ? 'active' : ''}`}
               title="Align Center"
-              onClick={() => updateNode(primaryNode.id, { textAlign: 'center' }, true)}
+              onClick={() => updateTextNode({ textAlign: 'center' }, true)}
             >
               <AlignCenter size={13} />
             </button>
             <button
               className={`mini-icon-btn ${primaryNode.textAlign === 'right' ? 'active' : ''}`}
               title="Align Right"
-              onClick={() => updateNode(primaryNode.id, { textAlign: 'right' }, true)}
+              onClick={() => updateTextNode({ textAlign: 'right' }, true)}
             >
               <AlignRight size={13} />
             </button>
@@ -822,7 +931,7 @@ export const Toolbar: React.FC = () => {
                 className={`swatch sm ${(primaryNode.textColor || '#f1f5f9') === c ? 'selected' : ''}`}
                 style={{ background: c }}
                 title={`Text color ${c}`}
-                onClick={() => updateNode(primaryNode.id, { textColor: c }, true)}
+                onClick={() => updateTextNode({ textColor: c }, true)}
               />
             ))}
 
@@ -884,7 +993,7 @@ export const Toolbar: React.FC = () => {
                 className={`swatch sm ${c === 'transparent' ? 'transparent-swatch' : ''} ${(primaryNode.color || '#1b1f27') === c ? 'selected' : ''}`}
                 style={c === 'transparent' ? undefined : { background: c }}
                 title={c === 'transparent' ? 'No Fill' : c}
-                onClick={() => updateNode(primaryNode.id, { color: c }, true)}
+                onClick={() => updateShapeTargets({ color: c }, true)}
               />
             ))}
             <div className="divider" />
@@ -894,7 +1003,7 @@ export const Toolbar: React.FC = () => {
                 key={c}
                 className={`swatch sm ${(primaryNode.strokeColor || '#60a5fa') === c ? 'selected' : ''}`}
                 style={{ background: c }}
-                onClick={() => updateNode(primaryNode.id, { strokeColor: c }, true)}
+                onClick={() => updateShapeTargets({ strokeColor: c }, true)}
               />
             ))}
             {docColors.length > 0 && (
@@ -907,7 +1016,7 @@ export const Toolbar: React.FC = () => {
                     className={`swatch sm ${primaryNode.color === c ? 'selected' : ''}`}
                     style={{ background: c }}
                     title={`On This Board (Fill): ${c}`}
-                    onClick={() => updateNode(primaryNode.id, { color: c }, true)}
+                    onClick={() => updateShapeTargets({ color: c }, true)}
                   />
                 ))}
               </>
@@ -917,7 +1026,7 @@ export const Toolbar: React.FC = () => {
               <button
                 key={w}
                 className={`mini-pill-btn ${(primaryNode.strokeWidth ?? 2) === w ? 'active' : ''}`}
-                onClick={() => updateNode(primaryNode.id, { strokeWidth: w }, true)}
+                onClick={() => updateShapeTargets({ strokeWidth: w }, true)}
               >
                 {w}px
               </button>
@@ -925,8 +1034,7 @@ export const Toolbar: React.FC = () => {
             <button
               className={`mini-pill-btn ${primaryNode.strokeStyle === 'dashed' ? 'active' : ''}`}
               onClick={() =>
-                updateNode(
-                  primaryNode.id,
+                updateShapeTargets(
                   { strokeStyle: primaryNode.strokeStyle === 'dashed' ? 'solid' : 'dashed' },
                   true,
                 )
@@ -944,7 +1052,7 @@ export const Toolbar: React.FC = () => {
               title="Opacity"
               value={primaryNode.opacity ?? 1}
               onChange={(e) =>
-                updateNode(primaryNode.id, { opacity: Number(e.target.value) }, false)
+                updateShapeTargets({ opacity: Number(e.target.value) }, false)
               }
             />
           </div>
@@ -1068,6 +1176,83 @@ export const Toolbar: React.FC = () => {
                 </button>
               </>
             )}
+          </div>
+        )}
+
+        {/* Contextual Pill: App Launcher */}
+        {showAppBar && primaryNode && (
+          <div className="floating-bar sub-bar">
+            <button
+              className="mini-pill-btn active"
+              title="Launch Application"
+              onClick={() => {
+                if (!primaryNode.appPath) return;
+                pulseNode(primaryNode.id);
+                ipc
+                  .launchApp(primaryNode.appPath)
+                  .then(() => showToast(`Launched ${primaryNode.label || 'App'}`))
+                  .catch((err) => showToast(String(err)));
+              }}
+            >
+              <ExternalLink size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+              Launch
+            </button>
+            <div className="divider" />
+            <button
+              className={`mini-pill-btn ${(primaryNode.appStyle || 'tile') === 'tile' ? 'active' : ''}`}
+              onClick={() => {
+                const sc = primaryNode.cardScale || 1;
+                updateNode(
+                  primaryNode.id,
+                  { appStyle: 'tile', width: Math.round(108 * sc), height: Math.round(124 * sc) },
+                  true,
+                );
+              }}
+            >
+              Tile
+            </button>
+            <button
+              className={`mini-pill-btn ${primaryNode.appStyle === 'card' ? 'active' : ''}`}
+              onClick={() => {
+                const sc = primaryNode.cardScale || 1;
+                updateNode(
+                  primaryNode.id,
+                  { appStyle: 'card', width: Math.round(280 * sc), height: Math.round(114 * sc) },
+                  true,
+                );
+              }}
+            >
+              Card
+            </button>
+            <div className="divider" />
+            <button
+              className="mini-pill-btn"
+              title="Open File Location"
+              onClick={() => {
+                if (primaryNode.appPath) {
+                  ipc.revealInExplorer(primaryNode.appPath).catch((err) => showToast(String(err)));
+                }
+              }}
+            >
+              <FolderOpen size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+              Reveal
+            </button>
+            <button
+              className="mini-pill-btn"
+              title="Change Icon Image"
+              onClick={async () => {
+                try {
+                  const imgs = await ipc.pickImageFiles();
+                  if (imgs.length > 0) {
+                    updateNode(primaryNode.id, { iconFile: imgs[0].relativePath }, true);
+                  }
+                } catch (err) {
+                  showToast(String(err));
+                }
+              }}
+            >
+              Icon
+            </button>
           </div>
         )}
 

@@ -242,12 +242,12 @@ def export_svg(
                 ext = img_p.suffix.lstrip(".").lower() or "png"
                 mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
                 out.append(f'<image x="{x}" y="{y}" width="{w}" height="{h}" href="data:{mime};base64,{b64}" preserveAspectRatio="none" />')
-        elif t in ("file", "link", "board"):
-            tag = "FOLDER" if n.get("isDir") else (n.get("extension") or t).upper()[:6]
+        elif t in ("file", "link", "board", "app"):
+            tag = "APP" if t == "app" else ("FOLDER" if n.get("isDir") else (n.get("extension") or t).upper()[:6])
             out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="10" fill="#171c26" stroke="#334155" stroke-width="1.2" />')
             out.append(f'<text x="{x+14}" y="{y+30}" fill="#fbbf24" font-size="11" font-family="Segoe UI, sans-serif" font-weight="bold">{_escape_xml(tag)}</text>')
             out.append(f'<text x="{x+76}" y="{y+30}" fill="#f8fafc" font-size="14" font-family="Segoe UI, sans-serif" font-weight="bold">{_escape_xml(n.get("label") or n.get("file") or "")}</text>')
-            out.append(f'<text x="{x+14}" y="{y+56}" fill="#94a3b8" font-size="11" font-family="Segoe UI, sans-serif">{_escape_xml((n.get("file") or n.get("url") or "")[:44])}</text>')
+            out.append(f'<text x="{x+14}" y="{y+56}" fill="#94a3b8" font-size="11" font-family="Segoe UI, sans-serif">{_escape_xml((n.get("appPath") or n.get("file") or n.get("url") or "")[:44])}</text>')
 
         if n.get("text"):
             fs = int(n.get("fontSize") or 16)
@@ -391,12 +391,12 @@ def export_png(
                         canvas.alpha_composite(im_rgba, (int(x1), int(y1)))
                 except Exception:
                     draw.rounded_rectangle([x1, y1, x2, y2], radius=8 * s, fill=_hex_to_rgba("#161922"), outline=_hex_to_rgba("#f87171"), width=s)
-        elif t in ("file", "link", "board"):
+        elif t in ("file", "link", "board", "app"):
             draw.rounded_rectangle([x1, y1, x2, y2], radius=10 * s, fill=_hex_to_rgba("#171c26"), outline=_hex_to_rgba("#334155"), width=s)
-            tag = "FOLDER" if n.get("isDir") else (n.get("extension") or t).upper()[:6]
+            tag = "APP" if t == "app" else ("FOLDER" if n.get("isDir") else (n.get("extension") or t).upper()[:6])
             draw.text(T(x + 14, y + 16), tag, fill=_hex_to_rgba("#fbbf24"), font=_load_font(11 * s, bold=True))
             draw.text(T(x + 76, y + 14), str(n.get("label") or n.get("file") or "")[:30], fill=_hex_to_rgba("#f8fafc"), font=_load_font(14 * s, bold=True))
-            draw.text(T(x + 14, y + 46), str(n.get("file") or n.get("url") or "")[:42], fill=_hex_to_rgba("#94a3b8"), font=_load_font(11 * s))
+            draw.text(T(x + 14, y + 46), str(n.get("appPath") or n.get("file") or n.get("url") or "")[:42], fill=_hex_to_rgba("#94a3b8"), font=_load_font(11 * s))
 
         if n.get("text"):
             fs = int(n.get("fontSize") or 16)

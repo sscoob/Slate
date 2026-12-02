@@ -149,19 +149,24 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
   };
 
   // Determine which handles to show
+  const isAppTile = Boolean(
+    singleNode && singleNode.type === 'app' && (singleNode.appStyle || 'tile') === 'tile',
+  );
   const isTextOrCard = Boolean(
     singleNode &&
       (singleNode.type === 'text' ||
         singleNode.type === 'file' ||
         singleNode.type === 'link' ||
-        singleNode.type === 'board'),
+        singleNode.type === 'board' ||
+        (singleNode.type === 'app' && singleNode.appStyle === 'card')),
   );
 
-  const activeHandles: Exclude<TransformHandleId, 'rotate'>[] = isMulti
-    ? ['nw', 'ne', 'se', 'sw']
-    : isTextOrCard
-      ? ['nw', 'ne', 'se', 'sw', 'w', 'e']
-      : ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+  const activeHandles: Exclude<TransformHandleId, 'rotate'>[] =
+    isMulti || isAppTile
+      ? ['nw', 'ne', 'se', 'sw']
+      : isTextOrCard
+        ? ['nw', 'ne', 'se', 'sw', 'w', 'e']
+        : ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 
   const handleLocalPos: Record<Exclude<TransformHandleId, 'rotate'>, [number, number]> = {
     nw: [0, 0],
@@ -279,9 +284,11 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       const mode =
         n.type === 'text'
           ? 'text'
-          : n.type === 'file' || n.type === 'link' || n.type === 'board'
-            ? 'card'
-            : 'box';
+          : n.type === 'app'
+            ? 'app'
+            : n.type === 'file' || n.type === 'link' || n.type === 'board'
+              ? 'card'
+              : 'box';
       const keepRatio = n.type === 'image' ? !ev.shiftKey : ev.shiftKey;
       const res = computeAnchoredResize(sess.snap, sess.handle, curWorld, {
         mode,
@@ -298,7 +305,9 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
         height: res.height,
       };
       if (res.fontSize !== undefined && n.type === 'text') patch.fontSize = res.fontSize;
-      if (res.cardScale !== undefined && mode === 'card') patch.cardScale = res.cardScale;
+      if (res.cardScale !== undefined && (mode === 'card' || mode === 'app')) {
+        patch.cardScale = res.cardScale;
+      }
       nodesPatch.set(n.id, patch);
     } else if (sess.singleStroke) {
       const st = sess.singleStroke;
@@ -342,7 +351,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
           height: nh,
         };
         if (n.type === 'text') {
-          const nextFs = Math.max(8, Math.min(200, Number(((n.fontSize || 16) * uniform).toFixed(1))));
+          const nextFs = Math.max(8, Number(((n.fontSize || 16) * uniform).toFixed(1)));
           patch.fontSize = nextFs;
           nh = measureTightTextHeight(
             applyTextCase(n.text || '', n.textCase),
@@ -356,10 +365,15 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
             n.fontStyle,
           );
           patch.height = nh;
-        } else if (n.type === 'file' || n.type === 'link' || n.type === 'board') {
-          const nextSc = Math.max(0.65, Math.min(3.5, Number(((n.cardScale || 1) * uniform).toFixed(3))));
+        } else if (n.type === 'file' || n.type === 'link' || n.type === 'board' || n.type === 'app') {
+          const nextSc = Math.max(0.5, Number(((n.cardScale || 1) * uniform).toFixed(3)));
           patch.cardScale = nextSc;
-          patch.height = Math.round((n.type === 'file' ? 122 : 114) * nextSc);
+          if (n.type === 'app' && (n.appStyle || 'tile') === 'tile') {
+            patch.width = Math.round(108 * nextSc);
+            patch.height = Math.round(124 * nextSc);
+          } else {
+            patch.height = Math.round((n.type === 'file' ? 122 : 114) * nextSc);
+          }
         }
         nodesPatch.set(n.id, patch);
       }

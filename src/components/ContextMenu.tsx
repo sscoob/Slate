@@ -1,17 +1,21 @@
 import React from 'react';
 import {
+  AppWindow,
   ArrowDownToLine,
   ArrowUpToLine,
   Clipboard,
   Copy,
   Download,
+  ExternalLink,
   FilePlus,
+  FolderOpen,
   FolderPlus,
   Group,
   ImagePlus,
   Link2,
   Lock,
   Maximize2,
+  Pencil,
   RotateCcw,
   Scissors,
   Trash2,
@@ -50,7 +54,11 @@ export const ContextMenu: React.FC = () => {
   const resetViewport = useSlateStore((s) => s.resetViewport);
   const zoomToFit = useSlateStore((s) => s.zoomToFit);
   const setLinkModalOpen = useSlateStore((s) => s.setLinkModalOpen);
+  const setAppPickerOpen = useSlateStore((s) => s.setAppPickerOpen);
   const setExportModalOpen = useSlateStore((s) => s.setExportModalOpen);
+  const setEditingNodeId = useSlateStore((s) => s.setEditingNodeId);
+  const updateNode = useSlateStore((s) => s.updateNode);
+  const pulseNode = useSlateStore((s) => s.pulseNode);
   const addNode = useSlateStore((s) => s.addNode);
   const showToast = useSlateStore((s) => s.showToast);
 
@@ -59,6 +67,9 @@ export const ContextMenu: React.FC = () => {
   const close = () => setContextMenu(null);
 
   const hasGrouped = nodes.some((n) => selectedIds.includes(n.id) && Boolean(n.groupId));
+  const targetAppNode = menu.targetId
+    ? nodes.find((n) => n.id === menu.targetId && n.type === 'app')
+    : undefined;
 
   const insertImageHere = async () => {
     close();
@@ -143,6 +154,60 @@ export const ContextMenu: React.FC = () => {
     >
       {menu.targetId ? (
         <>
+          {targetAppNode && (
+            <>
+              <button
+                onClick={() => {
+                  close();
+                  if (targetAppNode.appPath) {
+                    pulseNode(targetAppNode.id);
+                    ipc
+                      .launchApp(targetAppNode.appPath)
+                      .then(() => showToast(`Launched ${targetAppNode.label || 'App'}`))
+                      .catch((err) => showToast(String(err)));
+                  }
+                }}
+              >
+                <ExternalLink size={14} /> Launch App
+              </button>
+              <button
+                onClick={() => {
+                  close();
+                  if (targetAppNode.appPath) {
+                    ipc
+                      .revealInExplorer(targetAppNode.appPath)
+                      .catch((err) => showToast(String(err)));
+                  }
+                }}
+              >
+                <FolderOpen size={14} /> Open File Location
+              </button>
+              <button
+                onClick={() => {
+                  close();
+                  setEditingNodeId(targetAppNode.id);
+                }}
+              >
+                <Pencil size={14} /> Rename Label
+              </button>
+              <button
+                onClick={async () => {
+                  close();
+                  try {
+                    const imgs = await ipc.pickImageFiles();
+                    if (imgs.length > 0) {
+                      updateNode(targetAppNode.id, { iconFile: imgs[0].relativePath }, true);
+                    }
+                  } catch (err) {
+                    showToast(String(err));
+                  }
+                }}
+              >
+                <ImagePlus size={14} /> Change Icon
+              </button>
+              <div className="menu-sep" />
+            </>
+          )}
           <button onClick={() => { if (copySelection()) { navigator.clipboard?.writeText('__SLATE_V3__').catch(() => {}); showToast('Copied'); } close(); }}>
             <Copy size={14} /> Copy
           </button>
@@ -214,6 +279,9 @@ export const ContextMenu: React.FC = () => {
           </button>
           <button onClick={() => void insertFolderHere()}>
             <FolderPlus size={14} /> Insert Local Folder
+          </button>
+          <button onClick={() => { setAppPickerOpen(true); close(); }}>
+            <AppWindow size={14} /> Insert App Launcher...
           </button>
           <button onClick={() => { setLinkModalOpen(true); close(); }}>
             <Link2 size={14} /> Insert Web / Board Link

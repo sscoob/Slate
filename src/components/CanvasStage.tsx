@@ -179,6 +179,235 @@ const ImageNodeView: React.FC<{ node: CanvasNode; isSelected: boolean; accentCol
   );
 };
 
+interface AppNodeViewProps {
+  node: CanvasNode;
+  isSelected: boolean;
+  isHovered: boolean;
+  isEditing: boolean;
+  accentColor: string;
+  onLaunch: () => void;
+  onReveal: () => void;
+}
+
+const AppNodeView: React.FC<AppNodeViewProps> = ({
+  node,
+  isSelected,
+  isHovered,
+  isEditing,
+  accentColor,
+  onLaunch,
+  onReveal,
+}) => {
+  const { img } = useBoardImage(node.iconFile);
+  const sc = node.cardScale || 1;
+  const isCard = node.appStyle === 'card';
+  const label = node.label || 'Application';
+
+  if (isCard) {
+    const pad = 14 * sc;
+    const iconSize = 44 * sc;
+    const btnH = 24 * sc;
+    const launchW = 78 * sc;
+    const revW = 92 * sc;
+    const btnY = node.height - 34 * sc;
+
+    return (
+      <>
+        <Rect
+          width={node.width}
+          height={node.height}
+          fill={node.color && node.color !== 'transparent' ? node.color : '#171c26'}
+          stroke={isSelected ? accentColor : isHovered ? '#475569' : '#334155'}
+          strokeWidth={(isSelected ? 2 : 1.2) * sc}
+          cornerRadius={12 * sc}
+          shadowColor="rgba(0,0,0,0.4)"
+          shadowBlur={14 * sc}
+          shadowOffsetY={4 * sc}
+        />
+        {img ? (
+          <KonvaImage
+            image={img}
+            x={pad}
+            y={pad}
+            width={iconSize}
+            height={iconSize}
+          />
+        ) : (
+          <Group x={pad} y={pad}>
+            <Rect width={iconSize} height={iconSize} fill="#1e293b" cornerRadius={10 * sc} />
+            <Text
+              width={iconSize}
+              height={iconSize}
+              text={label.slice(0, 2).toUpperCase()}
+              fill={accentColor}
+              fontSize={16 * sc}
+              fontStyle="bold"
+              align="center"
+              verticalAlign="middle"
+            />
+          </Group>
+        )}
+        {!isEditing && (
+          <Text
+            x={pad + iconSize + 12 * sc}
+            y={pad + 2 * sc}
+            width={Math.max(40, node.width - pad * 2 - iconSize - 12 * sc)}
+            height={22 * sc}
+            text={label}
+            fill="#f8fafc"
+            fontSize={14 * sc}
+            fontStyle="bold"
+            ellipsis
+            wrap="none"
+          />
+        )}
+        <Text
+          x={pad + iconSize + 12 * sc}
+          y={pad + 25 * sc}
+          width={Math.max(40, node.width - pad * 2 - iconSize - 12 * sc)}
+          height={18 * sc}
+          text={node.appPath || ''}
+          fill="#94a3b8"
+          fontSize={10.5 * sc}
+          ellipsis
+          wrap="none"
+        />
+        <Group
+          x={pad}
+          y={btnY}
+          onClick={(e) => {
+            e.cancelBubble = true;
+            onLaunch();
+          }}
+        >
+          <Rect width={launchW} height={btnH} fill="#0284c7" cornerRadius={6 * sc} />
+          <Text
+            width={launchW}
+            height={btnH}
+            text="Launch"
+            fill="#ffffff"
+            fontSize={11 * sc}
+            fontStyle="bold"
+            align="center"
+            verticalAlign="middle"
+          />
+        </Group>
+        <Group
+          x={pad + launchW + 8 * sc}
+          y={btnY}
+          onClick={(e) => {
+            e.cancelBubble = true;
+            onReveal();
+          }}
+        >
+          <Rect width={revW} height={btnH} fill="#1e293b" cornerRadius={6 * sc} />
+          <Text
+            width={revW}
+            height={btnH}
+            text="Location"
+            fill="#cbd5e1"
+            fontSize={11 * sc}
+            align="center"
+            verticalAlign="middle"
+          />
+        </Group>
+      </>
+    );
+  }
+
+  // Default sleek App Tile mode (native icon + centered label)
+  const tileBox = Math.min(node.width, node.height - 26 * sc);
+  const iconPad = 14 * sc;
+  const iconSize = Math.max(24, tileBox - iconPad * 2);
+  const iconX = (node.width - iconSize) / 2;
+  const iconY = 12 * sc;
+
+  return (
+    <>
+      <Rect
+        width={node.width}
+        height={node.height}
+        fill={isHovered || isSelected ? 'rgba(30, 41, 59, 0.72)' : 'rgba(22, 26, 34, 0.52)'}
+        stroke={isSelected ? accentColor : isHovered ? 'rgba(148, 163, 184, 0.35)' : 'rgba(148, 163, 184, 0.14)'}
+        strokeWidth={(isSelected ? 1.8 : 1) * sc}
+        cornerRadius={16 * sc}
+        shadowColor="rgba(0,0,0,0.35)"
+        shadowBlur={14 * sc}
+        shadowOffsetY={4 * sc}
+      />
+      {img ? (
+        <KonvaImage
+          image={img}
+          x={iconX}
+          y={iconY}
+          width={iconSize}
+          height={iconSize}
+        />
+      ) : (
+        <Group x={iconX} y={iconY}>
+          <Rect width={iconSize} height={iconSize} fill="#1e293b" cornerRadius={14 * sc} />
+          <Text
+            width={iconSize}
+            height={iconSize}
+            text={label.slice(0, 2).toUpperCase()}
+            fill={accentColor}
+            fontSize={22 * sc}
+            fontStyle="bold"
+            align="center"
+            verticalAlign="middle"
+          />
+        </Group>
+      )}
+      {!isEditing && (
+        <Text
+          x={6 * sc}
+          y={node.height - 28 * sc}
+          width={Math.max(24, node.width - 12 * sc)}
+          height={22 * sc}
+          text={label}
+          fill="#f1f5f9"
+          fontSize={12 * sc}
+          fontStyle="bold"
+          align="center"
+          verticalAlign="middle"
+          ellipsis
+          wrap="none"
+        />
+      )}
+      {(isSelected || isHovered) && (
+        <Group
+          x={node.width - 24 * sc}
+          y={6 * sc}
+          onClick={(e) => {
+            e.cancelBubble = true;
+            onLaunch();
+          }}
+        >
+          <KonvaCircle
+            x={9 * sc}
+            y={9 * sc}
+            radius={9 * sc}
+            fill={accentColor}
+            shadowColor="rgba(0,0,0,0.45)"
+            shadowBlur={6 * sc}
+          />
+          <Text
+            x={0}
+            y={0}
+            width={18 * sc}
+            height={18 * sc}
+            text="▶"
+            fill="#0f1115"
+            fontSize={8.5 * sc}
+            align="center"
+            verticalAlign="middle"
+          />
+        </Group>
+      )}
+    </>
+  );
+};
+
 interface CanvasStageProps {
   spacePressed: boolean;
 }
@@ -211,6 +440,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   const setEditingNodeId = useSlateStore((s) => s.setEditingNodeId);
   const setEditingEdgeId = useSlateStore((s) => s.setEditingEdgeId);
   const setCroppingNodeId = useSlateStore((s) => s.setCroppingNodeId);
+  const setDrilledGroupNodeId = useSlateStore((s) => s.setDrilledGroupNodeId);
+  const pulseNode = useSlateStore((s) => s.pulseNode);
   const quickFlowSpawn = useSlateStore((s) => s.quickFlowSpawn);
   const applyCopiedStyleTo = useSlateStore((s) => s.applyCopiedStyleTo);
   const recordAltDragOrigin = useSlateStore((s) => s.recordAltDragOrigin);
@@ -1462,10 +1693,25 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                 onDblClick={(e) => {
                   e.cancelBubble = true;
                   if (node.locked) return;
+                  // Drill into grouped child on double-click without ungrouping
+                  if (node.groupId && selectedIds.length > 1) {
+                    setSelectedIds([node.id]);
+                    setDrilledGroupNodeId(node.id);
+                    if (node.type === 'text' || (isShapeType(node.type) && node.type !== 'line')) {
+                      setEditingNodeId(node.id);
+                    }
+                    return;
+                  }
                   if (node.type === 'image') {
                     setCroppingNodeId(node.id);
                   } else if (node.type === 'text' || (isShapeType(node.type) && node.type !== 'line')) {
                     setEditingNodeId(node.id);
+                  } else if (node.type === 'app' && node.appPath) {
+                    pulseNode(node.id);
+                    ipc
+                      .launchApp(node.appPath)
+                      .then(() => showToast(`Launched ${node.label || 'App'}`))
+                      .catch((err) => showToast(String(err)));
                   } else if (node.type === 'file' && node.file) {
                     ipc.openLocalPath(node.file).catch((err) => showToast(String(err)));
                   } else if (node.type === 'link' && node.url) {
@@ -1867,6 +2113,32 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                     </>
                   );
                 })()}
+
+                {/* App Launcher Node (Native Icon Tile / Card) */}
+                {node.type === 'app' && (
+                  <AppNodeView
+                    node={node}
+                    isSelected={isSelected}
+                    isHovered={hoveredNodeId === node.id && tool === 'select'}
+                    isEditing={isEditing}
+                    accentColor={settings.accentColor}
+                    onLaunch={() => {
+                      if (!node.appPath) return;
+                      pulseNode(node.id);
+                      ipc
+                        .launchApp(node.appPath)
+                        .then(() => showToast(`Launched ${node.label || 'App'}`))
+                        .catch((err) => showToast(String(err)));
+                    }}
+                    onReveal={() => {
+                      if (node.appPath) {
+                        ipc
+                          .revealInExplorer(node.appPath)
+                          .catch((err) => showToast(String(err)));
+                      }
+                    }}
+                  />
+                )}
 
                 {/* Lock badge */}
                 {node.locked && (
@@ -2332,21 +2604,33 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         />
       )}
 
-      {/* Inline Text Editor Overlay (Zoom-Accurate Alignment + Auto-Bullets + Auto-Grow) */}
+      {/* Inline Text / App Label Editor Overlay */}
       {editingNode && (() => {
         const isSection = editingNode.type === 'section';
+        const isApp = editingNode.type === 'app';
         const isPlainText = editingNode.type === 'text';
+        const sc = editingNode.cardScale || 1;
         const padX = isPlainText ? (editingNode.hasBackground ? 12 : 4) : 12;
         const padY = isPlainText ? (editingNode.hasBackground ? 10 : 4) : 10;
         const localStart = isSection
           ? localToWorld(editingNode.x, editingNode.y, editingNode.rotation || 0, 16, -11)
-          : localToWorld(editingNode.x, editingNode.y, editingNode.rotation || 0, padX, padY);
+          : isApp
+            ? localToWorld(
+                editingNode.x,
+                editingNode.y,
+                editingNode.rotation || 0,
+                6 * sc,
+                editingNode.height - 28 * sc,
+              )
+            : localToWorld(editingNode.x, editingNode.y, editingNode.rotation || 0, padX, padY);
         const left = localStart.x * viewport.scale + viewport.x;
         const top = localStart.y * viewport.scale + viewport.y;
         const width = isSection
           ? Math.max(90, 180 * viewport.scale)
-          : Math.max(40, (editingNode.width - padX * 2) * viewport.scale);
-        const height = isSection
+          : isApp
+            ? Math.max(60, (editingNode.width - 12 * sc) * viewport.scale)
+            : Math.max(40, (editingNode.width - padX * 2) * viewport.scale);
+        const height = isSection || isApp
           ? Math.max(22, 24 * viewport.scale)
           : Math.max(28, (editingNode.height - padY * 2) * viewport.scale);
 
@@ -2354,8 +2638,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
           <textarea
             ref={textareaRef}
             className="inline-node-editor"
-            value={editingNode.text || ''}
+            value={isApp ? editingNode.label || '' : editingNode.text || ''}
             onChange={(e) => {
+              if (isApp) {
+                updateNode(editingNode.id, { label: e.target.value }, false);
+                return;
+              }
               let val = e.target.value;
               // Clean bullet auto-formatting on "- " or "* " at line start
               val = val.replace(/(^|\n)[-*] /g, '$1• ');
@@ -2377,11 +2665,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
               updateNode(editingNode.id, patch, false);
             }}
             onBlur={() => {
-              updateNode(editingNode.id, { text: editingNode.text || '' }, true);
+              if (isApp) {
+                updateNode(editingNode.id, { label: editingNode.label || 'Application' }, true);
+              } else {
+                updateNode(editingNode.id, { text: editingNode.text || '' }, true);
+              }
               setEditingNodeId(null);
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Escape' || (isSection && e.key === 'Enter')) {
+              if (e.key === 'Escape' || ((isSection || isApp) && e.key === 'Enter')) {
                 e.preventDefault();
                 setEditingNodeId(null);
                 return;

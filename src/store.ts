@@ -84,9 +84,11 @@ interface SlateState {
   editingNodeId: string | null;
   editingEdgeId: string | null;
   croppingNodeId: string | null;
+  drilledGroupNodeId: string | null;
   pulseNodeId: string | null;
   sidebarOpen: boolean;
   linkModalOpen: boolean;
+  appPickerOpen: boolean;
   settingsOpen: boolean;
   shortcutsOpen: boolean;
   exportModalOpen: boolean;
@@ -125,12 +127,15 @@ interface SlateState {
   toggleGrid: () => void;
   setSidebarOpen: (open: boolean) => void;
   setLinkModalOpen: (open: boolean) => void;
+  setAppPickerOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
   setShortcutsOpen: (open: boolean) => void;
   setExportModalOpen: (open: boolean) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setMinimapOpen: (open: boolean) => void;
   setCroppingNodeId: (id: string | null) => void;
+  setDrilledGroupNodeId: (id: string | null) => void;
+  pulseNode: (id: string) => void;
   setContextMenu: (menu: ContextMenuState | null) => void;
   setLastCursorWorld: (pt: { x: number; y: number } | null) => void;
   setViewport: (vp: Viewport) => void;
@@ -278,6 +283,7 @@ function applyThemeVars(settings: SlateSettings) {
   root.style.setProperty('--accent', settings.accentColor);
   root.style.setProperty('--bg', settings.canvasBg);
   root.style.setProperty('--ui-scale', String(clampUiScale(settings.uiScale)));
+  root.setAttribute('data-reduced-motion', settings.reducedMotion ? 'true' : 'false');
 }
 
 export const useSlateStore = create<SlateState>((set, get) => {
@@ -317,9 +323,11 @@ export const useSlateStore = create<SlateState>((set, get) => {
     editingNodeId: null,
     editingEdgeId: null,
     croppingNodeId: null,
+    drilledGroupNodeId: null,
     pulseNodeId: null,
     sidebarOpen: false,
     linkModalOpen: false,
+    appPickerOpen: false,
     settingsOpen: false,
     shortcutsOpen: false,
     exportModalOpen: false,
@@ -523,12 +531,19 @@ export const useSlateStore = create<SlateState>((set, get) => {
 
     setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
     setLinkModalOpen: (linkModalOpen) => set({ linkModalOpen }),
+    setAppPickerOpen: (appPickerOpen) => set({ appPickerOpen }),
     setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
     setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
     setExportModalOpen: (exportModalOpen) => set({ exportModalOpen }),
     setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
     setMinimapOpen: (minimapOpen) => set({ minimapOpen }),
     setCroppingNodeId: (croppingNodeId) => set({ croppingNodeId }),
+    setDrilledGroupNodeId: (drilledGroupNodeId) => set({ drilledGroupNodeId }),
+    pulseNode: (id) => {
+      set({ pulseNodeId: id });
+      if (pulseTimer) clearTimeout(pulseTimer);
+      pulseTimer = setTimeout(() => set({ pulseNodeId: null }), 700);
+    },
     setContextMenu: (contextMenu) => set({ contextMenu }),
     setLastCursorWorld: (lastCursorWorld) => set({ lastCursorWorld }),
 
@@ -1197,6 +1212,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
         }));
       }
       scheduleSave();
+      if (ids.length > 0) get().pulseNode(ids[0]);
       get().showToast('Style applied');
       return true;
     },
