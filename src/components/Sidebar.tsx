@@ -4,12 +4,14 @@ import { ipc } from '../ipc';
 import { useSlateStore } from '../store';
 import type { SearchHit } from '../types';
 
+const EMPTY_PINNED_BOARDS: string[] = [];
+
 export const Sidebar: React.FC = () => {
   const open = useSlateStore((s) => s.sidebarOpen);
   const boards = useSlateStore((s) => s.boards);
   const activeBoardId = useSlateStore((s) => s.activeBoardId);
   const storageDir = useSlateStore((s) => s.storageDir);
-  const pinnedBoards = useSlateStore((s) => s.settings.pinnedBoards || []);
+  const pinnedBoards = useSlateStore((s) => s.settings.pinnedBoards ?? EMPTY_PINNED_BOARDS);
 
   const setSidebarOpen = useSlateStore((s) => s.setSidebarOpen);
   const setSettingsOpen = useSlateStore((s) => s.setSettingsOpen);

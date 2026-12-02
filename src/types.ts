@@ -376,6 +376,7 @@ export const DEFAULT_SETTINGS: SlateSettings = {
   defaultShapeStroke: '#60a5fa',
   defaultTextColor: '#f1f5f9',
   autosaveDebounceMs: 600,
+  pinnedBoards: [],
 };
 
 export const STROKE_COLORS = [

@@ -693,35 +693,39 @@ export const App: React.FC = () => {
   useEffect(() => {
     let unlisten: (() => void) | null = null;
 
-    getCurrentWebview()
-      .onDragDropEvent(async (event) => {
-        if (event.payload.type === 'enter' || event.payload.type === 'over') {
-          setIsDragOver(true);
-          return;
-        }
-        if (event.payload.type === 'leave') {
+    try {
+      getCurrentWebview()
+        .onDragDropEvent(async (event) => {
+          if (event.payload.type === 'enter' || event.payload.type === 'over') {
+            setIsDragOver(true);
+            return;
+          }
+          if (event.payload.type === 'leave') {
+            setIsDragOver(false);
+            return;
+          }
+          if (event.payload.type !== 'drop') return;
           setIsDragOver(false);
-          return;
-        }
-        if (event.payload.type !== 'drop') return;
-        setIsDragOver(false);
-        const paths = event.payload.paths;
-        if (!paths || paths.length === 0) return;
+          const paths = event.payload.paths;
+          if (!paths || paths.length === 0) return;
 
-        const state = useSlateStore.getState();
-        const vp = state.viewport;
-        const dpr = window.devicePixelRatio || 1;
-        const dropX = event.payload.position.x / dpr;
-        const dropY = event.payload.position.y / dpr;
-        const wx = (dropX - vp.x) / vp.scale;
-        const wy = (dropY - vp.y) / vp.scale;
+          const state = useSlateStore.getState();
+          const vp = state.viewport;
+          const dpr = window.devicePixelRatio || 1;
+          const dropX = event.payload.position.x / dpr;
+          const dropY = event.payload.position.y / dpr;
+          const wx = (dropX - vp.x) / vp.scale;
+          const wy = (dropY - vp.y) / vp.scale;
 
-        await placeLocalPathsAt(paths, wx, wy);
-      })
-      .then((fn) => {
-        unlisten = fn;
-      })
-      .catch(() => {});
+          await placeLocalPathsAt(paths, wx, wy);
+        })
+        .then((fn) => {
+          unlisten = fn;
+        })
+        .catch(() => {});
+    } catch {
+      // Ignore outside Tauri
+    }
 
     return () => {
       if (unlisten) unlisten();

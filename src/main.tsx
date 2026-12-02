@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import { ipc } from './ipc';
 import './styles.css';
 
 class ErrorBoundary extends React.Component<
@@ -11,6 +12,10 @@ class ErrorBoundary extends React.Component<
 
   static getDerivedStateFromError(error: Error) {
     return { error };
+  }
+
+  componentDidCatch() {
+    ipc.revealMainWindow().catch(() => {});
   }
 
   render() {
