@@ -550,6 +550,61 @@ export function formatKeybinding(combo: string): string {
     .join('+');
 }
 
+export function formatCompactKeybind(combo: string): string {
+  if (!combo) return '';
+  if (combo === 'shift+/') return '?';
+  const parts = combo.toLowerCase().split('+').filter(Boolean);
+  if (parts.length === 0) return '';
+  const key = parts[parts.length - 1];
+  const mods = parts.slice(0, -1);
+  let prefix = '';
+  if (mods.includes('ctrl') || mods.includes('meta')) prefix += '^';
+  if (mods.includes('alt')) prefix += '⌥';
+  if (mods.includes('shift')) prefix += '⇧';
+  const keyMap: Record<string, string> = {
+    delete: 'Del',
+    backspace: '⌫',
+    escape: 'Esc',
+    space: 'Spc',
+    arrowup: '↑',
+    arrowdown: '↓',
+    arrowleft: '←',
+    arrowright: '→',
+    '=': '+',
+  };
+  const label = keyMap[key] || (key.length === 1 ? key.toUpperCase() : key.slice(0, 3).toUpperCase());
+  return `${prefix}${label}`;
+}
+
+export function computeFanOutPositions(
+  count: number,
+  center: Point,
+  itemW: number,
+  itemH: number,
+  gap = 24,
+): Point[] {
+  if (count <= 0) return [];
+  if (count === 1) {
+    return [{ x: Math.round(center.x - itemW / 2), y: Math.round(center.y - itemH / 2) }];
+  }
+  const cols = Math.min(count, Math.max(2, Math.ceil(Math.sqrt(count))));
+  const rows = Math.ceil(count / cols);
+  const totalW = cols * itemW + (cols - 1) * gap;
+  const totalH = rows * itemH + (rows - 1) * gap;
+  const startX = center.x - totalW / 2;
+  const startY = center.y - totalH / 2;
+  const out: Point[] = [];
+  for (let i = 0; i < count; i++) {
+    const r = Math.floor(i / cols);
+    const c = i % cols;
+    out.push({
+      x: Math.round(startX + c * (itemW + gap)),
+      y: Math.round(startY + r * (itemH + gap)),
+    });
+  }
+  return out;
+}
+
 export interface DblClickGateInput {
   tool: Tool;
   isEmptyTarget: boolean;
@@ -706,44 +761,102 @@ export function cloneClipboardItems(
   };
 }
 
+interface LayoutUnit {
+  members: CanvasNode[];
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function buildLayoutUnits(nodes: CanvasNode[]): LayoutUnit[] {
+  const byGroup = new Map<string, CanvasNode[]>();
+  const ungrouped: CanvasNode[] = [];
+  for (const n of nodes) {
+    if (n.groupId) {
+      const arr = byGroup.get(n.groupId) || [];
+      arr.push(n);
+      byGroup.set(n.groupId, arr);
+    } else {
+      ungrouped.push(n);
+    }
+  }
+  // If all selected nodes share one single groupId and there are no other items, align/distribute members directly
+  if (ungrouped.length === 0 && byGroup.size === 1) {
+    return nodes.map((n) => {
+      const b = getRotatedAABB(n);
+      return { members: [n], x: b.x, y: b.y, width: b.width, height: b.height };
+    });
+  }
+  const units: LayoutUnit[] = [];
+  for (const n of ungrouped) {
+    const b = getRotatedAABB(n);
+    units.push({ members: [n], x: b.x, y: b.y, width: b.width, height: b.height });
+  }
+  for (const members of byGroup.values()) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const m of members) {
+      const b = getRotatedAABB(m);
+      if (b.x < minX) minX = b.x;
+      if (b.y < minY) minY = b.y;
+      if (b.x + b.width > maxX) maxX = b.x + b.width;
+      if (b.y + b.height > maxY) maxY = b.y + b.height;
+    }
+    units.push({
+      members,
+      x: minX,
+      y: minY,
+      width: Math.max(1, maxX - minX),
+      height: Math.max(1, maxY - minY),
+    });
+  }
+  return units;
+}
+
 export function alignNodes(
   nodes: CanvasNode[],
   mode: AlignMode,
 ): Map<string, { x: number; y: number }> {
   const out = new Map<string, { x: number; y: number }>();
-  if (nodes.length < 2) return out;
+  const units = buildLayoutUnits(nodes);
+  if (units.length < 2) return out;
 
-  const minX = Math.min(...nodes.map((n) => n.x));
-  const maxX = Math.max(...nodes.map((n) => n.x + n.width));
+  const minX = Math.min(...units.map((u) => u.x));
+  const maxX = Math.max(...units.map((u) => u.x + u.width));
   const midX = (minX + maxX) / 2;
-  const minY = Math.min(...nodes.map((n) => n.y));
-  const maxY = Math.max(...nodes.map((n) => n.y + n.height));
+  const minY = Math.min(...units.map((u) => u.y));
+  const maxY = Math.max(...units.map((u) => u.y + u.height));
   const midY = (minY + maxY) / 2;
 
-  for (const n of nodes) {
-    let x = n.x;
-    let y = n.y;
+  for (const u of units) {
+    let dx = 0;
+    let dy = 0;
     switch (mode) {
       case 'left':
-        x = minX;
+        dx = minX - u.x;
         break;
       case 'center-h':
-        x = Math.round(midX - n.width / 2);
+        dx = Math.round(midX - u.width / 2 - u.x);
         break;
       case 'right':
-        x = Math.round(maxX - n.width);
+        dx = Math.round(maxX - u.width - u.x);
         break;
       case 'top':
-        y = minY;
+        dy = minY - u.y;
         break;
       case 'center-v':
-        y = Math.round(midY - n.height / 2);
+        dy = Math.round(midY - u.height / 2 - u.y);
         break;
       case 'bottom':
-        y = Math.round(maxY - n.height);
+        dy = Math.round(maxY - u.height - u.y);
         break;
     }
-    out.set(n.id, { x, y });
+    for (const m of u.members) {
+      out.set(m.id, { x: Math.round(m.x + dx), y: Math.round(m.y + dy) });
+    }
   }
   return out;
 }
@@ -753,33 +866,36 @@ export function distributeNodes(
   axis: 'h' | 'v',
 ): Map<string, { x: number; y: number }> {
   const out = new Map<string, { x: number; y: number }>();
-  if (nodes.length < 3) return out;
+  const units = buildLayoutUnits(nodes);
+  if (units.length < 3) return out;
 
-  const sorted = [...nodes].sort((a, b) =>
+  const sorted = [...units].sort((a, b) =>
     axis === 'h' ? a.x - b.x : a.y - b.y,
   );
 
   if (axis === 'h') {
     const first = sorted[0];
     const last = sorted[sorted.length - 1];
-    const totalW = sorted.reduce((acc, n) => acc + n.width, 0);
+    const totalW = sorted.reduce((acc, u) => acc + u.width, 0);
     const span = last.x + last.width - first.x;
     const gap = (span - totalW) / (sorted.length - 1);
     let cursor = first.x;
-    for (const n of sorted) {
-      out.set(n.id, { x: Math.round(cursor), y: n.y });
-      cursor += n.width + gap;
+    for (const u of sorted) {
+      const dx = Math.round(cursor - u.x);
+      for (const m of u.members) out.set(m.id, { x: m.x + dx, y: m.y });
+      cursor += u.width + gap;
     }
   } else {
     const first = sorted[0];
     const last = sorted[sorted.length - 1];
-    const totalH = sorted.reduce((acc, n) => acc + n.height, 0);
+    const totalH = sorted.reduce((acc, u) => acc + u.height, 0);
     const span = last.y + last.height - first.y;
     const gap = (span - totalH) / (sorted.length - 1);
     let cursor = first.y;
-    for (const n of sorted) {
-      out.set(n.id, { x: n.x, y: Math.round(cursor) });
-      cursor += n.height + gap;
+    for (const u of sorted) {
+      const dy = Math.round(cursor - u.y);
+      for (const m of u.members) out.set(m.id, { x: m.x, y: m.y + dy });
+      cursor += u.height + gap;
     }
   }
   return out;
@@ -1092,51 +1208,52 @@ export function tidyUpNodes(
   gap = 28,
 ): Map<string, { x: number; y: number }> {
   const out = new Map<string, { x: number; y: number }>();
-  if (nodes.length < 2) return out;
+  const units = buildLayoutUnits(nodes);
+  if (units.length < 2) return out;
 
-  const minX = Math.min(...nodes.map((n) => n.x));
-  const maxX = Math.max(...nodes.map((n) => n.x + n.width));
-  const minY = Math.min(...nodes.map((n) => n.y));
-  const maxY = Math.max(...nodes.map((n) => n.y + n.height));
+  const minX = Math.min(...units.map((u) => u.x));
+  const maxX = Math.max(...units.map((u) => u.x + u.width));
+  const minY = Math.min(...units.map((u) => u.y));
+  const maxY = Math.max(...units.map((u) => u.y + u.height));
   const spreadX = maxX - minX;
   const spreadY = maxY - minY;
 
   if (spreadX > spreadY * 1.45) {
-    // Dominant horizontal row: align vertical centers, uniform horizontal gap
-    const sorted = [...nodes].sort((a, b) => a.x - b.x);
-    const avgCy = sorted.reduce((acc, n) => acc + n.y + n.height / 2, 0) / sorted.length;
+    const sorted = [...units].sort((a, b) => a.x - b.x);
+    const avgCy = sorted.reduce((acc, u) => acc + u.y + u.height / 2, 0) / sorted.length;
     let cx = sorted[0].x;
-    for (const n of sorted) {
-      out.set(n.id, { x: Math.round(cx), y: Math.round(avgCy - n.height / 2) });
-      cx += n.width + gap;
+    for (const u of sorted) {
+      const dx = Math.round(cx - u.x);
+      const dy = Math.round(avgCy - u.height / 2 - u.y);
+      for (const m of u.members) out.set(m.id, { x: m.x + dx, y: m.y + dy });
+      cx += u.width + gap;
     }
     return out;
   }
 
   if (spreadY > spreadX * 1.45) {
-    // Dominant vertical column: align horizontal centers, uniform vertical gap
-    const sorted = [...nodes].sort((a, b) => a.y - b.y);
-    const avgCx = sorted.reduce((acc, n) => acc + n.x + n.width / 2, 0) / sorted.length;
+    const sorted = [...units].sort((a, b) => a.y - b.y);
+    const avgCx = sorted.reduce((acc, u) => acc + u.x + u.width / 2, 0) / sorted.length;
     let cy = sorted[0].y;
-    for (const n of sorted) {
-      out.set(n.id, { x: Math.round(avgCx - n.width / 2), y: Math.round(cy) });
-      cy += n.height + gap;
+    for (const u of sorted) {
+      const dx = Math.round(avgCx - u.width / 2 - u.x);
+      const dy = Math.round(cy - u.y);
+      for (const m of u.members) out.set(m.id, { x: m.x + dx, y: m.y + dy });
+      cy += u.height + gap;
     }
     return out;
   }
 
-  // Balanced 2D spread: neat grid
-  const cols = Math.ceil(Math.sqrt(nodes.length));
-  const sorted = [...nodes].sort((a, b) => a.y - b.y || a.x - b.x);
-  const cellW = Math.max(...sorted.map((n) => n.width)) + gap;
-  const cellH = Math.max(...sorted.map((n) => n.height)) + gap;
-  sorted.forEach((n, idx) => {
+  const cols = Math.ceil(Math.sqrt(units.length));
+  const sorted = [...units].sort((a, b) => a.y - b.y || a.x - b.x);
+  const cellW = Math.max(...sorted.map((u) => u.width)) + gap;
+  const cellH = Math.max(...sorted.map((u) => u.height)) + gap;
+  sorted.forEach((u, idx) => {
     const r = Math.floor(idx / cols);
     const c = idx % cols;
-    out.set(n.id, {
-      x: Math.round(minX + c * cellW),
-      y: Math.round(minY + r * cellH),
-    });
+    const dx = Math.round(minX + c * cellW - u.x);
+    const dy = Math.round(minY + r * cellH - u.y);
+    for (const m of u.members) out.set(m.id, { x: m.x + dx, y: m.y + dy });
   });
   return out;
 }
@@ -1315,8 +1432,8 @@ export function computeTextResize(
     const ratioW = rawW / Math.max(1, node.width);
     const ratioH = rawH / Math.max(1, node.height);
     const ratio = Math.abs(ratioW - 1) >= Math.abs(ratioH - 1) ? ratioW : ratioH;
-    const clampedRatio = Math.max(0.2, Math.min(8, ratio));
-    const nextFont = Math.max(8, Math.min(200, Number((curFont * clampedRatio).toFixed(1))));
+    const clampedRatio = Math.max(0.1, ratio);
+    const nextFont = Math.max(8, Number((curFont * clampedRatio).toFixed(1)));
     const actualRatio = nextFont / curFont;
     const nextW = Math.max(48, Math.round(node.width * actualRatio));
     const nextH = measureTightTextHeight(
@@ -1367,7 +1484,7 @@ export function computeCardResize(
     const ratioW = rawW / Math.max(1, node.width);
     const ratioH = rawH / Math.max(1, node.height);
     const ratio = Math.abs(ratioW - 1) >= Math.abs(ratioH - 1) ? ratioW : ratioH;
-    const nextScale = Math.max(0.65, Math.min(3.5, Number((curScale * ratio).toFixed(3))));
+    const nextScale = Math.max(0.5, Number((curScale * ratio).toFixed(3)));
     const actualRatio = nextScale / curScale;
     const nextW = Math.max(Math.round(220 * nextScale), Math.round(node.width * actualRatio));
     const nextH = Math.round(baseH * nextScale);
@@ -1405,7 +1522,7 @@ export interface TransformSnapshot {
 }
 
 export interface AnchoredResizeOptions {
-  mode: 'box' | 'text' | 'card';
+  mode: 'box' | 'text' | 'card' | 'app';
   keepRatio?: boolean;
   minWidth?: number;
   minHeight?: number;
@@ -1460,8 +1577,8 @@ export function computeAnchoredResize(
       const ratioW = clampedW / W;
       const ratioH = clampedH / H;
       const ratio = Math.abs(ratioW - 1) >= Math.abs(ratioH - 1) ? ratioW : ratioH;
-      const safeRatio = Math.max(0.2, Math.min(8, ratio));
-      nextFont = Math.max(8, Math.min(200, Number((curFont * safeRatio).toFixed(1))));
+      const safeRatio = Math.max(0.1, ratio);
+      nextFont = Math.max(8, Number((curFont * safeRatio).toFixed(1)));
       const actualRatio = nextFont / curFont;
       newW = Math.max(48, Math.round(W * actualRatio));
       newH = measureTightTextHeight(
@@ -1499,7 +1616,7 @@ export function computeAnchoredResize(
       const ratioW = clampedW / W;
       const ratioH = clampedH / H;
       const ratio = Math.abs(ratioW - 1) >= Math.abs(ratioH - 1) ? ratioW : ratioH;
-      nextCardScale = Math.max(0.65, Math.min(3.5, Number((curScale * ratio).toFixed(3))));
+      nextCardScale = Math.max(0.5, Number((curScale * ratio).toFixed(3)));
       const actualRatio = nextCardScale / curScale;
       newW = Math.max(Math.round(220 * nextCardScale), Math.round(W * actualRatio));
       newH = Math.round(baseH * nextCardScale);
@@ -1508,6 +1625,39 @@ export function computeAnchoredResize(
       newW = Math.max(minW, Math.round(rawW));
       newH = Math.round(baseH * curScale);
       nextCardScale = curScale;
+    }
+  } else if (opts.mode === 'app' && opts.node) {
+    const curScale = snap.cardScale || opts.node.cardScale || 1;
+    const isCard = opts.node.appStyle === 'card';
+    if (isCard) {
+      const baseH = 114;
+      if (isCorner) {
+        const clampedW = Math.max(80, rawW);
+        const clampedH = Math.max(40, rawH);
+        const ratioW = clampedW / W;
+        const ratioH = clampedH / H;
+        const ratio = Math.abs(ratioW - 1) >= Math.abs(ratioH - 1) ? ratioW : ratioH;
+        nextCardScale = Math.max(0.5, Number((curScale * ratio).toFixed(3)));
+        const actualRatio = nextCardScale / curScale;
+        newW = Math.max(Math.round(220 * nextCardScale), Math.round(W * actualRatio));
+        newH = Math.round(baseH * nextCardScale);
+      } else {
+        const minW = Math.round(220 * curScale);
+        newW = Math.max(minW, Math.round(rawW));
+        newH = Math.round(baseH * curScale);
+        nextCardScale = curScale;
+      }
+    } else {
+      const baseW = 108;
+      const baseH = 124;
+      const clampedW = Math.max(54, rawW);
+      const clampedH = Math.max(62, rawH);
+      const ratioW = clampedW / W;
+      const ratioH = clampedH / H;
+      const ratio = Math.abs(ratioW - 1) >= Math.abs(ratioH - 1) ? ratioW : ratioH;
+      nextCardScale = Math.max(0.5, Number((curScale * ratio).toFixed(3)));
+      newW = Math.round(baseW * nextCardScale);
+      newH = Math.round(baseH * nextCardScale);
     }
   } else {
     const minW = opts.minWidth ?? 24;

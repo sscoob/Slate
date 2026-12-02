@@ -16,9 +16,10 @@
 - **Zero-Jitter Pointer-Driven Transform Engine:** Deterministic anchored corner/edge resizing and center-locked rotation across plain text, shapes, images, file/folder/link cards, freehand drawings, and multi-select groups — with magnetic angle snapping (`0°`, `45°`, `90°`, `135°`, `180°`; `Shift` for `15°`; `Alt` for free).
 - **Canva-Style Rich Text & Smart Shapes:** 4 corner handles scale font size proportionally; left/right edge pills reflow wrap width with tight-hugging bounds; inline editing on rotated items, presets (`Heading`, `Subheading`, `Body`), bulleted/numbered list continuation, case cycling, line-height & letter-spacing controls, and optional background pills.
 - **Smart Connectors & Quick Flow:** Straight, curved, and elbow arrows glued accurately to rotated node edges, plus one-click Quick Flow spawning and live alignment/spacing guides.
-- **File, Folder, Web & Board Cards:** Drag-and-drop or insert local files, folders, web links, and cross-board links as proportionally scalable interactive cards.
+- **File, Folder, Web, Board & App Launcher Cards:** Insert local files, folders, web/board links, or launchable Windows apps (`.exe`/`.lnk`/`.bat`/`.cmd`/`.url` via searchable Start Menu picker or drag-and-drop) with real high-res Win32 native icon extraction and compact Tile or Card modes.
+- **Unrestricted Scaling & Group-Aware Layout:** Scale text, cards, app launchers, shapes, images, and strokes to any size on the infinite canvas; align, distribute, tidy up, and bulk-format grouped/multi-selected items, or double-click to drill into a group child.
 - **Selectable Freehand Drawings:** Pen and highlighter strokes are first-class selectable, hoverable, resizable, rotatable, and multi-draggable objects.
-- **Customizable UI Scale & Keybindings:** Live `85%`–`150%` UI chrome scaling (while keeping the canvas at native `1:1` DPR), customizable shortcuts, `Ctrl+K` command palette, mini-map, and live external-file reload.
+- **Customizable Settings, UI Scale & Micro-Animations:** Organized sidebar Settings with live search, `85%`–`150%` chrome-only UI scaling, live toolbar keybind labels, tactile sliding tool pill & reduced-motion support, `Ctrl+K` command palette, mini-map, and live external-file reload.
 - **Agent-Ready CLI (`cli-anything-slate`):** Included Python agent harness in `agent-harness/` for programmatic board creation, layout checks, auto-layout, and SVG/PNG export with live sync to the open app.
 
 ## Tech Stack

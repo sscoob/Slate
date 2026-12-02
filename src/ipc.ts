@@ -1,5 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { BoardMeta, LocalPathInfo, SavedAsset, SearchHit } from './types';
+import type {
+  BoardMeta,
+  InstalledAppInfo,
+  LocalPathInfo,
+  SavedAsset,
+  SearchHit,
+} from './types';
 
 export const ipc = {
   getStorageDir: () => invoke<string>('get_storage_dir'),
@@ -43,4 +49,8 @@ export const ipc = {
   openLocalPath: (path: string) => invoke<void>('open_local_path', { path }),
   revealInExplorer: (path: string) => invoke<void>('reveal_in_explorer', { path }),
   openUrl: (url: string) => invoke<void>('open_url', { url }),
+  listInstalledApps: () => invoke<InstalledAppInfo[]>('list_installed_apps'),
+  pickAppFile: () => invoke<LocalPathInfo | null>('pick_app_file'),
+  extractAppIcon: (path: string) => invoke<SavedAsset | null>('extract_app_icon', { path }),
+  launchApp: (path: string) => invoke<void>('launch_app', { path }),
 };

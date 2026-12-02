@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { AppPickerModal, spawnAppNodeAt } from './components/AppPickerModal';
 import { CanvasStage, getLastCursorWorld } from './components/CanvasStage';
 import { CommandPalette } from './components/CommandPalette';
 import { ContextMenu, copyPngToSystemClipboard } from './components/ContextMenu';
@@ -11,7 +12,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar } from './components/Sidebar';
 import { measureDataUrl, Toolbar } from './components/Toolbar';
-import { normalizeKeyEvent } from './geometry';
+import { computeFanOutPositions, normalizeKeyEvent } from './geometry';
 import { ipc } from './ipc';
 import { makeId, useSlateStore } from './store';
 import type { ActionId } from './types';
@@ -176,6 +177,10 @@ export const App: React.FC = () => {
           }
           break;
         }
+        case 'insertApp': {
+          state.setAppPickerOpen(true);
+          break;
+        }
         case 'copy':
           if (state.copySelection()) {
             navigator.clipboard?.writeText('__SLATE_V3__').catch(() => {});
@@ -286,6 +291,10 @@ export const App: React.FC = () => {
 
       // Close modals on Escape
       if (e.key === 'Escape') {
+        if (state.appPickerOpen) {
+          state.setAppPickerOpen(false);
+          return;
+        }
         if (state.commandPaletteOpen) {
           state.setCommandPaletteOpen(false);
           return;
@@ -314,6 +323,7 @@ export const App: React.FC = () => {
       if (
         state.settingsOpen ||
         state.linkModalOpen ||
+        state.appPickerOpen ||
         state.exportModalOpen ||
         state.commandPaletteOpen ||
         state.croppingNodeId ||
@@ -328,11 +338,17 @@ export const App: React.FC = () => {
         return;
       }
 
-      // Progressive Esc: exit edit -> clear selection -> return to Select (V)
+      // Progressive Esc: close menu -> step out of drilled group child -> exit edit -> clear selection -> return to Select (V)
       if (e.key === 'Escape') {
         e.preventDefault();
         if (state.contextMenu) {
           state.setContextMenu(null);
+        } else if (state.drilledGroupNodeId) {
+          const child = state.nodes.find((n) => n.id === state.drilledGroupNodeId);
+          state.setDrilledGroupNodeId(null);
+          if (child?.groupId) {
+            state.setSelectedIds(state.expandGroupSelection([child.id]));
+          }
         } else if (state.editingNodeId || state.editingEdgeId) {
           state.setEditingNodeId(null);
           state.setEditingEdgeId(null);
@@ -512,29 +528,39 @@ export const App: React.FC = () => {
         const wx = (dropX - vp.x) / vp.scale;
         const wy = (dropY - vp.y) / vp.scale;
 
+        const positions = computeFanOutPositions(paths.length, { x: wx, y: wy }, 280, 140, 26);
+        const appExts = new Set(['exe', 'lnk', 'bat', 'cmd', 'url']);
+
         for (let i = 0; i < paths.length; i++) {
           try {
             const info = await ipc.inspectLocalPath(paths[i]);
+            const pos = positions[i];
             if (info.isImage) {
               const saved = await ipc.importImageFile(info.path);
               const dataUrl = await ipc.readImageDataUrl(saved.relativePath);
               const dims = await measureDataUrl(dataUrl);
+              const id = makeId('img');
               state.addNode({
-                id: makeId('img'),
+                id,
                 type: 'image',
-                x: Math.round(wx - dims.width / 2 + i * 28),
-                y: Math.round(wy - dims.height / 2 + i * 28),
+                x: pos.x,
+                y: pos.y,
                 width: dims.width,
                 height: dims.height,
                 file: saved.relativePath,
                 label: info.name,
               });
+              if (i === 0) state.pulseNode(id);
+            } else if (!info.isDir && appExts.has(info.extension.toLowerCase())) {
+              const cleanName = info.name.replace(/\.(exe|lnk|bat|cmd|url)$/i, '');
+              await spawnAppNodeAt(cleanName || info.name, info.path, pos.x + 54, pos.y + 62);
             } else {
+              const id = makeId('file');
               state.addNode({
-                id: makeId('file'),
+                id,
                 type: 'file',
-                x: Math.round(wx - 140 + i * 28),
-                y: Math.round(wy - 60 + i * 28),
+                x: pos.x,
+                y: pos.y,
                 width: 280,
                 height: 122,
                 file: info.path,
@@ -543,6 +569,7 @@ export const App: React.FC = () => {
                 extension: info.extension,
                 color: '#171c26',
               });
+              if (i === 0) state.pulseNode(id);
             }
           } catch (err) {
             state.showToast(`Drop failed: ${String(err)}`);
@@ -568,6 +595,7 @@ export const App: React.FC = () => {
       <ContextMenu />
       <CommandPalette />
       <LinkModal />
+      <AppPickerModal />
       <SettingsModal />
       <ExportModal />
       <ShortcutsModal />

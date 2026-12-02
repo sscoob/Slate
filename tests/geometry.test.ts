@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  alignNodes,
   clampUiScale,
   computeAnchoredResize,
   computeBoundsForItems,
   computeCenterLockedRotation,
+  computeFanOutPositions,
+  formatCompactKeybind,
   getNodeAnchorPoint,
   getNodeAnchors,
   getNodeCenter,
@@ -206,4 +209,46 @@ test('normalized stroke rotation preserves world bounds and uiScale clamps safel
   assert.equal(clampUiScale(2.5), 1.5);
   assert.equal(clampUiScale(1.25), 1.25);
   assert.equal(clampUiScale(Number.NaN), 1);
+});
+
+test('V7: unrestricted max scale for text, cards, and app tiles + group-aware align + compact keybinds + fan-out', () => {
+  // Unrestricted text scaling beyond 200px
+  const txt: CanvasNode = { id: 't2', type: 'text', x: 0, y: 0, width: 200, height: 32, text: 'Giant', fontSize: 100 };
+  const bigTxt = computeAnchoredResize(
+    { x: 0, y: 0, width: 200, height: 32, rotation: 0, fontSize: 100 },
+    'se',
+    { x: 1000, y: 160 },
+    { mode: 'text', node: txt, fontCss: 'sans-serif' },
+  );
+  assert.equal(bigTxt.fontSize, 500);
+
+  // Unrestricted app tile scaling beyond 3.5x
+  const appNode: CanvasNode = { id: 'a1', type: 'app', x: 0, y: 0, width: 108, height: 124, appStyle: 'tile', cardScale: 1 };
+  const bigApp = computeAnchoredResize(
+    { x: 0, y: 0, width: 108, height: 124, rotation: 0, cardScale: 1 },
+    'se',
+    { x: 648, y: 744 },
+    { mode: 'app', node: appNode },
+  );
+  assert.equal(bigApp.cardScale, 6);
+  assert.equal(bigApp.width, 648);
+  assert.equal(bigApp.height, 744);
+
+  // Group-aware align keeps internal group offsets intact
+  const g1a: CanvasNode = { id: 'g1a', type: 'rect', x: 100, y: 100, width: 40, height: 40, groupId: 'g1' };
+  const g1b: CanvasNode = { id: 'g1b', type: 'rect', x: 160, y: 120, width: 40, height: 40, groupId: 'g1' };
+  const solo: CanvasNode = { id: 'solo', type: 'rect', x: 20, y: 300, width: 50, height: 50 };
+  const aligned = alignNodes([g1a, g1b, solo], 'left');
+  assert.equal(aligned.get('g1a')?.x, 20);
+  assert.equal(aligned.get('g1b')?.x, 80); // Preserves +60 internal offset!
+
+  // Compact keybind formatting & multi-drop fan-out
+  assert.equal(formatCompactKeybind('ctrl+shift+a'), '^⇧A');
+  assert.equal(formatCompactKeybind('v'), 'V');
+  assert.equal(formatCompactKeybind('delete'), 'Del');
+
+  const fan = computeFanOutPositions(4, { x: 500, y: 500 }, 200, 100, 20);
+  assert.equal(fan.length, 4);
+  assert.notEqual(fan[0].x, fan[1].x);
+  assert.notEqual(fan[0].y, fan[2].y);
 });

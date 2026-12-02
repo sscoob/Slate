@@ -32,7 +32,7 @@ export const SHAPE_KINDS: ShapeKind[] = [
   'section',
 ];
 
-export type NodeType = ShapeKind | 'text' | 'file' | 'link' | 'image' | 'board';
+export type NodeType = ShapeKind | 'text' | 'file' | 'link' | 'image' | 'board' | 'app';
 
 export function isShapeType(t: NodeType): t is ShapeKind {
   return (SHAPE_KINDS as string[]).includes(t);
@@ -89,13 +89,16 @@ export interface CanvasNode {
   cropWidth?: number;
   cropHeight?: number;
 
-  // JSON Canvas / file / link / board fields
+  // JSON Canvas / file / link / board / app fields
   file?: string;
   url?: string;
   label?: string;
   isDir?: boolean;
   extension?: string;
   boardTarget?: string;
+  appPath?: string;
+  iconFile?: string;
+  appStyle?: 'tile' | 'card';
 }
 
 export type AnchorSide = 'top' | 'right' | 'bottom' | 'left' | 'auto';
@@ -212,6 +215,11 @@ export interface LocalPathInfo {
   isImage: boolean;
 }
 
+export interface InstalledAppInfo {
+  name: string;
+  path: string;
+}
+
 export type ActionId =
   | 'toolSelect'
   | 'toolShapes'
@@ -223,6 +231,7 @@ export type ActionId =
   | 'insertImage'
   | 'insertFile'
   | 'insertFolder'
+  | 'insertApp'
   | 'copy'
   | 'cut'
   | 'paste'
@@ -266,6 +275,8 @@ export interface SlateSettings {
   accentColor: string;
   canvasBg: string;
   uiScale: number;
+  reducedMotion: boolean;
+  showToolbarKeybinds: boolean;
   defaultPenColor: string;
   defaultPenWidth: number;
   defaultHighlighterColor: string;
@@ -286,6 +297,7 @@ export const DEFAULT_KEYBINDINGS: Record<ActionId, string> = {
   insertImage: 'ctrl+shift+i',
   insertFile: 'ctrl+shift+f',
   insertFolder: 'ctrl+shift+o',
+  insertApp: 'ctrl+shift+a',
   copy: 'ctrl+c',
   cut: 'ctrl+x',
   paste: 'ctrl+v',
@@ -330,6 +342,8 @@ export const DEFAULT_SETTINGS: SlateSettings = {
   accentColor: '#38bdf8',
   canvasBg: '#0f1115',
   uiScale: 1.0,
+  reducedMotion: false,
+  showToolbarKeybinds: true,
   defaultPenColor: '#f4f4f5',
   defaultPenWidth: 4,
   defaultHighlighterColor: '#fbbf24',

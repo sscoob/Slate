@@ -128,6 +128,17 @@ export const Sidebar: React.FC = () => {
                   <button
                     className="board-row-main"
                     onClick={() => void selectBoard(b.id)}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      setRenamingId(b.id);
+                      setRenameVal(b.name);
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setRenamingId(b.id);
+                      setRenameVal(b.name);
+                    }}
+                    title="Click to open · Double-click to rename"
                   >
                     <span className="board-row-name">{b.name}</span>
                   </button>

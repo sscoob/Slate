@@ -111,6 +111,13 @@ pub struct LocalPathInfo {
     pub is_image: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledAppInfo {
+    pub name: String,
+    pub path: String,
+}
+
 fn default_storage_dir() -> Result<PathBuf, String> {
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
@@ -740,6 +747,492 @@ fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
         .map_err(|e| format!("Failed to open URL: {e}"))
 }
 
+fn is_ignored_shortcut_name(lower: &str) -> bool {
+    lower.contains("uninstall")
+        || lower.contains("readme")
+        || lower.contains("license")
+        || lower.contains("website")
+        || lower.contains("manual")
+        || lower.contains("release notes")
+        || lower.starts_with("help ")
+        || lower.ends_with(" help")
+}
+
+fn collect_lnk_recursive(dir: &Path, out: &mut Vec<InstalledAppInfo>, depth: u8) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_lnk_recursive(&path, out, depth + 1);
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("lnk"))
+            .unwrap_or(false)
+        {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                let trimmed = stem.trim();
+                let lower = trimmed.to_lowercase();
+                if !trimmed.is_empty() && !is_ignored_shortcut_name(&lower) {
+                    out.push(InstalledAppInfo {
+                        name: trimmed.to_string(),
+                        path: path.to_string_lossy().to_string(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn scan_start_menu_apps_in(roots: &[PathBuf]) -> Vec<InstalledAppInfo> {
+    let mut raw = Vec::new();
+    for root in roots {
+        if root.is_dir() {
+            collect_lnk_recursive(root, &mut raw, 0);
+        }
+    }
+    let mut seen = std::collections::HashSet::<String>::new();
+    let mut deduped = Vec::new();
+    for item in raw {
+        let key = item.name.to_lowercase();
+        if seen.insert(key) {
+            deduped.push(item);
+        }
+    }
+    deduped.sort_by_key(|a| a.name.to_lowercase());
+    deduped
+}
+
+#[tauri::command]
+fn list_installed_apps() -> Vec<InstalledAppInfo> {
+    let mut roots = Vec::new();
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        roots.push(
+            PathBuf::from(appdata)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs"),
+        );
+    }
+    if let Ok(progdata) = std::env::var("ProgramData") {
+        roots.push(
+            PathBuf::from(progdata)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs"),
+        );
+    }
+    scan_start_menu_apps_in(&roots)
+}
+
+#[tauri::command]
+async fn pick_app_file(app: tauri::AppHandle) -> Result<Option<LocalPathInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = app
+            .dialog()
+            .file()
+            .set_title("Select Application or Shortcut")
+            .add_filter(
+                "Applications & Shortcuts",
+                &["exe", "lnk", "bat", "cmd", "url"],
+            )
+            .blocking_pick_file();
+        let Some(FilePath::Path(path)) = picked else {
+            return Ok(None);
+        };
+        inspect_path_impl(&path.to_string_lossy()).map(Some)
+    })
+    .await
+    .map_err(|e| format!("App picker dialog failed: {e}"))?
+}
+
+#[cfg(target_os = "windows")]
+mod win_icon {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    #[repr(C)]
+    struct ShFileInfoW {
+        h_icon: *mut c_void,
+        i_icon: i32,
+        dw_attributes: u32,
+        sz_display_name: [u16; 260],
+        sz_type_name: [u16; 80],
+    }
+
+    #[repr(C)]
+    struct IconInfo {
+        f_icon: i32,
+        x_hotspot: u32,
+        y_hotspot: u32,
+        hbm_mask: *mut c_void,
+        hbm_color: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct Bitmap {
+        bm_type: i32,
+        bm_width: i32,
+        bm_height: i32,
+        bm_width_bytes: i32,
+        bm_planes: u16,
+        bm_bits_pixel: u16,
+        bm_bits: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct BitmapInfoHeader {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels_per_meter: i32,
+        bi_y_pels_per_meter: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
+    }
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    const SHGFI_SYSICONINDEX: u32 = 0x00004000;
+    const SHGFI_ICON: u32 = 0x00000100;
+    const SHGFI_LARGEICON: u32 = 0x00000000;
+    const SHIL_EXTRALARGE: i32 = 0x2;
+    const SHIL_JUMBO: i32 = 0x4;
+    const ILD_TRANSPARENT: u32 = 0x00000001;
+    const DIB_RGB_COLORS: u32 = 0;
+    const BI_RGB: u32 = 0;
+
+    // IID_IImageList = {46EB5926-582E-4017-9FDF-E8998DAA0950}
+    const IID_IIMAGELIST: Guid = Guid {
+        data1: 0x46EB5926,
+        data2: 0x582E,
+        data3: 0x4017,
+        data4: [0x9F, 0xDF, 0xE8, 0x99, 0x8D, 0xAA, 0x09, 0x50],
+    };
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetFileInfoW(
+            psz_path: *const u16,
+            dw_file_attributes: u32,
+            psfi: *mut ShFileInfoW,
+            cb_file_info: u32,
+            u_flags: u32,
+        ) -> usize;
+        fn SHGetImageList(i_image_list: i32, riid: *const Guid, ppv_obj: *mut *mut c_void) -> i32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetIconInfo(h_icon: *mut c_void, piconinfo: *mut IconInfo) -> i32;
+        fn DestroyIcon(h_icon: *mut c_void) -> i32;
+        fn GetDC(hwnd: *mut c_void) -> *mut c_void;
+        fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn GetObjectW(h: *mut c_void, c: i32, pv: *mut c_void) -> i32;
+        fn GetDIBits(
+            hdc: *mut c_void,
+            hbm: *mut c_void,
+            start: u32,
+            c_lines: u32,
+            lpv_bits: *mut c_void,
+            lpbmi: *mut BitmapInfoHeader,
+            usage: u32,
+        ) -> i32;
+        fn DeleteObject(ho: *mut c_void) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: u32) -> i32;
+    }
+
+    unsafe fn hicon_to_rgba(h_icon: *mut c_void) -> Option<(u32, u32, Vec<u8>)> {
+        let mut info = std::mem::zeroed::<IconInfo>();
+        if GetIconInfo(h_icon, &mut info) == 0 {
+            return None;
+        }
+        let res = (|| {
+            if info.hbm_color.is_null() {
+                return None;
+            }
+            let mut bmp = std::mem::zeroed::<Bitmap>();
+            if GetObjectW(
+                info.hbm_color,
+                std::mem::size_of::<Bitmap>() as i32,
+                &mut bmp as *mut _ as *mut c_void,
+            ) == 0
+            {
+                return None;
+            }
+            let w = bmp.bm_width.unsigned_abs();
+            let h = bmp.bm_height.unsigned_abs();
+            if w == 0 || h == 0 || w > 512 || h > 512 {
+                return None;
+            }
+            let mut bi = BitmapInfoHeader {
+                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                bi_width: w as i32,
+                bi_height: -(h as i32), // top-down
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: BI_RGB,
+                bi_size_image: 0,
+                bi_x_pels_per_meter: 0,
+                bi_y_pels_per_meter: 0,
+                bi_clr_used: 0,
+                bi_clr_important: 0,
+            };
+            let mut buf = vec![0u8; (w * h * 4) as usize];
+            let hdc = GetDC(std::ptr::null_mut());
+            let ok = GetDIBits(
+                hdc,
+                info.hbm_color,
+                0,
+                h,
+                buf.as_mut_ptr() as *mut c_void,
+                &mut bi,
+                DIB_RGB_COLORS,
+            );
+
+            let mut mask_buf = vec![0u8; (w * h * 4) as usize];
+            let has_mask = !info.hbm_mask.is_null()
+                && GetDIBits(
+                    hdc,
+                    info.hbm_mask,
+                    0,
+                    h,
+                    mask_buf.as_mut_ptr() as *mut c_void,
+                    &mut bi,
+                    DIB_RGB_COLORS,
+                ) != 0;
+            ReleaseDC(std::ptr::null_mut(), hdc);
+            if ok == 0 {
+                return None;
+            }
+
+            let any_alpha = buf.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
+            for i in (0..buf.len()).step_by(4) {
+                let b = buf[i];
+                let g = buf[i + 1];
+                let r = buf[i + 2];
+                let a = if any_alpha {
+                    buf[i + 3]
+                } else if has_mask && mask_buf[i] == 0 {
+                    255
+                } else {
+                    0
+                };
+                buf[i] = r;
+                buf[i + 1] = g;
+                buf[i + 2] = b;
+                buf[i + 3] = a;
+            }
+            Some((w, h, buf))
+        })();
+
+        if !info.hbm_color.is_null() {
+            DeleteObject(info.hbm_color);
+        }
+        if !info.hbm_mask.is_null() {
+            DeleteObject(info.hbm_mask);
+        }
+        res
+    }
+
+    fn trim_transparent_padding(w: u32, h: u32, rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
+        // SHIL_JUMBO sometimes places a smaller icon in the top-left corner of a 256x256 canvas
+        let mut min_x = w;
+        let mut min_y = h;
+        let mut max_x = 0u32;
+        let mut max_y = 0u32;
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4 + 3) as usize;
+                if rgba[idx] > 8 {
+                    if x < min_x {
+                        min_x = x;
+                    }
+                    if x > max_x {
+                        max_x = x;
+                    }
+                    if y < min_y {
+                        min_y = y;
+                    }
+                    if y > max_y {
+                        max_y = y;
+                    }
+                }
+            }
+        }
+        if min_x > max_x || min_y > max_y {
+            return (w, h, rgba);
+        }
+        let bw = max_x - min_x + 1;
+        let bh = max_y - min_y + 1;
+        // Only crop if the non-empty content occupies a small sub-region (e.g., 48x48 inside 256x256)
+        if bw * 3 < w * 2 && bh * 3 < h * 2 {
+            let side = bw.max(bh);
+            let mut out = vec![0u8; (side * side * 4) as usize];
+            let ox = (side - bw) / 2;
+            let oy = (side - bh) / 2;
+            for y in 0..bh {
+                for x in 0..bw {
+                    let src = (((min_y + y) * w + (min_x + x)) * 4) as usize;
+                    let dst = (((oy + y) * side + (ox + x)) * 4) as usize;
+                    out[dst..dst + 4].copy_from_slice(&rgba[src..src + 4]);
+                }
+            }
+            return (side, side, out);
+        }
+        (w, h, rgba)
+    }
+
+    pub fn extract_icon_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let _ = CoInitializeEx(std::ptr::null_mut(), 0x2);
+            let mut sfi = std::mem::zeroed::<ShFileInfoW>();
+            let ret = SHGetFileInfoW(
+                wide.as_ptr(),
+                0,
+                &mut sfi,
+                std::mem::size_of::<ShFileInfoW>() as u32,
+                SHGFI_SYSICONINDEX,
+            );
+            if ret != 0 {
+                for &shil in &[SHIL_JUMBO, SHIL_EXTRALARGE] {
+                    let mut list_ptr: *mut c_void = std::ptr::null_mut();
+                    if SHGetImageList(shil, &IID_IIMAGELIST, &mut list_ptr) == 0
+                        && !list_ptr.is_null()
+                    {
+                        let vtbl = *(list_ptr as *const *const *const c_void);
+                        let get_icon: unsafe extern "system" fn(
+                            *mut c_void,
+                            i32,
+                            u32,
+                            *mut *mut c_void,
+                        ) -> i32 = std::mem::transmute(*vtbl.add(10));
+                        let release: unsafe extern "system" fn(*mut c_void) -> u32 =
+                            std::mem::transmute(*vtbl.add(2));
+                        let mut h_icon: *mut c_void = std::ptr::null_mut();
+                        let hr = get_icon(list_ptr, sfi.i_icon, ILD_TRANSPARENT, &mut h_icon);
+                        release(list_ptr);
+                        if hr == 0 && !h_icon.is_null() {
+                            let rgba = hicon_to_rgba(h_icon);
+                            DestroyIcon(h_icon);
+                            if let Some((w, h, data)) = rgba {
+                                return Some(trim_transparent_padding(w, h, data));
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Fallback: standard SHGetFileInfoW large icon
+            let mut sfi2 = std::mem::zeroed::<ShFileInfoW>();
+            if SHGetFileInfoW(
+                wide.as_ptr(),
+                0,
+                &mut sfi2,
+                std::mem::size_of::<ShFileInfoW>() as u32,
+                SHGFI_ICON | SHGFI_LARGEICON,
+            ) != 0
+                && !sfi2.h_icon.is_null()
+            {
+                let rgba = hicon_to_rgba(sfi2.h_icon);
+                DestroyIcon(sfi2.h_icon);
+                if let Some((w, h, data)) = rgba {
+                    return Some(trim_transparent_padding(w, h, data));
+                }
+            }
+        }
+        None
+    }
+}
+
+fn write_rgba_png(dest: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), String> {
+    let file = fs::File::create(dest).map_err(|e| format!("Failed to create icon PNG: {e}"))?;
+    let writer = std::io::BufWriter::new(file);
+    let mut encoder = png::Encoder::new(writer, w, h);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut png_writer = encoder
+        .write_header()
+        .map_err(|e| format!("PNG header failed: {e}"))?;
+    png_writer
+        .write_image_data(rgba)
+        .map_err(|e| format!("PNG write failed: {e}"))
+}
+
+#[tauri::command]
+fn extract_app_icon(path: String) -> Result<Option<SavedAsset>, String> {
+    let target = validate_local_path(&path)?;
+    let dir = default_storage_dir()?;
+    let icons_dir = dir.join("assets").join("icons");
+    fs::create_dir_all(&icons_dir).map_err(|e| format!("Failed to create icons dir: {e}"))?;
+
+    let key = hash_str(&target.to_string_lossy().to_lowercase());
+    let file_name = format!("app_{key:016x}.png");
+    let dest = icons_dir.join(&file_name);
+    let rel = format!("assets/icons/{file_name}");
+
+    if dest.is_file() {
+        return Ok(Some(SavedAsset {
+            relative_path: rel,
+            absolute_path: dest.to_string_lossy().to_string(),
+            name: file_name,
+        }));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some((w, h, rgba)) = win_icon::extract_icon_rgba(&target) {
+            write_rgba_png(&dest, w, h, &rgba)?;
+            return Ok(Some(SavedAsset {
+                relative_path: rel,
+                absolute_path: dest.to_string_lossy().to_string(),
+                name: file_name,
+            }));
+        }
+    }
+
+    Ok(None)
+}
+
+#[tauri::command]
+fn launch_app(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let target = validate_local_path(&path)?;
+    app.opener()
+        .open_path(target.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| format!("Failed to launch application: {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let tracker = Arc::new(Mutex::new(HashMap::<String, u64>::new()));
@@ -810,6 +1303,10 @@ pub fn run() {
             open_local_path,
             reveal_in_explorer,
             open_url,
+            list_installed_apps,
+            pick_app_file,
+            extract_app_icon,
+            launch_app,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Slate");
@@ -957,5 +1454,22 @@ mod tests {
         assert!(diff.list_changed);
         assert_eq!(diff.changed_boards, vec!["BoardB".to_string()]);
         assert!(diff.settings_changed);
+    }
+
+    #[test]
+    fn test_start_menu_app_scanner_filters_and_dedupes() {
+        let dir = temp_test_dir("apps");
+        fs::write(dir.join("VS Code.lnk"), b"lnk").unwrap();
+        fs::write(dir.join("Uninstall VS Code.lnk"), b"lnk").unwrap();
+        let sub = dir.join("Sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("vs code.lnk"), b"lnk").unwrap();
+        fs::write(sub.join("Obsidian.lnk"), b"lnk").unwrap();
+
+        let apps = scan_start_menu_apps_in(std::slice::from_ref(&dir));
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].name, "Obsidian");
+        assert!(apps[1].name.eq_ignore_ascii_case("VS Code"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
