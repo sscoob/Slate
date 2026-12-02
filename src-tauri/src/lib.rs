@@ -118,6 +118,21 @@ pub struct InstalledAppInfo {
     pub path: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageStats {
+    pub board_count: usize,
+    pub asset_count: usize,
+    pub asset_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupResult {
+    pub removed_count: usize,
+    pub freed_bytes: u64,
+}
+
 fn default_storage_dir() -> Result<PathBuf, String> {
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
@@ -232,6 +247,51 @@ fn load_board_in(base: &Path, board_id: &str) -> Result<String, String> {
     fs::read_to_string(&path).map_err(|e| format!("Failed to load board '{board_id}': {e}"))
 }
 
+fn write_rolling_backup(base: &Path, board_id: &str, existing_path: &Path, min_interval_ms: u128) {
+    if !existing_path.is_file() {
+        return;
+    }
+    let backups_dir = base.join(".backups");
+    if fs::create_dir_all(&backups_dir).is_err() {
+        return;
+    }
+    let safe_id = sanitize_board_name(board_id);
+    let prefix = format!("{safe_id}_");
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+
+    let mut existing_backups: Vec<(u128, PathBuf)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(&backups_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                if let Some(rest) = name.strip_prefix(&prefix).and_then(|r| r.strip_suffix(".canvas")) {
+                    if let Ok(ts) = rest.parse::<u128>() {
+                        existing_backups.push((ts, p));
+                    }
+                }
+            }
+        }
+    }
+    existing_backups.sort_by_key(|(ts, _)| *ts);
+    if let Some((latest_ts, _)) = existing_backups.last() {
+        if now_ms.saturating_sub(*latest_ts) < min_interval_ms {
+            return;
+        }
+    }
+    let backup_path = backups_dir.join(format!("{safe_id}_{now_ms}.canvas"));
+    if fs::copy(existing_path, &backup_path).is_ok() {
+        existing_backups.push((now_ms, backup_path));
+        existing_backups.sort_by_key(|(ts, _)| *ts);
+        while existing_backups.len() > 3 {
+            let (_, old_p) = existing_backups.remove(0);
+            let _ = fs::remove_file(old_p);
+        }
+    }
+}
+
 fn save_board_in(base: &Path, board_id: &str, json_content: &str) -> Result<(), String> {
     ensure_storage_dirs(base)?;
     let parsed: Value =
@@ -239,6 +299,7 @@ fn save_board_in(base: &Path, board_id: &str, json_content: &str) -> Result<(), 
     let pretty =
         serde_json::to_string_pretty(&parsed).map_err(|e| format!("Failed to format JSON: {e}"))?;
     let path = board_file_path(base, board_id)?;
+    write_rolling_backup(base, board_id, &path, 60_000);
     let tmp_path = base.join(format!(".{}.canvas.tmp", sanitize_board_name(board_id)));
     fs::write(&tmp_path, pretty).map_err(|e| format!("Failed to write temp board: {e}"))?;
     fs::rename(&tmp_path, &path).map_err(|e| format!("Failed to commit board save: {e}"))?;
@@ -269,9 +330,58 @@ fn rename_board_in(base: &Path, old_id: &str, new_name: &str) -> Result<BoardMet
 fn delete_board_in(base: &Path, board_id: &str) -> Result<(), String> {
     let path = board_file_path(base, board_id)?;
     if path.exists() {
-        fs::remove_file(&path).map_err(|e| format!("Failed to delete board: {e}"))?;
+        let trash_dir = base.join(".trash");
+        fs::create_dir_all(&trash_dir).map_err(|e| format!("Failed to create .trash dir: {e}"))?;
+        let safe = sanitize_board_name(board_id);
+        let trash_path = trash_dir.join(format!("{safe}.canvas"));
+        let _ = fs::remove_file(&trash_path);
+        fs::rename(&path, &trash_path).map_err(|e| format!("Failed to move board to trash: {e}"))?;
     }
     Ok(())
+}
+
+fn restore_trashed_board_in(base: &Path, board_id: &str) -> Result<BoardMeta, String> {
+    let safe = sanitize_board_name(board_id);
+    let trash_path = base.join(".trash").join(format!("{safe}.canvas"));
+    if !trash_path.is_file() {
+        return Err(format!("Trashed board '{board_id}' not found"));
+    }
+    let mut candidate = safe.clone();
+    let mut idx = 2u32;
+    while base.join(format!("{candidate}.canvas")).exists() {
+        candidate = format!("{safe} {idx}");
+        idx += 1;
+    }
+    let dest = base.join(format!("{candidate}.canvas"));
+    fs::rename(&trash_path, &dest).map_err(|e| format!("Failed to restore board: {e}"))?;
+    Ok(BoardMeta {
+        id: candidate.clone(),
+        name: candidate,
+        path: dest.to_string_lossy().to_string(),
+        updated_at: file_updated_at(&dest),
+    })
+}
+
+fn duplicate_board_in(base: &Path, board_id: &str) -> Result<BoardMeta, String> {
+    let src = board_file_path(base, board_id)?;
+    if !src.is_file() {
+        return Err(format!("Board '{board_id}' does not exist"));
+    }
+    let base_name = format!("{} Copy", sanitize_board_name(board_id));
+    let mut candidate = base_name.clone();
+    let mut idx = 2u32;
+    while base.join(format!("{candidate}.canvas")).exists() {
+        candidate = format!("{base_name} {idx}");
+        idx += 1;
+    }
+    let dest = base.join(format!("{candidate}.canvas"));
+    fs::copy(&src, &dest).map_err(|e| format!("Failed to duplicate board: {e}"))?;
+    Ok(BoardMeta {
+        id: candidate.clone(),
+        name: candidate,
+        path: dest.to_string_lossy().to_string(),
+        updated_at: file_updated_at(&dest),
+    })
 }
 
 fn load_settings_in(base: &Path) -> Result<String, String> {
@@ -1233,6 +1343,222 @@ fn launch_app(app: tauri::AppHandle, path: String) -> Result<(), String> {
         .map_err(|e| format!("Failed to launch application: {e}"))
 }
 
+#[tauri::command]
+fn restore_trashed_board(board_id: String) -> Result<BoardMeta, String> {
+    let dir = default_storage_dir()?;
+    restore_trashed_board_in(&dir, &board_id)
+}
+
+#[tauri::command]
+fn duplicate_board(board_id: String) -> Result<BoardMeta, String> {
+    let dir = default_storage_dir()?;
+    duplicate_board_in(&dir, &board_id)
+}
+
+#[tauri::command]
+fn check_paths_exist(paths: Vec<String>) -> Vec<String> {
+    paths
+        .into_iter()
+        .filter(|p| !Path::new(p).exists())
+        .collect()
+}
+
+fn collect_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_files_recursive(&p, out);
+        } else if p.is_file() {
+            out.push(p);
+        }
+    }
+}
+
+fn get_storage_stats_in(base: &Path) -> Result<StorageStats, String> {
+    let boards = list_boards_in(base)?;
+    let mut asset_files = Vec::new();
+    let assets_dir = base.join("assets");
+    if assets_dir.is_dir() {
+        collect_files_recursive(&assets_dir, &mut asset_files);
+    }
+    let asset_bytes: u64 = asset_files
+        .iter()
+        .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
+        .sum();
+    Ok(StorageStats {
+        board_count: boards.len(),
+        asset_count: asset_files.len(),
+        asset_bytes,
+    })
+}
+
+fn collect_referenced_assets(base: &Path) -> std::collections::HashSet<String> {
+    let mut refs = std::collections::HashSet::new();
+    let mut canvas_files = Vec::new();
+    for scan_dir in [base.to_path_buf(), base.join(".trash")] {
+        if let Ok(entries) = fs::read_dir(scan_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("canvas") {
+                    canvas_files.push(p);
+                }
+            }
+        }
+    }
+    for cf in canvas_files {
+        if let Ok(raw) = fs::read_to_string(&cf) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if let Some(nodes) = val.get("nodes").and_then(|n| n.as_array()) {
+                    for n in nodes {
+                        for key in ["file", "iconFile"] {
+                            if let Some(rel) = n.get(key).and_then(|v| v.as_str()) {
+                                let norm = rel.replace('\\', "/").to_lowercase();
+                                if norm.starts_with("assets/") {
+                                    refs.insert(norm);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    refs
+}
+
+fn clean_unused_assets_in(base: &Path) -> Result<CleanupResult, String> {
+    let refs = collect_referenced_assets(base);
+    let assets_dir = base.join("assets");
+    let mut all_assets = Vec::new();
+    if assets_dir.is_dir() {
+        collect_files_recursive(&assets_dir, &mut all_assets);
+    }
+    let mut removed_count = 0usize;
+    let mut freed_bytes = 0u64;
+    for file_path in all_assets {
+        if let Ok(rel) = file_path.strip_prefix(base) {
+            let norm = rel.to_string_lossy().replace('\\', "/").to_lowercase();
+            if !refs.contains(&norm) {
+                let sz = fs::metadata(&file_path).map(|m| m.len()).unwrap_or(0);
+                if fs::remove_file(&file_path).is_ok() {
+                    removed_count += 1;
+                    freed_bytes += sz;
+                }
+            }
+        }
+    }
+    Ok(CleanupResult {
+        removed_count,
+        freed_bytes,
+    })
+}
+
+#[tauri::command]
+fn get_storage_stats() -> Result<StorageStats, String> {
+    let dir = default_storage_dir()?;
+    get_storage_stats_in(&dir)
+}
+
+#[tauri::command]
+fn clean_unused_assets() -> Result<CleanupResult, String> {
+    let dir = default_storage_dir()?;
+    clean_unused_assets_in(&dir)
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_cf_hdrop() -> Vec<String> {
+    use std::ffi::c_void;
+    const CF_HDROP: u32 = 15;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(hwnd: *mut c_void) -> i32;
+        fn CloseClipboard() -> i32;
+        fn GetClipboardData(u_format: u32) -> *mut c_void;
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn DragQueryFileW(hdrop: *mut c_void, i_file: u32, lpsz_file: *mut u16, cch: u32) -> u32;
+    }
+
+    let mut out = Vec::new();
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return out;
+        }
+        let hdrop = GetClipboardData(CF_HDROP);
+        if !hdrop.is_null() {
+            let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, std::ptr::null_mut(), 0);
+            for i in 0..count.min(64) {
+                let len = DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0);
+                if len > 0 && len < 4096 {
+                    let mut buf = vec![0u16; (len + 1) as usize];
+                    let written = DragQueryFileW(hdrop, i, buf.as_mut_ptr(), len + 1);
+                    if written > 0 {
+                        if let Ok(s) = String::from_utf16(&buf[..written as usize]) {
+                            out.push(s);
+                        }
+                    }
+                }
+            }
+        }
+        CloseClipboard();
+    }
+    out
+}
+
+#[tauri::command]
+fn read_clipboard_file_paths() -> Vec<String> {
+    #[cfg(target_os = "windows")]
+    {
+        read_windows_cf_hdrop()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Vec::new()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_dark_titlebar(window: &tauri::WebviewWindow) {
+    use std::ffi::c_void;
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut c_void,
+            dw_attribute: u32,
+            pv_attribute: *const c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+    if let Ok(hwnd) = window.hwnd() {
+        let dark: i32 = 1;
+        unsafe {
+            // DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+            let _ = DwmSetWindowAttribute(
+                hwnd.0,
+                20,
+                &dark as *const i32 as *const c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
+}
+
+#[tauri::command]
+fn reveal_main_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    apply_dark_titlebar(&window);
+    window
+        .show()
+        .map_err(|e| format!("Failed to show window: {e}"))?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let tracker = Arc::new(Mutex::new(HashMap::<String, u64>::new()));
@@ -1307,6 +1633,13 @@ pub fn run() {
             pick_app_file,
             extract_app_icon,
             launch_app,
+            restore_trashed_board,
+            duplicate_board,
+            check_paths_exist,
+            get_storage_stats,
+            clean_unused_assets,
+            read_clipboard_file_paths,
+            reveal_main_window,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Slate");
@@ -1470,6 +1803,86 @@ mod tests {
         assert_eq!(apps.len(), 2);
         assert_eq!(apps[0].name, "Obsidian");
         assert!(apps[1].name.eq_ignore_ascii_case("VS Code"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_soft_delete_trash_restore_and_duplicate() {
+        let dir = temp_test_dir("trash");
+        let b = create_board_in(&dir, "Design Board").unwrap();
+        let dup = duplicate_board_in(&dir, &b.id).unwrap();
+        assert_eq!(dup.name, "Design Board Copy");
+
+        delete_board_in(&dir, &b.id).unwrap();
+        assert!(!dir.join("Design Board.canvas").exists());
+        assert!(dir.join(".trash").join("Design Board.canvas").is_file());
+
+        let restored = restore_trashed_board_in(&dir, &b.id).unwrap();
+        assert_eq!(restored.id, "Design Board");
+        assert!(dir.join("Design Board.canvas").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_rolling_backups_cap_at_three() {
+        let dir = temp_test_dir("backups");
+        let b = create_board_in(&dir, "Notes").unwrap();
+        let path = board_file_path(&dir, &b.id).unwrap();
+        for i in 0..5 {
+            fs::write(&path, format!(r#"{{"nodes":[],"edges":[],"v":{i}}}"#)).unwrap();
+            write_rolling_backup(&dir, &b.id, &path, 0);
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        let count = fs::read_dir(dir.join(".backups"))
+            .unwrap()
+            .flatten()
+            .count();
+        assert_eq!(count, 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_unused_asset_cleanup_preserves_active_and_trashed_refs() {
+        let dir = temp_test_dir("cleanup");
+        ensure_storage_dirs(&dir).unwrap();
+        let icons_dir = dir.join("assets").join("icons");
+        fs::create_dir_all(&icons_dir).unwrap();
+
+        fs::write(dir.join("assets").join("keep.png"), b"12345").unwrap();
+        fs::write(icons_dir.join("trashed_icon.png"), b"123456").unwrap();
+        fs::write(dir.join("assets").join("orphan.png"), b"1234567890").unwrap();
+
+        let active_doc = serde_json::json!({
+            "nodes": [{ "id": "n1", "type": "image", "x": 0, "y": 0, "width": 100, "height": 100, "file": "assets/keep.png" }],
+            "edges": []
+        })
+        .to_string();
+        save_board_in(&dir, "Active", &active_doc).unwrap();
+
+        let trashed_doc = serde_json::json!({
+            "nodes": [{ "id": "a1", "type": "app", "x": 0, "y": 0, "width": 108, "height": 124, "iconFile": "assets/icons/trashed_icon.png" }],
+            "edges": []
+        })
+        .to_string();
+        save_board_in(&dir, "OldBoard", &trashed_doc).unwrap();
+        delete_board_in(&dir, "OldBoard").unwrap();
+
+        let stats = get_storage_stats_in(&dir).unwrap();
+        assert_eq!(stats.board_count, 1);
+        assert_eq!(stats.asset_count, 3);
+
+        let cleaned = clean_unused_assets_in(&dir).unwrap();
+        assert_eq!(cleaned.removed_count, 1);
+        assert_eq!(cleaned.freed_bytes, 10);
+        assert!(dir.join("assets").join("keep.png").is_file());
+        assert!(icons_dir.join("trashed_icon.png").is_file());
+        assert!(!dir.join("assets").join("orphan.png").exists());
+
+        let missing = check_paths_exist(vec![
+            dir.join("assets").join("keep.png").to_string_lossy().to_string(),
+            dir.join("assets").join("orphan.png").to_string_lossy().to_string(),
+        ]);
+        assert_eq!(missing.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 }

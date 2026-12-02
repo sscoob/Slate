@@ -94,6 +94,7 @@ const KEYBIND_GROUPS: KeybindGroup[] = [
       { id: 'toggleSidebar', label: 'Toggle Boards Sidebar' },
       { id: 'openSettings', label: 'Open Settings' },
       { id: 'commandPalette', label: 'Command Palette' },
+      { id: 'findInBoard', label: 'Find on Board' },
       { id: 'showShortcuts', label: 'Shortcuts Cheat Sheet' },
     ],
   },
@@ -126,6 +127,20 @@ export const SettingsModal: React.FC = () => {
   const [tab, setTab] = useState<SettingsTab>('workspace');
   const [query, setQuery] = useState('');
   const [capturing, setCapturing] = useState<ActionId | null>(null);
+  const [storageStats, setStorageStats] = useState<{
+    boardCount: number;
+    assetCount: number;
+    assetBytes: number;
+  } | null>(null);
+  const [cleaning, setCleaning] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    ipc
+      .getStorageStats()
+      .then(setStorageStats)
+      .catch(() => {});
+  }, [open]);
 
   useEffect(() => {
     if (!capturing) return;
@@ -310,6 +325,41 @@ export const SettingsModal: React.FC = () => {
                           updateSettings({ autosaveDebounceMs: Number(e.target.value) })
                         }
                       />
+                    </div>
+                  )}
+                  {matches('storage health clean unused assets') && (
+                    <div className="setting-row">
+                      <div className="setting-meta">
+                        <span>Storage health</span>
+                        <small>
+                          {storageStats
+                            ? `${storageStats.boardCount} boards · ${storageStats.assetCount} assets (${(storageStats.assetBytes / (1024 * 1024)).toFixed(2)} MB)`
+                            : 'Scanning workspace...'}
+                        </small>
+                      </div>
+                      <button
+                        className="btn-secondary sm"
+                        disabled={cleaning}
+                        onClick={async () => {
+                          setCleaning(true);
+                          try {
+                            const res = await ipc.cleanUnusedAssets();
+                            const stats = await ipc.getStorageStats();
+                            setStorageStats(stats);
+                            showToast(
+                              res.removedCount > 0
+                                ? `Cleaned ${res.removedCount} unused asset${res.removedCount === 1 ? '' : 's'} (${(res.freedBytes / 1024).toFixed(1)} KB freed)`
+                                : 'No unused assets found',
+                            );
+                          } catch (err) {
+                            showToast(`Cleanup failed: ${String(err)}`);
+                          } finally {
+                            setCleaning(false);
+                          }
+                        }}
+                      >
+                        {cleaning ? 'Cleaning...' : 'Clean Unused Assets'}
+                      </button>
                     </div>
                   )}
                 </section>

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Download, FolderOpen, Pencil, Plus, Search, Settings, Trash2, X } from 'lucide-react';
+import { Copy, Download, FolderOpen, Pencil, Pin, Plus, Search, Settings, Trash2, X } from 'lucide-react';
 import { ipc } from '../ipc';
 import { useSlateStore } from '../store';
 import type { SearchHit } from '../types';
@@ -9,6 +9,7 @@ export const Sidebar: React.FC = () => {
   const boards = useSlateStore((s) => s.boards);
   const activeBoardId = useSlateStore((s) => s.activeBoardId);
   const storageDir = useSlateStore((s) => s.storageDir);
+  const pinnedBoards = useSlateStore((s) => s.settings.pinnedBoards || []);
 
   const setSidebarOpen = useSlateStore((s) => s.setSidebarOpen);
   const setSettingsOpen = useSlateStore((s) => s.setSettingsOpen);
@@ -17,6 +18,8 @@ export const Sidebar: React.FC = () => {
   const createNewBoard = useSlateStore((s) => s.createNewBoard);
   const renameActiveBoard = useSlateStore((s) => s.renameActiveBoard);
   const deleteBoardById = useSlateStore((s) => s.deleteBoardById);
+  const duplicateBoardById = useSlateStore((s) => s.duplicateBoardById);
+  const togglePinBoard = useSlateStore((s) => s.togglePinBoard);
   const showToast = useSlateStore((s) => s.showToast);
 
   const [query, setQuery] = useState('');
@@ -106,7 +109,15 @@ export const Sidebar: React.FC = () => {
             ))
           )
         ) : (
-          boards.map((b) => (
+          [...boards]
+            .sort((a, b) => {
+              const pa = pinnedBoards.includes(a.id) ? 0 : 1;
+              const pb = pinnedBoards.includes(b.id) ? 0 : 1;
+              return pa - pb;
+            })
+            .map((b) => {
+              const isPinned = pinnedBoards.includes(b.id);
+              return (
             <div
               key={b.id}
               className={`board-row ${b.id === activeBoardId ? 'active' : ''}`}
@@ -140,9 +151,24 @@ export const Sidebar: React.FC = () => {
                     }}
                     title="Click to open · Double-click to rename"
                   >
+                    {isPinned && <Pin size={11} className="pin-indicator" />}
                     <span className="board-row-name">{b.name}</span>
                   </button>
                   <div className="board-row-controls">
+                    <button
+                      className={`mini-btn ${isPinned ? 'active' : ''}`}
+                      title={isPinned ? 'Unpin Board' : 'Pin Board to Top'}
+                      onClick={() => togglePinBoard(b.id)}
+                    >
+                      <Pin size={13} />
+                    </button>
+                    <button
+                      className="mini-btn"
+                      title="Duplicate Board"
+                      onClick={() => void duplicateBoardById(b.id)}
+                    >
+                      <Copy size={13} />
+                    </button>
                     <button
                       className="mini-btn"
                       title="Rename"
@@ -170,7 +196,8 @@ export const Sidebar: React.FC = () => {
                 </>
               )}
             </div>
-          ))
+              );
+            })
         )}
       </div>
 
