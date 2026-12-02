@@ -100,26 +100,30 @@ export const App: React.FC = () => {
   useEffect(() => {
     let mounted = true;
     const boot = async () => {
-      await init();
-      if (!mounted) return;
       try {
-        const win = getCurrentWindow();
-        const ws = useSlateStore.getState().settings.windowState;
-        if (ws && ws.width >= 800 && ws.height >= 600) {
-          await win.setSize(new PhysicalSize(ws.width, ws.height));
-          if (ws.x >= -100 && ws.y >= -100 && ws.x < 6000 && ws.y < 4000) {
-            await win.setPosition(new PhysicalPosition(ws.x, ws.y));
+        await init();
+        if (!mounted) return;
+        try {
+          const win = getCurrentWindow();
+          const ws = useSlateStore.getState().settings.windowState;
+          if (ws && ws.width >= 800 && ws.height >= 600) {
+            await win.setSize(new PhysicalSize(ws.width, ws.height));
+            if (ws.x >= -100 && ws.y >= -100 && ws.x < 6000 && ws.y < 4000) {
+              await win.setPosition(new PhysicalPosition(ws.x, ws.y));
+            }
+            if (ws.maximized) {
+              await win.maximize();
+            }
           }
-          if (ws.maximized) {
-            await win.maximize();
-          }
+        } catch {
+          // Non-Tauri or platform fallback
         }
-      } catch {
-        // Non-Tauri or platform fallback
+      } finally {
+        // Never gate on requestAnimationFrame: Chromium/WebView2 pauses rAF while a window is hidden.
+        setTimeout(() => {
+          ipc.revealMainWindow().catch(() => {});
+        }, 0);
       }
-      requestAnimationFrame(() => {
-        ipc.revealMainWindow().catch(() => {});
-      });
     };
     void boot();
     return () => {

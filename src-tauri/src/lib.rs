@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
@@ -1567,6 +1567,18 @@ pub fn run() {
     tauri::Builder::default()
         .manage(OwnWriteTracker(tracker))
         .setup(move |app| {
+            if let Some(main_win) = app.get_webview_window("main") {
+                #[cfg(target_os = "windows")]
+                apply_dark_titlebar(&main_win);
+                let fallback_win = main_win.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(450));
+                    if !fallback_win.is_visible().unwrap_or(false) {
+                        let _ = fallback_win.show();
+                        let _ = fallback_win.set_focus();
+                    }
+                });
+            }
             let handle = app.handle().clone();
             let own_writes = Arc::clone(&watcher_tracker);
             std::thread::spawn(move || {

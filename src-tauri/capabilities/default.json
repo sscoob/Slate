@@ -5,6 +5,14 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "core:window:allow-show",
+    "core:window:allow-set-focus",
+    "core:window:allow-set-size",
+    "core:window:allow-set-position",
+    "core:window:allow-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-outer-size",
+    "core:window:allow-outer-position",
     "dialog:default",
     "fs:default",
     "opener:default"
