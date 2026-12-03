@@ -794,15 +794,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
 
   const handleWheel = (e: Konva.KonvaEventObject<WheelEvent>) => {
     e.evt.preventDefault();
+    if (Math.abs(e.evt.deltaY) < 0.01) return;
     const stage = stageRef.current;
     if (!stage) return;
     const pointer = stage.getPointerPosition();
     if (!pointer) return;
 
     const oldScale = viewport.scale;
-    const dir = (e.evt.deltaY > 0 ? -1 : 1) * (settings.invertZoom ? -1 : 1);
-    const step = 1 + 0.08 * settings.zoomSpeed;
-    const factor = dir > 0 ? step : 1 / step;
+    // Continuous exponential zoom: silky on smooth trackpads, crisp on notched mouse wheels
+    const clampedDelta = Math.max(-180, Math.min(180, e.evt.deltaY));
+    const signed = clampedDelta * (settings.invertZoom ? -1 : 1);
+    const factor = Math.pow(1.001, -signed * settings.zoomSpeed);
     const newScale = Math.min(5, Math.max(0.1, oldScale * factor));
 
     const mousePointTo = {
@@ -3024,8 +3026,18 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
               top,
               width,
               height,
-              fontSize: `${(isSection ? 12.5 : editingNode.fontSize || 16) * viewport.scale}px`,
-              lineHeight: editingNode.lineHeight || 1.4,
+              fontSize: `${(
+                isSection
+                  ? 12.5
+                  : appTileL
+                    ? appTileL.labelFontSize
+                    : appCardL
+                      ? appCardL.titleFontSize
+                      : isLabelCard
+                        ? 14 * sc
+                        : editingNode.fontSize || 16
+              ) * viewport.scale}px`,
+              lineHeight: isLabelOnly ? 1.25 : editingNode.lineHeight || 1.4,
               letterSpacing: `${(editingNode.letterSpacing || 0) * viewport.scale}px`,
               textTransform:
                 editingNode.textCase === 'upper'
@@ -3034,13 +3046,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                     ? 'capitalize'
                     : 'none',
               fontFamily: FONT_FAMILIES[editingNode.fontFamily || 'sans'].css,
-              fontWeight: isSection ? 'bold' : editingNode.fontWeight || 'normal',
+              fontWeight: isSection || isLabelOnly ? 'bold' : editingNode.fontWeight || 'normal',
               fontStyle: editingNode.fontStyle || 'normal',
               textDecoration: editingNode.textDecoration || 'none',
-              color: editingNode.textColor || '#f1f5f9',
-              textAlign: isSection
+              color: isLabelOnly ? '#f8fafc' : editingNode.textColor || '#f1f5f9',
+              textAlign: isSection || isLabelCard || Boolean(appCardL)
                 ? 'left'
-                : editingNode.textAlign || (isPlainText ? 'left' : 'center'),
+                : appTileL
+                  ? 'center'
+                  : editingNode.textAlign || (isPlainText ? 'left' : 'center'),
               transformOrigin: 'top left',
               transform: editingNode.rotation
                 ? `rotate(${editingNode.rotation}deg)`
