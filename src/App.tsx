@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -7,18 +7,27 @@ import { AppPickerModal, spawnAppNodeAt } from './components/AppPickerModal';
 import { CanvasStage, getLastCursorWorld } from './components/CanvasStage';
 import { CommandPalette } from './components/CommandPalette';
 import { ContextMenu, copyPngToSystemClipboard } from './components/ContextMenu';
-import { ExportModal } from './components/ExportModal';
 import { FindBar } from './components/FindBar';
-import { LinkModal } from './components/LinkModal';
 import { MiniMap } from './components/MiniMap';
-import { SettingsModal } from './components/SettingsModal';
-import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar } from './components/Sidebar';
 import { measureDataUrl, Toolbar } from './components/Toolbar';
 import { computeFanOutPositions, normalizeKeyEvent } from './geometry';
 import { ipc } from './ipc';
 import { makeId, useSlateStore } from './store';
 import type { ActionId } from './types';
+
+const ExportModal = lazy(() =>
+  import('./components/ExportModal').then((m) => ({ default: m.ExportModal })),
+);
+const LinkModal = lazy(() =>
+  import('./components/LinkModal').then((m) => ({ default: m.LinkModal })),
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })),
+);
+const ShortcutsModal = lazy(() =>
+  import('./components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal })),
+);
 
 function readBlobAsBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -96,6 +105,10 @@ export const App: React.FC = () => {
   const sidebarOpen = useSlateStore((s) => s.sidebarOpen);
   const zenMode = useSlateStore((s) => s.zenMode);
   const setZenMode = useSlateStore((s) => s.setZenMode);
+  const linkModalOpen = useSlateStore((s) => s.linkModalOpen);
+  const settingsOpen = useSlateStore((s) => s.settingsOpen);
+  const exportModalOpen = useSlateStore((s) => s.exportModalOpen);
+  const shortcutsOpen = useSlateStore((s) => s.shortcutsOpen);
   const [spacePressed, setSpacePressed] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
 
@@ -856,11 +869,13 @@ export const App: React.FC = () => {
       <MiniMap />
       <ContextMenu />
       <CommandPalette />
-      <LinkModal />
       <AppPickerModal />
-      <SettingsModal />
-      <ExportModal />
-      <ShortcutsModal />
+      <Suspense fallback={null}>
+        {linkModalOpen && <LinkModal />}
+        {settingsOpen && <SettingsModal />}
+        {exportModalOpen && <ExportModal />}
+        {shortcutsOpen && <ShortcutsModal />}
+      </Suspense>
       {zenMode && (
         <div className="zen-reveal-zone">
           <button

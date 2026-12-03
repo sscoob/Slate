@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignCenterHorizontal,
@@ -270,7 +270,7 @@ export const Toolbar: React.FC = () => {
   const activeShapeKind = useSlateStore((s) => s.activeShapeKind);
   const strokeColor = useSlateStore((s) => s.strokeColor);
   const strokeWidth = useSlateStore((s) => s.strokeWidth);
-  const viewport = useSlateStore((s) => s.viewport);
+  const zoomPct = useSlateStore((s) => Math.round(s.viewport.scale * 100));
   const nodes = useSlateStore((s) => s.nodes);
   const edges = useSlateStore((s) => s.edges);
   const strokes = useSlateStore((s) => s.strokes);
@@ -434,10 +434,13 @@ export const Toolbar: React.FC = () => {
     return () => window.removeEventListener('resize', computeNudge);
   }, [settings.uiScale, sidebarOpen, showKbd, selectedIds.length, activeBoardId, kb]);
 
-  const getCenterWorld = (): [number, number] => [
-    (window.innerWidth / 2 - viewport.x) / viewport.scale,
-    (window.innerHeight / 2 - viewport.y) / viewport.scale,
-  ];
+  const getCenterWorld = (): [number, number] => {
+    const vp = useSlateStore.getState().viewport;
+    return [
+      (window.innerWidth / 2 - vp.x) / vp.scale,
+      (window.innerHeight / 2 - vp.y) / vp.scale,
+    ];
+  };
 
   const handleInsertImages = async () => {
     try {
@@ -561,7 +564,11 @@ export const Toolbar: React.FC = () => {
     selectedIds.length === 1 && primaryNode && primaryNode.type === 'app' && !editingNodeId,
   );
   const showStrokeBar = selectedStrokes.length > 0 && !showDrawBar && !editingNodeId;
-  const docColors = extractDocumentColors(nodes, edges, strokes);
+  const needDocColors = showDrawBar || showShapeBar || showTextBar || showArrowBar || showStrokeBar;
+  const docColors = useMemo(
+    () => (needDocColors ? extractDocumentColors(nodes, edges, strokes) : []),
+    [needDocColors, nodes, edges, strokes],
+  );
 
   const updateTextNode = (patch: Partial<CanvasNode>, recordHistory = true) => {
     const targets = selectedTextTargets.length > 0 ? selectedTextTargets : primaryNode ? [primaryNode] : [];
@@ -1724,7 +1731,7 @@ export const Toolbar: React.FC = () => {
           title={`Reset View (${formatKeybinding(kb.resetView)})`}
           onClick={resetViewport}
         >
-          {Math.round(viewport.scale * 100)}%
+          {zoomPct}%
         </button>
         <button
           className="icon-btn sm"

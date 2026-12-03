@@ -253,7 +253,7 @@ interface AppNodeViewProps {
   onReveal: () => void;
 }
 
-const AppNodeView: React.FC<AppNodeViewProps> = ({
+const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
   node,
   isSelected,
   isHovered,
@@ -447,6 +447,7 @@ const AppNodeView: React.FC<AppNodeViewProps> = ({
             fill={accentColor}
             shadowColor="rgba(0,0,0,0.45)"
             shadowBlur={6 * L.scale}
+            perfectDrawEnabled={false}
           />
           <Text
             x={0}
@@ -458,12 +459,14 @@ const AppNodeView: React.FC<AppNodeViewProps> = ({
             fontSize={L.launchFontSize}
             align="center"
             verticalAlign="middle"
+            listening={false}
+            perfectDrawEnabled={false}
           />
         </Group>
       )}
     </>
   );
-};
+});
 
 interface CanvasStageProps {
   spacePressed: boolean;

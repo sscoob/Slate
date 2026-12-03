@@ -5,11 +5,15 @@ import { useSlateStore } from '../store';
 
 export const FindBar: React.FC = () => {
   const open = useSlateStore((s) => s.findOpen);
+  if (!open) return null;
+  return <FindBarInner />;
+};
+
+const FindBarInner: React.FC = () => {
   const query = useSlateStore((s) => s.findQuery);
   const matchIndex = useSlateStore((s) => s.findMatchIndex);
   const nodes = useSlateStore((s) => s.nodes);
   const edges = useSlateStore((s) => s.edges);
-  const viewport = useSlateStore((s) => s.viewport);
 
   const setFindOpen = useSlateStore((s) => s.setFindOpen);
   const setFindQuery = useSlateStore((s) => s.setFindQuery);
@@ -22,25 +26,25 @@ export const FindBar: React.FC = () => {
 
   const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const matches = useMemo(
-    () => (open ? findInBoardItems(nodes, edges, nodeMap, query) : []),
-    [open, nodes, edges, nodeMap, query],
+    () => findInBoardItems(nodes, edges, nodeMap, query),
+    [nodes, edges, nodeMap, query],
   );
 
   useEffect(() => {
-    if (open) {
-      setTimeout(() => {
-        inputRef.current?.focus();
-        inputRef.current?.select();
-      }, 20);
-    }
-  }, [open]);
+    const t = setTimeout(() => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }, 20);
+    return () => clearTimeout(t);
+  }, []);
 
   const glideToMatch = (idx: number) => {
     if (matches.length === 0) return;
     const wrapped = ((idx % matches.length) + matches.length) % matches.length;
     setFindMatchIndex(wrapped);
     const hit = matches[wrapped];
-    const scale = Math.max(0.75, Math.min(1.5, viewport.scale));
+    const vp = useSlateStore.getState().viewport;
+    const scale = Math.max(0.75, Math.min(1.5, vp.scale));
     animateViewportTo({
       x: window.innerWidth / 2 - hit.center.x * scale,
       y: window.innerHeight / 2 - hit.center.y * scale,
@@ -49,8 +53,6 @@ export const FindBar: React.FC = () => {
     setSelectedIds([hit.id]);
     if (hit.kind === 'node') pulseNode(hit.id);
   };
-
-  if (!open) return null;
 
   const safeIdx = matches.length > 0 ? matchIndex % matches.length : 0;
 

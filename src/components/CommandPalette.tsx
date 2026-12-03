@@ -25,6 +25,12 @@ interface PaletteItem {
 
 export const CommandPalette: React.FC = () => {
   const open = useSlateStore((s) => s.commandPaletteOpen);
+  if (!open) return null;
+  return <CommandPaletteInner />;
+};
+
+const CommandPaletteInner: React.FC = () => {
+  const open = true;
   const boards = useSlateStore((s) => s.boards);
   const activeBoardId = useSlateStore((s) => s.activeBoardId);
   const nodes = useSlateStore((s) => s.nodes);

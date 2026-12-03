@@ -43,7 +43,7 @@ interface ShapeRendererProps {
   accentColor: string;
 }
 
-export const ShapeRenderer: React.FC<ShapeRendererProps> = ({
+export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
   node,
   isSelected,
   isEditing,
@@ -254,8 +254,9 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = ({
           lineHeight={node.lineHeight || 1.35}
           letterSpacing={node.letterSpacing || 0}
           listening={false}
+          perfectDrawEnabled={false}
         />
       )}
     </>
   );
-};
+});
