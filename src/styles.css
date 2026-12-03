@@ -1964,6 +1964,142 @@ body,
   margin-right: 5px;
 }
 
+/* V10: Resize Dimension Pills, Zen Mode & Hex Color Popover */
+.resize-dim-pill {
+  position: fixed;
+  z-index: 65;
+  pointer-events: none;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(15, 17, 21, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #e2e8f0;
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  transform: scale(var(--ui-scale));
+  transform-origin: top left;
+}
+
+.dim-match-pill {
+  position: fixed;
+  z-index: 64;
+  pointer-events: none;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(56, 189, 248, 0.92);
+  color: #0f1115;
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  transform: translate(-50%, -50%) scale(var(--ui-scale));
+}
+
+.slate-app.zen-mode .floating-bar,
+.slate-app.zen-mode .floating-stack,
+.slate-app.zen-mode .sidebar,
+.slate-app.zen-mode .minimap-panel {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-10px);
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.zen-reveal-zone {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 240px;
+  height: 38px;
+  z-index: 68;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 8px;
+}
+
+.zen-reveal-pill {
+  opacity: 0.14;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 150ms ease, transform 150ms ease, border-color 150ms ease;
+  zoom: var(--ui-scale);
+}
+
+.zen-reveal-zone:hover .zen-reveal-pill,
+.zen-reveal-pill:focus-visible {
+  opacity: 1;
+  border-color: var(--accent);
+}
+
+.color-hex-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: 'Cascadia Code', Consolas, monospace;
+}
+
+.hex-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.color-hex-popover {
+  min-width: 186px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.color-hex-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hex-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(15, 17, 21, 0.85);
+  color: var(--text);
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 12px;
+  outline: none;
+  user-select: text;
+}
+
+.hex-input:focus {
+  border-color: var(--accent);
+}
+
+.color-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.color-swatch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
 /* Respect Reduced Motion (Settings toggle + OS preference) */
 [data-reduced-motion='true'] *,
 [data-reduced-motion='true'] *::before,

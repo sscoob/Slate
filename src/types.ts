@@ -277,10 +277,13 @@ export type ActionId =
   | 'zoomIn'
   | 'zoomOut'
   | 'toggleSidebar'
+  | 'toggleZenMode'
   | 'openSettings'
   | 'commandPalette'
   | 'findInBoard'
   | 'showShortcuts';
+
+export type MatchSizeMode = 'width' | 'height' | 'both';
 
 export interface SlateSettings {
   keybindings: Record<ActionId, string>;
@@ -306,6 +309,7 @@ export interface SlateSettings {
   defaultTextColor: string;
   autosaveDebounceMs: number;
   pinnedBoards?: string[];
+  recentColors?: string[];
   lastBoardId?: string;
   windowState?: WindowSessionState;
 }
@@ -347,6 +351,7 @@ export const DEFAULT_KEYBINDINGS: Record<ActionId, string> = {
   zoomIn: 'ctrl+=',
   zoomOut: 'ctrl+-',
   toggleSidebar: 'ctrl+b',
+  toggleZenMode: 'ctrl+\\',
   openSettings: 'ctrl+,',
   commandPalette: 'ctrl+k',
   findInBoard: 'ctrl+f',
@@ -377,6 +382,7 @@ export const DEFAULT_SETTINGS: SlateSettings = {
   defaultTextColor: '#f1f5f9',
   autosaveDebounceMs: 600,
   pinnedBoards: [],
+  recentColors: [],
 };
 
 export const STROKE_COLORS = [

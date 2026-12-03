@@ -1,19 +1,31 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { RotateCw } from 'lucide-react';
 import {
   applyTextCase,
   computeAnchoredResize,
   computeBoundsForItems,
   computeCenterLockedRotation,
+  computeResizeSnap,
   localToWorld,
   measureTightTextHeight,
   snapRotationAngle,
+  type AlignmentGuide,
+  type DimensionMatchGuide,
   type Point,
   type TransformHandleId,
   type TransformSnapshot,
 } from '../geometry';
 import { useSlateStore } from '../store';
 import { FONT_FAMILIES, type CanvasNode, type Stroke } from '../types';
+
+interface ResizeFeedback {
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  guides: AlignmentGuide[];
+  dimMatches: DimensionMatchGuide[];
+}
 
 interface TransformOverlayProps {
   disabled: boolean;
@@ -77,7 +89,9 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
     clientY: number;
     shiftKey: boolean;
     altKey: boolean;
+    ctrlKey: boolean;
   } | null>(null);
+  const [resizeFeedback, setResizeFeedback] = useState<ResizeFeedback | null>(null);
 
   useEffect(() => {
     return () => {
@@ -278,7 +292,20 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       return;
     }
 
-    // Resize handling
+    // Resize handling (with live Alt center-scaling + universal smart alignment & dimension-matching)
+    const stateNow = useSlateStore.getState();
+    const excludeSet = new Set(stateNow.selectedIds);
+    const snapOthers =
+      !ev.ctrlKey && stateNow.settings.snapToObjects && Math.abs(sess.snap.rotation) < 0.01
+        ? stateNow.nodes.filter((o) => !excludeSet.has(o.id))
+        : [];
+    const snapThreshold = 7 / Math.max(0.1, vp.scale);
+
+    let feedbackW = sess.snap.width;
+    let feedbackH = sess.snap.height;
+    let guides: AlignmentGuide[] = [];
+    let dimMatches: DimensionMatchGuide[] = [];
+
     if (sess.singleNode) {
       const n = sess.singleNode;
       const mode =
@@ -290,58 +317,127 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
               ? 'card'
               : 'box';
       const keepRatio = n.type === 'image' ? !ev.shiftKey : ev.shiftKey;
+      const minW = n.type === 'line' ? 24 : n.type === 'app' && (n.appStyle || 'tile') === 'tile' ? 38 : 28;
+      const minH = n.type === 'line' ? 12 : n.type === 'app' && (n.appStyle || 'tile') === 'tile' ? 44 : 24;
       const res = computeAnchoredResize(sess.snap, sess.handle, curWorld, {
         mode,
         keepRatio,
-        minWidth: n.type === 'line' ? 24 : 28,
-        minHeight: n.type === 'line' ? 12 : 24,
+        fromCenter: ev.altKey,
+        minWidth: minW,
+        minHeight: minH,
         node: n,
         fontCss: FONT_FAMILIES[n.fontFamily || 'sans'].css,
       });
+
+      let finalX = res.x;
+      let finalY = res.y;
+      let finalW = res.width;
+      let finalH = res.height;
+      let finalFont = res.fontSize;
+      let finalCardScale = res.cardScale;
+
+      if (snapOthers.length > 0) {
+        const snapped = computeResizeSnap(
+          { x: finalX, y: finalY, width: finalW, height: finalH },
+          sess.handle,
+          snapOthers,
+          snapThreshold,
+          { fromCenter: ev.altKey, keepRatio, minWidth: minW, minHeight: minH },
+        );
+        guides = snapped.guides;
+        dimMatches = snapped.dimMatches;
+        if (guides.length > 0 || dimMatches.length > 0) {
+          finalX = snapped.box.x;
+          finalY = snapped.box.y;
+          finalW = snapped.box.width;
+          finalH = snapped.box.height;
+          if (mode === 'app' && (n.appStyle || 'tile') === 'tile') {
+            finalCardScale = Math.max(0.35, Number(Math.min(finalW / 108, finalH / 124).toFixed(3)));
+          } else if (mode === 'card' || mode === 'app') {
+            const baseH = n.type === 'file' ? 122 : 114;
+            finalCardScale = Math.max(0.35, Number((finalH / baseH).toFixed(3)));
+          } else if (mode === 'text' && finalFont !== undefined) {
+            const r = finalW / Math.max(1, res.width);
+            if (Math.abs(r - 1) > 0.002 && (sess.handle === 'nw' || sess.handle === 'ne' || sess.handle === 'se' || sess.handle === 'sw')) {
+              finalFont = Math.max(8, Number((finalFont * r).toFixed(1)));
+            }
+          }
+        }
+      }
+
       const patch: Partial<CanvasNode> = {
-        x: res.x,
-        y: res.y,
-        width: res.width,
-        height: res.height,
+        x: finalX,
+        y: finalY,
+        width: finalW,
+        height: finalH,
       };
-      if (res.fontSize !== undefined && n.type === 'text') patch.fontSize = res.fontSize;
-      if (res.cardScale !== undefined && (mode === 'card' || mode === 'app')) {
-        patch.cardScale = res.cardScale;
+      if (finalFont !== undefined && n.type === 'text') patch.fontSize = finalFont;
+      if (finalCardScale !== undefined && (mode === 'card' || mode === 'app')) {
+        patch.cardScale = finalCardScale;
       }
       nodesPatch.set(n.id, patch);
+      feedbackW = finalW;
+      feedbackH = finalH;
     } else if (sess.singleStroke) {
       const st = sess.singleStroke;
       const res = computeAnchoredResize(sess.snap, sess.handle, curWorld, {
         mode: 'box',
         keepRatio: ev.shiftKey,
+        fromCenter: ev.altKey,
         minWidth: 16,
         minHeight: 16,
       });
-      const sx = res.width / Math.max(1, sess.snap.width);
-      const sy = res.height / Math.max(1, sess.snap.height);
+      let box = { x: res.x, y: res.y, width: res.width, height: res.height };
+      if (snapOthers.length > 0) {
+        const snapped = computeResizeSnap(box, sess.handle, snapOthers, snapThreshold, {
+          fromCenter: ev.altKey,
+          minWidth: 16,
+          minHeight: 16,
+        });
+        box = snapped.box;
+        guides = snapped.guides;
+        dimMatches = snapped.dimMatches;
+      }
+      const sx = box.width / Math.max(1, sess.snap.width);
+      const sy = box.height / Math.max(1, sess.snap.height);
       const scaledPts = st.points.map((v, idx) => (idx % 2 === 0 ? v * sx : v * sy));
       strokesPatch.set(st.id, {
-        x: res.x,
-        y: res.y,
-        width: res.width,
-        height: res.height,
+        x: box.x,
+        y: box.y,
+        width: box.width,
+        height: box.height,
         points: scaledPts,
       });
+      feedbackW = box.width;
+      feedbackH = box.height;
     } else {
-      // Multi-select proportional group resize anchored to opposite corner
+      // Multi-select proportional group resize anchored to opposite corner (or center with Alt)
       const res = computeAnchoredResize(sess.snap, sess.handle, curWorld, {
         mode: 'box',
         keepRatio: true,
+        fromCenter: ev.altKey,
         minWidth: 32,
         minHeight: 32,
       });
-      const sx = res.width / Math.max(1, sess.snap.width);
-      const sy = res.height / Math.max(1, sess.snap.height);
+      let box = { x: res.x, y: res.y, width: res.width, height: res.height };
+      if (snapOthers.length > 0) {
+        const snapped = computeResizeSnap(box, sess.handle, snapOthers, snapThreshold, {
+          fromCenter: ev.altKey,
+          keepRatio: true,
+          minWidth: 32,
+          minHeight: 32,
+        });
+        box = snapped.box;
+        guides = snapped.guides;
+        dimMatches = snapped.dimMatches;
+      }
+      const sx = box.width / Math.max(1, sess.snap.width);
+      const sy = box.height / Math.max(1, sess.snap.height);
       const uniform = (sx + sy) / 2;
 
       for (const n of sess.groupNodes) {
-        const nx = res.x + (n.x - sess.snap.x) * sx;
-        const ny = res.y + (n.y - sess.snap.y) * sy;
+        const nx = box.x + (n.x - sess.snap.x) * sx;
+        const ny = box.y + (n.y - sess.snap.y) * sy;
         const nw = Math.max(24, Math.round(n.width * sx));
         let nh = Math.max(16, Math.round(n.height * sy));
         const patch: Partial<CanvasNode> = {
@@ -366,30 +462,41 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
           );
           patch.height = nh;
         } else if (n.type === 'file' || n.type === 'link' || n.type === 'board' || n.type === 'app') {
-          const nextSc = Math.max(0.5, Number(((n.cardScale || 1) * uniform).toFixed(3)));
+          const nextSc = Math.max(0.35, Number(((n.cardScale || 1) * uniform).toFixed(3)));
           patch.cardScale = nextSc;
           if (n.type === 'app' && (n.appStyle || 'tile') === 'tile') {
-            patch.width = Math.round(108 * nextSc);
-            patch.height = Math.round(124 * nextSc);
+            patch.width = Math.max(38, Math.round(n.width * sx));
+            patch.height = Math.max(44, Math.round(n.height * sy));
           } else {
-            patch.height = Math.round((n.type === 'file' ? 122 : 114) * nextSc);
+            patch.height = Math.max(52, Math.round((n.type === 'file' ? 122 : 114) * nextSc));
           }
         }
         nodesPatch.set(n.id, patch);
       }
       for (const st of sess.groupStrokes) {
-        const nx = res.x + ((st.x ?? 0) - sess.snap.x) * sx;
-        const ny = res.y + ((st.y ?? 0) - sess.snap.y) * sy;
+        const nx = box.x + ((st.x ?? 0) - sess.snap.x) * sx;
+        const ny = box.y + ((st.y ?? 0) - sess.snap.y) * sy;
         strokesPatch.set(st.id, {
           x: Number(nx.toFixed(2)),
           y: Number(ny.toFixed(2)),
           width: Math.max(8, Math.round((st.width ?? 8) * sx)),
           height: Math.max(8, Math.round((st.height ?? 8) * sy)),
+          strokeWidth: Math.max(1, Number((st.strokeWidth * uniform).toFixed(2))),
           points: st.points.map((v, idx) => (idx % 2 === 0 ? v * sx : v * sy)),
         });
       }
+      feedbackW = box.width;
+      feedbackH = box.height;
     }
 
+    setResizeFeedback({
+      width: Math.round(feedbackW),
+      height: Math.round(feedbackH),
+      x: Math.min(window.innerWidth - 110, ev.clientX + 16),
+      y: Math.min(window.innerHeight - 38, ev.clientY + 18),
+      guides,
+      dimMatches,
+    });
     applyLiveTransform(nodesPatch, strokesPatch);
   };
 
@@ -436,6 +543,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       clientY: e.clientY,
       shiftKey: e.shiftKey,
       altKey: e.altKey,
+      ctrlKey: e.ctrlKey,
     };
     if (rafRef.current === null) {
       rafRef.current = requestAnimationFrame(processFrame);
@@ -452,6 +560,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
     }
     sessionRef.current = null;
     latestEvtRef.current = null;
+    setResizeFeedback(null);
     onRotationFeedback(null);
     onTransformingChange(false);
     commitTransform();
@@ -459,8 +568,60 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
 
   return (
     <div className="transform-overlay" aria-hidden="true">
-      {/* Crisp Vector Selection Box & Single Bottom Rotate Stalk */}
+      {/* Crisp Vector Selection Box, Single Bottom Rotate Stalk, & Live Resize Guides */}
       <svg className="transform-svg">
+        {resizeFeedback?.guides.map((g, idx) =>
+          g.orientation === 'v' ? (
+            <line
+              key={`rg-v-${idx}`}
+              x1={toScreen(g.pos, 0).x}
+              y1={toScreen(0, g.start).y}
+              x2={toScreen(g.pos, 0).x}
+              y2={toScreen(0, g.end).y}
+              stroke="#f43f5e"
+              strokeWidth={1.25}
+              strokeDasharray="4 4"
+            />
+          ) : (
+            <line
+              key={`rg-h-${idx}`}
+              x1={toScreen(g.start, 0).x}
+              y1={toScreen(0, g.pos).y}
+              x2={toScreen(g.end, 0).x}
+              y2={toScreen(0, g.pos).y}
+              stroke="#f43f5e"
+              strokeWidth={1.25}
+              strokeDasharray="4 4"
+            />
+          ),
+        )}
+        {resizeFeedback?.dimMatches.map((dm, idx) => {
+          const boxes = [dm.targetBox, dm.matchBox];
+          return boxes.map((b, bIdx) => {
+            if (dm.axis === 'w') {
+              const p1 = toScreen(b.x, b.y + b.height);
+              const p2 = toScreen(b.x + b.width, b.y + b.height);
+              const yBar = p1.y + 10;
+              return (
+                <g key={`dm-w-${idx}-${bIdx}`}>
+                  <line x1={p1.x} y1={yBar} x2={p2.x} y2={yBar} stroke="#38bdf8" strokeWidth={1.5} />
+                  <line x1={p1.x} y1={yBar - 4} x2={p1.x} y2={yBar + 4} stroke="#38bdf8" strokeWidth={1.5} />
+                  <line x1={p2.x} y1={yBar - 4} x2={p2.x} y2={yBar + 4} stroke="#38bdf8" strokeWidth={1.5} />
+                </g>
+              );
+            }
+            const p1 = toScreen(b.x + b.width, b.y);
+            const p2 = toScreen(b.x + b.width, b.y + b.height);
+            const xBar = p1.x + 10;
+            return (
+              <g key={`dm-h-${idx}-${bIdx}`}>
+                <line x1={xBar} y1={p1.y} x2={xBar} y2={p2.y} stroke="#38bdf8" strokeWidth={1.5} />
+                <line x1={xBar - 4} y1={p1.y} x2={xBar + 4} y2={p1.y} stroke="#38bdf8" strokeWidth={1.5} />
+                <line x1={xBar - 4} y1={p2.y} x2={xBar + 4} y2={p2.y} stroke="#38bdf8" strokeWidth={1.5} />
+              </g>
+            );
+          });
+        })}
         <polygon
           points={polyPoints}
           fill="none"
@@ -477,6 +638,35 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
           strokeOpacity={0.75}
         />
       </svg>
+
+      {resizeFeedback?.dimMatches.map((dm, idx) => {
+        const mb = dm.matchBox;
+        const pos =
+          dm.axis === 'w'
+            ? toScreen(mb.x + mb.width / 2, mb.y + mb.height)
+            : toScreen(mb.x + mb.width, mb.y + mb.height / 2);
+        return (
+          <div
+            key={`dm-pill-${idx}`}
+            className="dim-match-pill"
+            style={{
+              left: dm.axis === 'w' ? pos.x : pos.x + 16,
+              top: dm.axis === 'w' ? pos.y + 18 : pos.y,
+            }}
+          >
+            {dm.value}px
+          </div>
+        );
+      })}
+
+      {resizeFeedback && (
+        <div
+          className="resize-dim-pill"
+          style={{ left: resizeFeedback.x, top: resizeFeedback.y }}
+        >
+          {resizeFeedback.width} × {resizeFeedback.height}
+        </div>
+      )}
 
       {/* Corner Circles & Slim Pill Edge Handles */}
       {activeHandles.map((h) => {

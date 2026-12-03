@@ -30,6 +30,8 @@ export const CommandPalette: React.FC = () => {
   const nodes = useSlateStore((s) => s.nodes);
   const selectedIds = useSlateStore((s) => s.selectedIds);
   const minimapOpen = useSlateStore((s) => s.minimapOpen);
+  const zenMode = useSlateStore((s) => s.zenMode);
+  const toggleZenMode = useSlateStore((s) => s.toggleZenMode);
 
   const setCommandPaletteOpen = useSlateStore((s) => s.setCommandPaletteOpen);
   const selectBoard = useSlateStore((s) => s.selectBoard);
@@ -114,6 +116,17 @@ export const CommandPalette: React.FC = () => {
         run: () => {
           close();
           toggleGrid();
+        },
+      },
+      {
+        id: 'act-zen',
+        group: 'Actions',
+        label: zenMode ? 'Exit Zen Mode' : 'Enter Zen Mode',
+        hint: 'Ctrl+\\',
+        icon: <Maximize2 size={14} />,
+        run: () => {
+          close();
+          toggleZenMode();
         },
       },
       {

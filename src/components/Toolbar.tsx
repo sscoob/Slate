@@ -64,6 +64,7 @@ import {
   formatCompactKeybind,
   formatKeybinding,
   measureTightTextHeight,
+  normalizeHexColor,
 } from '../geometry';
 import { ipc } from '../ipc';
 import { makeId, useSlateStore } from '../store';
@@ -110,6 +111,148 @@ export async function measureDataUrl(dataUrl: string): Promise<{ width: number; 
   });
 }
 
+const EMPTY_RECENT_COLORS: string[] = [];
+
+interface ColorPopoverProps {
+  value: string;
+  title: string;
+  docColors: string[];
+  recentColors: string[];
+  hasEyeDropper: boolean;
+  onEyedropper: (cb: (hex: string) => void) => void;
+  onSelect: (hex: string) => void;
+}
+
+const ColorPopoverButton: React.FC<ColorPopoverProps> = ({
+  value,
+  title,
+  docColors,
+  recentColors,
+  hasEyeDropper,
+  onEyedropper,
+  onSelect,
+}) => {
+  const [open, setOpen] = useState(false);
+  const [hexInput, setHexInput] = useState(value);
+
+  const commitHex = (raw: string) => {
+    const norm = normalizeHexColor(raw);
+    if (norm) {
+      onSelect(norm);
+      setHexInput(norm);
+    }
+  };
+
+  return (
+    <div className="popover-anchor">
+      <button
+        className={`mini-pill-btn color-hex-trigger ${open ? 'active' : ''}`}
+        title={`${title} (Hex & Recent Colors)`}
+        onClick={() => {
+          setHexInput(value === 'transparent' ? '#1b1f27' : value);
+          setOpen((v) => !v);
+        }}
+      >
+        <span
+          className="hex-dot"
+          style={{ background: value === 'transparent' ? 'transparent' : value }}
+        />
+        #
+      </button>
+      {open && (
+        <div
+          className="popover-panel color-hex-popover"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="color-hex-row">
+            <input
+              type="text"
+              className="hex-input"
+              value={hexInput}
+              placeholder="#38bdf8"
+              maxLength={7}
+              onChange={(e) => {
+                const v = e.target.value;
+                setHexInput(v);
+                const norm = normalizeHexColor(v);
+                if (norm && v.replace(/^#/, '').length === 6) {
+                  onSelect(norm);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitHex(hexInput);
+                  setOpen(false);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setOpen(false);
+                }
+              }}
+              onBlur={() => commitHex(hexInput)}
+            />
+            {hasEyeDropper && (
+              <button
+                className="mini-icon-btn"
+                title="Sample Color (Eyedropper)"
+                onClick={() =>
+                  onEyedropper((hex) => {
+                    setHexInput(hex);
+                    onSelect(hex);
+                    setOpen(false);
+                  })
+                }
+              >
+                <Pipette size={13} />
+              </button>
+            )}
+          </div>
+          {recentColors.length > 0 && (
+            <div className="color-section">
+              <span className="sub-label">Recent</span>
+              <div className="color-swatch-row">
+                {recentColors.slice(0, 8).map((c) => (
+                  <button
+                    key={`rec-${c}`}
+                    className={`swatch sm ${value.toLowerCase() === c.toLowerCase() ? 'selected' : ''}`}
+                    style={{ background: c }}
+                    title={`Recent: ${c}`}
+                    onClick={() => {
+                      setHexInput(c);
+                      onSelect(c);
+                      setOpen(false);
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+          {docColors.length > 0 && (
+            <div className="color-section">
+              <span className="sub-label">On This Board</span>
+              <div className="color-swatch-row">
+                {docColors.slice(0, 8).map((c) => (
+                  <button
+                    key={`docp-${c}`}
+                    className={`swatch sm ${value.toLowerCase() === c.toLowerCase() ? 'selected' : ''}`}
+                    style={{ background: c }}
+                    title={`Board: ${c}`}
+                    onClick={() => {
+                      setHexInput(c);
+                      onSelect(c);
+                      setOpen(false);
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const Toolbar: React.FC = () => {
   const [shapesOpen, setShapesOpen] = useState(false);
   const [spacingOpen, setSpacingOpen] = useState(false);
@@ -151,6 +294,9 @@ export const Toolbar: React.FC = () => {
   const alignSelected = useSlateStore((s) => s.alignSelected);
   const distributeSelected = useSlateStore((s) => s.distributeSelected);
   const tidyUpSelected = useSlateStore((s) => s.tidyUpSelected);
+  const matchSelectedSize = useSlateStore((s) => s.matchSelectedSize);
+  const recordRecentColor = useSlateStore((s) => s.recordRecentColor);
+  const recentColors = useSlateStore((s) => s.settings.recentColors ?? EMPTY_RECENT_COLORS);
   const toggleLockSelected = useSlateStore((s) => s.toggleLockSelected);
   const setMinimapOpen = useSlateStore((s) => s.setMinimapOpen);
   const setCroppingNodeId = useSlateStore((s) => s.setCroppingNodeId);
@@ -737,18 +883,24 @@ export const Toolbar: React.FC = () => {
                 key={c}
                 className={`swatch ${strokeColor === c ? 'selected' : ''}`}
                 style={{ background: c }}
-                onClick={() => setStrokeColor(c)}
+                onClick={() => {
+                  setStrokeColor(c);
+                  recordRecentColor(c);
+                }}
               />
             ))}
-            {hasEyeDropper && (
-              <button
-                className="mini-icon-btn"
-                title="Sample Color (Eyedropper)"
-                onClick={() => void pickEyedropperColor((hex) => setStrokeColor(hex))}
-              >
-                <Pipette size={13} />
-              </button>
-            )}
+            <ColorPopoverButton
+              value={strokeColor}
+              title="Stroke Color"
+              docColors={docColors}
+              recentColors={recentColors}
+              hasEyeDropper={hasEyeDropper}
+              onEyedropper={(cb) => void pickEyedropperColor(cb)}
+              onSelect={(hex) => {
+                setStrokeColor(hex);
+                recordRecentColor(hex);
+              }}
+            />
             {docColors.length > 0 && (
               <>
                 <div className="divider" />
@@ -1115,9 +1267,24 @@ export const Toolbar: React.FC = () => {
                 className={`swatch sm ${c === 'transparent' ? 'transparent-swatch' : ''} ${(primaryNode.color || '#1b1f27') === c ? 'selected' : ''}`}
                 style={c === 'transparent' ? undefined : { background: c }}
                 title={c === 'transparent' ? 'No Fill' : c}
-                onClick={() => updateShapeTargets({ color: c }, true)}
+                onClick={() => {
+                  updateShapeTargets({ color: c }, true);
+                  if (c !== 'transparent') recordRecentColor(c);
+                }}
               />
             ))}
+            <ColorPopoverButton
+              value={primaryNode.color || '#1b1f27'}
+              title="Fill Color"
+              docColors={docColors}
+              recentColors={recentColors}
+              hasEyeDropper={hasEyeDropper}
+              onEyedropper={(cb) => void pickEyedropperColor(cb)}
+              onSelect={(hex) => {
+                updateShapeTargets({ color: hex }, true);
+                recordRecentColor(hex);
+              }}
+            />
             <div className="divider" />
             <span className="sub-label">Border</span>
             {STROKE_COLORS.slice(0, 6).map((c) => (
@@ -1276,6 +1443,28 @@ export const Toolbar: React.FC = () => {
             </button>
             <button className="mini-icon-btn" title="Align Bottom" onClick={() => alignSelected('bottom')}>
               <AlignEndHorizontal size={14} />
+            </button>
+            <div className="divider" />
+            <button
+              className="mini-pill-btn"
+              title="Match Width to primary selected item"
+              onClick={() => matchSelectedSize('width')}
+            >
+              Match W
+            </button>
+            <button
+              className="mini-pill-btn"
+              title="Match Height to primary selected item"
+              onClick={() => matchSelectedSize('height')}
+            >
+              Match H
+            </button>
+            <button
+              className="mini-pill-btn"
+              title="Match Width & Height to primary selected item"
+              onClick={() => matchSelectedSize('both')}
+            >
+              Match Size
             </button>
             {unlockedSelectedNodes.length >= 3 && (
               <>

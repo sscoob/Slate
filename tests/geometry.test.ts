@@ -3,16 +3,22 @@ import assert from 'node:assert/strict';
 import {
   alignNodes,
   clampUiScale,
+  collectSectionSubtree,
   computeAnchoredResize,
+  computeAppCardLayout,
+  computeAppTileLayout,
   computeBoundsForItems,
   computeCenterLockedRotation,
   computeEdgeGeometry,
   computeFanOutPositions,
+  computeResizeSnap,
   computeSectionFitBounds,
   computeViewportWorldBox,
+  constrainStraightLinePoint,
   filterVisibleBoardItems,
   findInBoardItems,
   formatCompactKeybind,
+  getNextCycleSelectionId,
   getNodeAnchorPoint,
   getNodeAnchors,
   getNodeCenter,
@@ -21,6 +27,8 @@ import {
   getStrokeBounds,
   getStrokeWorldPoints,
   localToWorld,
+  matchNodesSize,
+  normalizeHexColor,
   normalizeStroke,
   swapEdgeEndpoints,
 } from '../src/geometry.ts';
@@ -294,4 +302,98 @@ test('V9: viewport culling, in-board find, arrow bend/flip, and section fit-to-c
   const fit = computeSectionFitBounds(sec, [sec, c1, c2], 24)!;
   assert.equal(fit.x, 76);
   assert.equal(fit.width, 288);
+});
+
+test('V10: resize-time edge & dimension-matching snap + Alt center-anchored scaling', () => {
+  const sibling: CanvasNode = { id: 'sib', type: 'rect', x: 400, y: 100, width: 160, height: 120 };
+
+  // 1. Edge snap when resizing right edge near sibling left edge (400)
+  const edgeRes = computeResizeSnap(
+    { x: 100, y: 100, width: 296, height: 100 },
+    'e',
+    [sibling],
+    8,
+  );
+  assert.equal(edgeRes.box.width, 300);
+  assert.equal(edgeRes.guides.length, 1);
+  assert.equal(edgeRes.guides[0].orientation, 'v');
+  assert.equal(edgeRes.guides[0].pos, 400);
+
+  // 2. Dimension-matching snap (Same W = 160, Same H = 120)
+  const dimRes = computeResizeSnap(
+    { x: 50, y: 300, width: 157, height: 123 },
+    'se',
+    [sibling],
+    6,
+  );
+  assert.equal(dimRes.box.width, 160);
+  assert.equal(dimRes.box.height, 120);
+  assert.equal(dimRes.dimMatches.length, 2);
+  assert.equal(dimRes.dimMatches[0].value, 160);
+  assert.equal(dimRes.dimMatches[1].value, 120);
+
+  // 3. Alt center-anchored resize keeps geometric center strictly fixed
+  const snap = { x: 100, y: 100, width: 100, height: 80, rotation: 0 };
+  const centerBefore = { x: 150, y: 140 };
+  const centered = computeAnchoredResize(snap, 'se', { x: 230, y: 200 }, { mode: 'box', fromCenter: true });
+  assertClose(centered.x + centered.width / 2, centerBefore.x, 0.01);
+  assertClose(centered.y + centered.height / 2, centerBefore.y, 0.01);
+  assert.equal(centered.width, 160);
+  assert.equal(centered.height, 120);
+});
+
+test('V10: App Launcher proportional layout across extreme scales + Match Size', () => {
+  for (const [w, h] of [[44, 52], [108, 124], [320, 360], [600, 700]]) {
+    const t = computeAppTileLayout(w, h);
+    // Icon strictly centered horizontally and never collides with label
+    assertClose(t.iconX + t.iconSize / 2, w / 2, 0.5);
+    assert.ok(t.iconY + t.iconSize <= t.labelY + 1);
+    assert.ok(t.labelY + t.labelH <= h);
+    assert.ok(t.launchX >= 0 && t.launchX + t.launchRadius * 2 <= w);
+  }
+
+  for (const [w, h] of [[160, 80], [280, 114], [520, 220]]) {
+    const c = computeAppCardLayout(w, h);
+    assert.ok(c.iconX >= 0 && c.textX + c.textW <= w);
+    assert.ok(c.revX + c.revW <= w);
+    assert.ok(c.btnY + c.btnH <= h);
+  }
+
+  // Match Size unifies secondary nodes to primary node's W / H / Both
+  const a1: CanvasNode = { id: 'a1', type: 'app', x: 0, y: 0, width: 162, height: 186, appStyle: 'tile', cardScale: 1.5 };
+  const a2: CanvasNode = { id: 'a2', type: 'app', x: 220, y: 0, width: 108, height: 124, appStyle: 'tile', cardScale: 1 };
+  const patches = matchNodesSize([a1, a2], 'both');
+  assert.equal(patches.get('a2')?.width, 162);
+  assert.equal(patches.get('a2')?.height, 186);
+  assert.equal(patches.get('a2')?.cardScale, 1.5);
+});
+
+test('V10: Shift straight lines, Section subtree duplication, Tab cycle & Hex color normalization', () => {
+  // Shift-constrained straight line snaps near-horizontal to 0 deg and near-diagonal to 45 deg
+  const horiz = constrainStraightLinePoint({ x: 100, y: 100 }, { x: 200, y: 108 });
+  assertClose(horiz.y, 100, 0.01);
+  assert.ok(horiz.x > 199);
+
+  const diag = constrainStraightLinePoint({ x: 0, y: 0 }, { x: 100, y: 92 });
+  assertClose(diag.x, diag.y, 0.1);
+
+  // Section subtree collects section + child nodes + internal edges
+  const sec: CanvasNode = { id: 's1', type: 'section', x: 0, y: 0, width: 500, height: 400 };
+  const ch1: CanvasNode = { id: 'c1', type: 'rect', x: 40, y: 60, width: 80, height: 60 };
+  const ch2: CanvasNode = { id: 'c2', type: 'rect', x: 220, y: 60, width: 80, height: 60 };
+  const out: CanvasNode = { id: 'o1', type: 'rect', x: 800, y: 60, width: 80, height: 60 };
+  const eIn: CanvasEdge = { id: 'e1', fromNode: 'c1', toNode: 'c2' };
+  const eOut: CanvasEdge = { id: 'e2', fromNode: 'c2', toNode: 'o1' };
+  const sub = collectSectionSubtree(['s1'], [sec, ch1, ch2, out], [eIn, eOut]);
+  assert.deepEqual(Array.from(sub.nodeIds).sort(), ['c1', 'c2', 's1']);
+  assert.deepEqual(Array.from(sub.edgeIds), ['e1']);
+
+  // Tab selection cycling wraps forward and backward
+  assert.equal(getNextCycleSelectionId([ch2, ch1, out], ['c1'], false), 'c2');
+  assert.equal(getNextCycleSelectionId([ch2, ch1, out], ['c1'], true), 'o1');
+
+  // Hex color normalization
+  assert.equal(normalizeHexColor('#ABC'), '#aabbcc');
+  assert.equal(normalizeHexColor('38BDF8'), '#38bdf8');
+  assert.equal(normalizeHexColor('invalid'), null);
 });

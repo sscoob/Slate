@@ -48,6 +48,7 @@ export const ContextMenu: React.FC = () => {
   const duplicateSelected = useSlateStore((s) => s.duplicateSelected);
   const groupSelected = useSlateStore((s) => s.groupSelected);
   const ungroupSelected = useSlateStore((s) => s.ungroupSelected);
+  const matchSelectedSize = useSlateStore((s) => s.matchSelectedSize);
   const bringSelectedToFront = useSlateStore((s) => s.bringSelectedToFront);
   const sendSelectedToBack = useSlateStore((s) => s.sendSelectedToBack);
   const toggleLockSelected = useSlateStore((s) => s.toggleLockSelected);
@@ -237,9 +238,20 @@ export const ContextMenu: React.FC = () => {
           </button>
           <div className="menu-sep" />
           {selectedIds.length >= 2 && (
-            <button onClick={() => { groupSelected(); close(); }}>
-              <Group size={14} /> Group
-            </button>
+            <>
+              <button onClick={() => { groupSelected(); close(); }}>
+                <Group size={14} /> Group
+              </button>
+              <button onClick={() => { matchSelectedSize('width'); close(); }}>
+                <Maximize2 size={14} /> Match Width
+              </button>
+              <button onClick={() => { matchSelectedSize('height'); close(); }}>
+                <Maximize2 size={14} /> Match Height
+              </button>
+              <button onClick={() => { matchSelectedSize('both'); close(); }}>
+                <Maximize2 size={14} /> Match Size
+              </button>
+            </>
           )}
           {hasGrouped && (
             <button onClick={() => { ungroupSelected(); close(); }}>

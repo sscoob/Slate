@@ -13,12 +13,16 @@ import {
 } from 'react-konva';
 import {
   applyTextCase,
+  collectSectionSubtree,
   computeAlignmentGuides,
+  computeAppCardLayout,
+  computeAppTileLayout,
   computeBoundsForItems,
   computeDistanceBetween,
   computeEdgeGeometry,
   computeSpacingGuides,
   computeViewportWorldBox,
+  constrainStraightLinePoint,
   extractFirstUrl,
   filterVisibleBoardItems,
   findInBoardItems,
@@ -259,18 +263,11 @@ const AppNodeView: React.FC<AppNodeViewProps> = ({
   onReveal,
 }) => {
   const { img } = useBoardImage(node.iconFile);
-  const sc = node.cardScale || 1;
   const isCard = node.appStyle === 'card';
   const label = node.label || 'Application';
 
   if (isCard) {
-    const pad = 14 * sc;
-    const iconSize = 44 * sc;
-    const btnH = 24 * sc;
-    const launchW = 78 * sc;
-    const revW = 92 * sc;
-    const btnY = node.height - 34 * sc;
-
+    const L = computeAppCardLayout(node.width, node.height);
     return (
       <>
         <Rect
@@ -278,29 +275,29 @@ const AppNodeView: React.FC<AppNodeViewProps> = ({
           height={node.height}
           fill={node.color && node.color !== 'transparent' ? node.color : '#171c26'}
           stroke={isSelected ? accentColor : isHovered ? '#475569' : '#334155'}
-          strokeWidth={(isSelected ? 2 : 1.2) * sc}
-          cornerRadius={12 * sc}
+          strokeWidth={Math.max(1, (isSelected ? 2 : 1.2) * L.scale)}
+          cornerRadius={L.cornerRadius}
           shadowColor="rgba(0,0,0,0.4)"
-          shadowBlur={14 * sc}
-          shadowOffsetY={4 * sc}
+          shadowBlur={14 * L.scale}
+          shadowOffsetY={4 * L.scale}
         />
         {img ? (
           <KonvaImage
             image={img}
-            x={pad}
-            y={pad}
-            width={iconSize}
-            height={iconSize}
+            x={L.iconX}
+            y={L.iconY}
+            width={L.iconSize}
+            height={L.iconSize}
           />
         ) : (
-          <Group x={pad} y={pad}>
-            <Rect width={iconSize} height={iconSize} fill="#1e293b" cornerRadius={10 * sc} />
+          <Group x={L.iconX} y={L.iconY}>
+            <Rect width={L.iconSize} height={L.iconSize} fill="#1e293b" cornerRadius={L.iconRadius} />
             <Text
-              width={iconSize}
-              height={iconSize}
+              width={L.iconSize}
+              height={L.iconSize}
               text={label.slice(0, 2).toUpperCase()}
               fill={accentColor}
-              fontSize={16 * sc}
+              fontSize={L.fallbackFontSize}
               fontStyle="bold"
               align="center"
               verticalAlign="middle"
@@ -309,78 +306,78 @@ const AppNodeView: React.FC<AppNodeViewProps> = ({
         )}
         {!isEditing && (
           <Text
-            x={pad + iconSize + 12 * sc}
-            y={pad + 2 * sc}
-            width={Math.max(40, node.width - pad * 2 - iconSize - 12 * sc)}
-            height={22 * sc}
+            x={L.textX}
+            y={L.titleY}
+            width={L.textW}
+            height={L.titleH}
             text={label}
             fill="#f8fafc"
-            fontSize={14 * sc}
+            fontSize={L.titleFontSize}
             fontStyle="bold"
             ellipsis
             wrap="none"
           />
         )}
         <Text
-          x={pad + iconSize + 12 * sc}
-          y={pad + 25 * sc}
-          width={Math.max(40, node.width - pad * 2 - iconSize - 12 * sc)}
-          height={18 * sc}
+          x={L.textX}
+          y={L.pathY}
+          width={L.textW}
+          height={L.pathH}
           text={node.appPath || ''}
           fill="#94a3b8"
-          fontSize={10.5 * sc}
+          fontSize={L.pathFontSize}
           ellipsis
           wrap="none"
         />
         <Group
-          x={pad}
-          y={btnY}
+          x={L.launchX}
+          y={L.btnY}
           onClick={(e) => {
             e.cancelBubble = true;
             onLaunch();
           }}
         >
-          <Rect width={launchW} height={btnH} fill="#0284c7" cornerRadius={6 * sc} />
+          <Rect width={L.launchW} height={L.btnH} fill="#0284c7" cornerRadius={L.btnRadius} />
           <Text
-            width={launchW}
-            height={btnH}
+            width={L.launchW}
+            height={L.btnH}
             text="Launch"
             fill="#ffffff"
-            fontSize={11 * sc}
+            fontSize={L.btnFontSize}
             fontStyle="bold"
             align="center"
             verticalAlign="middle"
+            ellipsis
+            wrap="none"
           />
         </Group>
         <Group
-          x={pad + launchW + 8 * sc}
-          y={btnY}
+          x={L.revX}
+          y={L.btnY}
           onClick={(e) => {
             e.cancelBubble = true;
             onReveal();
           }}
         >
-          <Rect width={revW} height={btnH} fill="#1e293b" cornerRadius={6 * sc} />
+          <Rect width={L.revW} height={L.btnH} fill="#1e293b" cornerRadius={L.btnRadius} />
           <Text
-            width={revW}
-            height={btnH}
+            width={L.revW}
+            height={L.btnH}
             text="Location"
             fill="#cbd5e1"
-            fontSize={11 * sc}
+            fontSize={L.btnFontSize}
             align="center"
             verticalAlign="middle"
+            ellipsis
+            wrap="none"
           />
         </Group>
       </>
     );
   }
 
-  // Default sleek App Tile mode (native icon + centered label)
-  const tileBox = Math.min(node.width, node.height - 26 * sc);
-  const iconPad = 14 * sc;
-  const iconSize = Math.max(24, tileBox - iconPad * 2);
-  const iconX = (node.width - iconSize) / 2;
-  const iconY = 12 * sc;
+  // Default sleek App Tile mode (auto-centered icon + proportional label at every scale)
+  const L = computeAppTileLayout(node.width, node.height);
 
   return (
     <>
@@ -389,29 +386,29 @@ const AppNodeView: React.FC<AppNodeViewProps> = ({
         height={node.height}
         fill={isHovered || isSelected ? 'rgba(30, 41, 59, 0.72)' : 'rgba(22, 26, 34, 0.52)'}
         stroke={isSelected ? accentColor : isHovered ? 'rgba(148, 163, 184, 0.35)' : 'rgba(148, 163, 184, 0.14)'}
-        strokeWidth={(isSelected ? 1.8 : 1) * sc}
-        cornerRadius={16 * sc}
+        strokeWidth={Math.max(1, (isSelected ? 1.8 : 1) * L.scale)}
+        cornerRadius={L.cornerRadius}
         shadowColor="rgba(0,0,0,0.35)"
-        shadowBlur={14 * sc}
-        shadowOffsetY={4 * sc}
+        shadowBlur={14 * L.scale}
+        shadowOffsetY={4 * L.scale}
       />
       {img ? (
         <KonvaImage
           image={img}
-          x={iconX}
-          y={iconY}
-          width={iconSize}
-          height={iconSize}
+          x={L.iconX}
+          y={L.iconY}
+          width={L.iconSize}
+          height={L.iconSize}
         />
       ) : (
-        <Group x={iconX} y={iconY}>
-          <Rect width={iconSize} height={iconSize} fill="#1e293b" cornerRadius={14 * sc} />
+        <Group x={L.iconX} y={L.iconY}>
+          <Rect width={L.iconSize} height={L.iconSize} fill="#1e293b" cornerRadius={L.iconRadius} />
           <Text
-            width={iconSize}
-            height={iconSize}
+            width={L.iconSize}
+            height={L.iconSize}
             text={label.slice(0, 2).toUpperCase()}
             fill={accentColor}
-            fontSize={22 * sc}
+            fontSize={L.fallbackFontSize}
             fontStyle="bold"
             align="center"
             verticalAlign="middle"
@@ -420,13 +417,13 @@ const AppNodeView: React.FC<AppNodeViewProps> = ({
       )}
       {!isEditing && (
         <Text
-          x={6 * sc}
-          y={node.height - 28 * sc}
-          width={Math.max(24, node.width - 12 * sc)}
-          height={22 * sc}
+          x={L.labelX}
+          y={L.labelY}
+          width={L.labelW}
+          height={L.labelH}
           text={label}
           fill="#f1f5f9"
-          fontSize={12 * sc}
+          fontSize={L.labelFontSize}
           fontStyle="bold"
           align="center"
           verticalAlign="middle"
@@ -436,29 +433,29 @@ const AppNodeView: React.FC<AppNodeViewProps> = ({
       )}
       {(isSelected || isHovered) && (
         <Group
-          x={node.width - 24 * sc}
-          y={6 * sc}
+          x={L.launchX}
+          y={L.launchY}
           onClick={(e) => {
             e.cancelBubble = true;
             onLaunch();
           }}
         >
           <KonvaCircle
-            x={9 * sc}
-            y={9 * sc}
-            radius={9 * sc}
+            x={L.launchRadius}
+            y={L.launchRadius}
+            radius={L.launchRadius}
             fill={accentColor}
             shadowColor="rgba(0,0,0,0.45)"
-            shadowBlur={6 * sc}
+            shadowBlur={6 * L.scale}
           />
           <Text
             x={0}
             y={0}
-            width={18 * sc}
-            height={18 * sc}
+            width={L.launchRadius * 2}
+            height={L.launchRadius * 2}
             text="▶"
             fill="#0f1115"
-            fontSize={8.5 * sc}
+            fontSize={L.launchFontSize}
             align="center"
             verticalAlign="middle"
           />
@@ -546,6 +543,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     y: number;
   } | null>(null);
   const [eraserPos, setEraserPos] = useState<{ x: number; y: number } | null>(null);
+  const [hoveredSectionId, setHoveredSectionId] = useState<string | null>(null);
 
   const [draftStroke, setDraftStroke] = useState<Stroke | null>(null);
   const [draftShape, setDraftShape] = useState<{
@@ -1097,9 +1095,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     }
 
     if (draftStroke) {
-      setDraftStroke((prev) =>
-        prev ? { ...prev, points: [...prev.points, wx, wy] } : null,
-      );
+      if (evt.shiftKey && draftStroke.points.length >= 2) {
+        const startPt = { x: draftStroke.points[0], y: draftStroke.points[1] };
+        const endPt = constrainStraightLinePoint(startPt, { x: wx, y: wy });
+        setDraftStroke((prev) =>
+          prev ? { ...prev, points: [startPt.x, startPt.y, endPt.x, endPt.y] } : null,
+        );
+      } else {
+        setDraftStroke((prev) =>
+          prev ? { ...prev, points: [...prev.points, wx, wy] } : null,
+        );
+      }
       return;
     }
 
@@ -1424,14 +1430,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       // Alt+Drag: leave stationary clones behind while dragging the active selection
       const s = useSlateStore.getState();
       const idSet = new Set(s.selectedIds);
-      const origNodes = s.nodes.filter((n) => idSet.has(n.id) && !n.locked);
+      const subtree = collectSectionSubtree(s.selectedIds, s.nodes, s.edges);
+      const origNodes = s.nodes.filter((n) => subtree.nodeIds.has(n.id) && !n.locked);
       const origStrokes = s.strokes.filter((st) => idSet.has(st.id) && !st.locked);
-      const origEdges = s.edges.filter(
-        (ed) =>
-          !ed.locked &&
-          (idSet.has(ed.id) ||
-            (ed.fromNode && idSet.has(ed.fromNode) && ed.toNode && idSet.has(ed.toNode))),
-      );
+      const origEdges = s.edges.filter((ed) => !ed.locked && subtree.edgeIds.has(ed.id));
       if (origNodes.length > 0 || origStrokes.length > 0) {
         pushHistory();
         const nodeIdMap = new Map<string, string>();
@@ -1557,6 +1559,25 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         }));
       }
     }
+
+    // Live Section adoption highlight while dragging non-section elements
+    if (node.type !== 'section') {
+      const cx = nextX + node.width / 2;
+      const cy = nextY + node.height / 2;
+      const hitSec = [...nodes]
+        .reverse()
+        .find(
+          (o) =>
+            o.type === 'section' &&
+            !selSet.has(o.id) &&
+            cx >= o.x &&
+            cx <= o.x + o.width &&
+            cy >= o.y &&
+            cy <= o.y + o.height,
+        );
+      const nextSecId = hitSec ? hitSec.id : null;
+      if (nextSecId !== hoveredSectionId) setHoveredSectionId(nextSecId);
+    }
   };
 
   const handleNodeDragEnd = () => {
@@ -1570,6 +1591,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     }
     groupDragRef.current = null;
     setIsDraggingNode(false);
+    setHoveredSectionId(null);
     setGuides([]);
     setSpacingGuides([]);
     clickIntentRef.current.lastInteractionEndMs = performance.now();
@@ -2254,10 +2276,27 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                   />
                 )}
 
+                {/* Section Live Drag-Over Adoption Highlight */}
+                {node.type === 'section' && hoveredSectionId === node.id && (
+                  <Rect
+                    width={node.width}
+                    height={node.height}
+                    fill="rgba(56, 189, 248, 0.08)"
+                    stroke={settings.accentColor}
+                    strokeWidth={2.2 / viewport.scale}
+                    cornerRadius={node.cornerRadius ?? 14}
+                    listening={false}
+                  />
+                )}
+
                 {/* Broken Path Missing Badge */}
                 {((node.type === 'file' && node.file && brokenPaths.has(node.file)) ||
                   (node.type === 'app' && node.appPath && brokenPaths.has(node.appPath))) && (
-                  <Group x={Math.max(6, node.width - 62)} y={6} listening={false}>
+                  <Group
+                    x={node.type === 'app' && (node.appStyle || 'tile') === 'tile' ? 6 : Math.max(6, node.width - 62)}
+                    y={6}
+                    listening={false}
+                  >
                     <Rect
                       width={56}
                       height={18}
@@ -2797,43 +2836,56 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         />
       )}
 
-      {/* Inline Text / App Label Editor Overlay */}
+      {/* Inline Text / Card / App / Section Label Editor Overlay */}
       {editingNode && (() => {
         const isSection = editingNode.type === 'section';
         const isApp = editingNode.type === 'app';
+        const isLabelCard =
+          editingNode.type === 'file' ||
+          editingNode.type === 'link' ||
+          editingNode.type === 'board';
+        const isLabelOnly = isApp || isLabelCard;
         const isPlainText = editingNode.type === 'text';
         const sc = editingNode.cardScale || 1;
+        const appTileL = isApp && (editingNode.appStyle || 'tile') === 'tile'
+          ? computeAppTileLayout(editingNode.width, editingNode.height)
+          : null;
+        const appCardL = isApp && editingNode.appStyle === 'card'
+          ? computeAppCardLayout(editingNode.width, editingNode.height)
+          : null;
         const padX = isPlainText ? (editingNode.hasBackground ? 12 : 4) : 12;
         const padY = isPlainText ? (editingNode.hasBackground ? 10 : 4) : 10;
         const localStart = isSection
           ? localToWorld(editingNode.x, editingNode.y, editingNode.rotation || 0, 16, -11)
-          : isApp
-            ? localToWorld(
-                editingNode.x,
-                editingNode.y,
-                editingNode.rotation || 0,
-                6 * sc,
-                editingNode.height - 28 * sc,
-              )
-            : localToWorld(editingNode.x, editingNode.y, editingNode.rotation || 0, padX, padY);
+          : appTileL
+            ? localToWorld(editingNode.x, editingNode.y, editingNode.rotation || 0, appTileL.labelX, appTileL.labelY)
+            : appCardL
+              ? localToWorld(editingNode.x, editingNode.y, editingNode.rotation || 0, appCardL.textX, appCardL.titleY)
+              : isLabelCard
+                ? localToWorld(editingNode.x, editingNode.y, editingNode.rotation || 0, 14 * sc, 34 * sc)
+                : localToWorld(editingNode.x, editingNode.y, editingNode.rotation || 0, padX, padY);
         const left = localStart.x * viewport.scale + viewport.x;
         const top = localStart.y * viewport.scale + viewport.y;
         const width = isSection
           ? Math.max(90, 180 * viewport.scale)
-          : isApp
-            ? Math.max(60, (editingNode.width - 12 * sc) * viewport.scale)
-            : Math.max(40, (editingNode.width - padX * 2) * viewport.scale);
-        const height = isSection || isApp
-          ? Math.max(22, 24 * viewport.scale)
+          : appTileL
+            ? Math.max(60, appTileL.labelW * viewport.scale)
+            : appCardL
+              ? Math.max(80, appCardL.textW * viewport.scale)
+              : isLabelCard
+                ? Math.max(80, (editingNode.width - 28 * sc) * viewport.scale)
+                : Math.max(40, (editingNode.width - padX * 2) * viewport.scale);
+        const height = isSection || isLabelOnly
+          ? Math.max(22, (appTileL ? appTileL.labelH : 24) * viewport.scale)
           : Math.max(28, (editingNode.height - padY * 2) * viewport.scale);
 
         return (
           <textarea
             ref={textareaRef}
             className="inline-node-editor"
-            value={isApp ? editingNode.label || '' : editingNode.text || ''}
+            value={isLabelOnly ? editingNode.label || '' : editingNode.text || ''}
             onChange={(e) => {
-              if (isApp) {
+              if (isLabelOnly) {
                 updateNode(editingNode.id, { label: e.target.value }, false);
                 return;
               }
@@ -2858,8 +2910,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
               updateNode(editingNode.id, patch, false);
             }}
             onBlur={() => {
-              if (isApp) {
-                updateNode(editingNode.id, { label: editingNode.label || 'Application' }, true);
+              if (isLabelOnly) {
+                const fallback = isApp ? 'Application' : editingNode.label || 'Untitled';
+                updateNode(editingNode.id, { label: editingNode.label?.trim() || fallback }, true);
               } else {
                 updateNode(editingNode.id, { text: editingNode.text || '' }, true);
               }
@@ -2869,7 +2922,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
               if (
                 e.key === 'Escape' ||
                 ((e.ctrlKey || e.metaKey) && e.key === 'Enter') ||
-                ((isSection || isApp) && e.key === 'Enter')
+                ((isSection || isLabelOnly) && e.key === 'Enter')
               ) {
                 e.preventDefault();
                 setEditingNodeId(null);
@@ -2886,7 +2939,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                     const start = el.selectionStart;
                     const end = el.selectionEnd;
                     const next = el.value.slice(0, start) + plain + el.value.slice(end);
-                    updateNode(editingNode.id, isApp ? { label: next } : { text: next }, false);
+                    updateNode(editingNode.id, isLabelOnly ? { label: next } : { text: next }, false);
                     requestAnimationFrame(() => {
                       el.selectionStart = el.selectionEnd = start + plain.length;
                     });
@@ -2895,7 +2948,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                 return;
               }
               // Tab / Shift+Tab: indent / outdent list lines cleanly without losing focus
-              if (e.key === 'Tab' && !isSection && !isApp) {
+              if (e.key === 'Tab' && !isSection && !isLabelOnly) {
                 e.preventDefault();
                 const el = e.currentTarget;
                 const pos = el.selectionStart;

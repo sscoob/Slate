@@ -93,6 +93,8 @@ export const App: React.FC = () => {
   const undoDeleteBoard = useSlateStore((s) => s.undoDeleteBoard);
   const restoreDeletedBoard = useSlateStore((s) => s.restoreDeletedBoard);
   const sidebarOpen = useSlateStore((s) => s.sidebarOpen);
+  const zenMode = useSlateStore((s) => s.zenMode);
+  const setZenMode = useSlateStore((s) => s.setZenMode);
   const [spacePressed, setSpacePressed] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
 
@@ -406,6 +408,9 @@ export const App: React.FC = () => {
         case 'toggleSidebar':
           state.setSidebarOpen(!state.sidebarOpen);
           break;
+        case 'toggleZenMode':
+          state.toggleZenMode();
+          break;
         case 'openSettings':
           state.setSettingsOpen(!state.settingsOpen);
           break;
@@ -498,10 +503,65 @@ export const App: React.FC = () => {
           state.setEditingEdgeId(null);
         } else if (state.selectedIds.length > 0) {
           state.setSelectedIds([]);
+        } else if (state.zenMode) {
+          state.setZenMode(false);
         } else if (state.tool !== 'select') {
           state.setTool('select');
         }
         return;
+      }
+
+      // Tab / Shift+Tab: cycle selection cleanly across board items
+      if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        state.cycleSelection(e.shiftKey);
+        return;
+      }
+
+      // Enter on a selected text, shape, or arrow directly enters inline text/label editing
+      if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && state.selectedIds.length === 1) {
+        const selId = state.selectedIds[0];
+        const selNode = state.nodes.find((n) => n.id === selId && !n.locked);
+        if (
+          selNode &&
+          (selNode.type === 'text' ||
+            selNode.type === 'section' ||
+            selNode.type === 'rect' ||
+            selNode.type === 'rounded-rect' ||
+            selNode.type === 'circle' ||
+            selNode.type === 'triangle' ||
+            selNode.type === 'diamond' ||
+            selNode.type === 'pill' ||
+            selNode.type === 'star' ||
+            selNode.type === 'callout')
+        ) {
+          e.preventDefault();
+          state.setEditingNodeId(selNode.id);
+          return;
+        }
+        const selEdge = state.edges.find((ed) => ed.id === selId && !ed.locked);
+        if (selEdge) {
+          e.preventDefault();
+          state.setEditingEdgeId(selEdge.id);
+          return;
+        }
+      }
+
+      // F2 on a selected App Launcher, File/Folder/Link/Board card, or Section opens quick inline rename
+      if (e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && state.selectedIds.length === 1) {
+        const selNode = state.nodes.find((n) => n.id === state.selectedIds[0] && !n.locked);
+        if (
+          selNode &&
+          (selNode.type === 'app' ||
+            selNode.type === 'file' ||
+            selNode.type === 'link' ||
+            selNode.type === 'board' ||
+            selNode.type === 'section')
+        ) {
+          e.preventDefault();
+          state.setEditingNodeId(selNode.id);
+          return;
+        }
       }
 
       // Arrow keys: nudge selection 1px (Shift+Arrow = 10px)
@@ -733,7 +793,10 @@ export const App: React.FC = () => {
   }, []);
 
   return (
-    <div className="slate-app" data-sidebar-open={sidebarOpen ? 'true' : 'false'}>
+    <div
+      className={`slate-app ${zenMode ? 'zen-mode' : ''}`}
+      data-sidebar-open={sidebarOpen ? 'true' : 'false'}
+    >
       <CanvasStage spacePressed={spacePressed} />
       <Toolbar />
       <FindBar />
@@ -746,6 +809,17 @@ export const App: React.FC = () => {
       <SettingsModal />
       <ExportModal />
       <ShortcutsModal />
+      {zenMode && (
+        <div className="zen-reveal-zone">
+          <button
+            className="zen-reveal-pill"
+            title="Exit Zen Mode (Ctrl+\ or Esc)"
+            onClick={() => setZenMode(false)}
+          >
+            Exit Zen Mode · Ctrl+\
+          </button>
+        </div>
+      )}
       {isDragOver && (
         <div className="drop-halo-overlay" aria-hidden="true">
           <div className="drop-halo-pill">Drop to place on board</div>

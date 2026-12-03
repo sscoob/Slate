@@ -3,10 +3,14 @@ import {
   alignNodes,
   clampUiScale,
   cloneClipboardItems,
+  collectSectionSubtree,
   computeBoundsForItems,
   computeQuickFlowTarget,
   computeSectionFitBounds,
   distributeNodes,
+  getNextCycleSelectionId,
+  matchNodesSize,
+  normalizeHexColor,
   normalizeStroke,
   swapEdgeEndpoints,
   tidyUpNodes,
@@ -23,6 +27,7 @@ import {
   type CanvasNode,
   type ClipboardPayload,
   type CopiedStyle,
+  type MatchSizeMode,
   type ShapeKind,
   type SlateSettings,
   type Stroke,
@@ -89,6 +94,7 @@ interface SlateState {
   drilledGroupNodeId: string | null;
   pulseNodeId: string | null;
   sidebarOpen: boolean;
+  zenMode: boolean;
   linkModalOpen: boolean;
   appPickerOpen: boolean;
   settingsOpen: boolean;
@@ -130,6 +136,7 @@ interface SlateState {
   fitSectionToContents: (sectionId: string) => void;
 
   updateSettings: (patch: Partial<SlateSettings>) => void;
+  recordRecentColor: (color: string) => void;
   resetKeybindings: () => void;
 
   setTool: (tool: Tool, locked?: boolean) => void;
@@ -139,6 +146,8 @@ interface SlateState {
   setCardColor: (color: string) => void;
   toggleGrid: () => void;
   setSidebarOpen: (open: boolean) => void;
+  setZenMode: (open: boolean) => void;
+  toggleZenMode: () => void;
   setLinkModalOpen: (open: boolean) => void;
   setAppPickerOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
@@ -163,6 +172,8 @@ interface SlateState {
   setSelectedIds: (ids: string[]) => void;
   expandGroupSelection: (ids: string[]) => string[];
   selectAllUnlocked: () => void;
+  cycleSelection: (reverse?: boolean) => void;
+  matchSelectedSize: (mode: MatchSizeMode) => void;
   setEditingNodeId: (id: string | null) => void;
   setEditingEdgeId: (id: string | null) => void;
   showToast: (msg: string) => void;
@@ -282,6 +293,7 @@ function mergeSettings(raw: string): SlateSettings {
       ...parsed,
       uiScale: clampUiScale(parsed.uiScale ?? DEFAULT_SETTINGS.uiScale),
       pinnedBoards: Array.isArray(parsed.pinnedBoards) ? parsed.pinnedBoards : [],
+      recentColors: Array.isArray(parsed.recentColors) ? parsed.recentColors.slice(0, 8) : [],
       keybindings: {
         ...DEFAULT_KEYBINDINGS,
         ...(parsed.keybindings || {}),
@@ -340,6 +352,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
     drilledGroupNodeId: null,
     pulseNodeId: null,
     sidebarOpen: false,
+    zenMode: false,
     linkModalOpen: false,
     appPickerOpen: false,
     settingsOpen: false,
@@ -618,6 +631,15 @@ export const useSlateStore = create<SlateState>((set, get) => {
       );
     },
 
+    recordRecentColor(color: string) {
+      const hex = normalizeHexColor(color);
+      if (!hex) return;
+      const prev = get().settings.recentColors || [];
+      if (prev[0] === hex) return;
+      const next = [hex, ...prev.filter((c) => c.toLowerCase() !== hex)].slice(0, 8);
+      get().updateSettings({ recentColors: next });
+    },
+
     resetKeybindings() {
       get().updateSettings({ keybindings: { ...DEFAULT_KEYBINDINGS } });
     },
@@ -645,6 +667,11 @@ export const useSlateStore = create<SlateState>((set, get) => {
     },
 
     setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
+    setZenMode: (zenMode) => set({ zenMode, ...(zenMode ? { sidebarOpen: false, findOpen: false } : {}) }),
+    toggleZenMode: () => {
+      const next = !get().zenMode;
+      set({ zenMode: next, ...(next ? { sidebarOpen: false, findOpen: false } : {}) });
+    },
     setLinkModalOpen: (linkModalOpen) => set({ linkModalOpen }),
     setAppPickerOpen: (appPickerOpen) => set({ appPickerOpen }),
     setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
@@ -1018,18 +1045,14 @@ export const useSlateStore = create<SlateState>((set, get) => {
     cloneSelectionForAltDrag: () => {
       const s = get();
       const idSet = new Set(s.selectedIds);
+      const subtree = collectSectionSubtree(s.selectedIds, s.nodes, s.edges);
       const payload: ClipboardPayload = {
-        nodes: s.nodes.filter((n) => idSet.has(n.id) && !n.locked).map((n) => ({ ...n })),
+        nodes: s.nodes.filter((n) => subtree.nodeIds.has(n.id) && !n.locked).map((n) => ({ ...n })),
         strokes: s.strokes
           .filter((st) => idSet.has(st.id) && !st.locked)
           .map((st) => ({ ...st, points: [...st.points] })),
         edges: s.edges
-          .filter(
-            (e) =>
-              !e.locked &&
-              (idSet.has(e.id) ||
-                (e.fromNode && idSet.has(e.fromNode) && e.toNode && idSet.has(e.toNode))),
-          )
+          .filter((e) => !e.locked && subtree.edgeIds.has(e.id))
           .map((e) => ({ ...e })),
       };
       if (payload.nodes.length === 0 && payload.strokes.length === 0) return s.selectedIds;
@@ -1051,17 +1074,13 @@ export const useSlateStore = create<SlateState>((set, get) => {
       const idSet = new Set(s.selectedIds);
       if (idSet.size === 0) return false;
 
-      const nodes = s.nodes.filter((n) => idSet.has(n.id)).map((n) => ({ ...n }));
+      const subtree = collectSectionSubtree(s.selectedIds, s.nodes, s.edges);
+      const nodes = s.nodes.filter((n) => subtree.nodeIds.has(n.id)).map((n) => ({ ...n }));
       const strokes = s.strokes
         .filter((st) => idSet.has(st.id))
         .map((st) => ({ ...st, points: [...st.points] }));
-      const nodeIds = new Set(nodes.map((n) => n.id));
       const edges = s.edges
-        .filter(
-          (e) =>
-            idSet.has(e.id) ||
-            (e.fromNode && nodeIds.has(e.fromNode) && e.toNode && nodeIds.has(e.toNode)),
-        )
+        .filter((e) => subtree.edgeIds.has(e.id))
         .map((e) => ({
           ...e,
           fromPoint: e.fromPoint ? ([...e.fromPoint] as [number, number]) : undefined,
@@ -1193,6 +1212,40 @@ export const useSlateStore = create<SlateState>((set, get) => {
       }));
       scheduleSave();
       get().showToast('Tidied up selection');
+    },
+
+    matchSelectedSize: (mode) => {
+      const s = get();
+      const nodeMap = new Map(s.nodes.map((n) => [n.id, n]));
+      // Preserve selection order so the primary (first) selected item is the reference size
+      const targets = s.selectedIds
+        .map((id) => nodeMap.get(id))
+        .filter((n): n is CanvasNode => Boolean(n && !n.locked));
+      if (targets.length < 2) return;
+      const patches = matchNodesSize(targets, mode);
+      if (patches.size === 0) return;
+      get().pushHistory();
+      set((st) => ({
+        nodes: st.nodes.map((n) => {
+          const p = patches.get(n.id);
+          return p ? { ...n, ...p } : n;
+        }),
+      }));
+      scheduleSave();
+      const label = mode === 'width' ? 'Matched width' : mode === 'height' ? 'Matched height' : 'Matched size';
+      get().showToast(label);
+    },
+
+    cycleSelection: (reverse = false) => {
+      const s = get();
+      const nextId = getNextCycleSelectionId(s.nodes, s.selectedIds, reverse);
+      if (!nextId) return;
+      set({
+        selectedIds: [nextId],
+        editingNodeId: null,
+        editingEdgeId: null,
+        contextMenu: null,
+      });
     },
 
     quickFlowSpawn: (sourceId, side) => {
@@ -1469,14 +1522,10 @@ export const useSlateStore = create<SlateState>((set, get) => {
     duplicateSelected: () => {
       const s = get();
       const idSet = new Set(s.selectedIds);
-      const selNodes = s.nodes.filter((n) => idSet.has(n.id));
+      const subtree = collectSectionSubtree(s.selectedIds, s.nodes, s.edges);
+      const selNodes = s.nodes.filter((n) => subtree.nodeIds.has(n.id));
       const selStrokes = s.strokes.filter((st) => idSet.has(st.id));
-      const selNodeIds = new Set(selNodes.map((n) => n.id));
-      const selEdges = s.edges.filter(
-        (e) =>
-          idSet.has(e.id) ||
-          (e.fromNode && selNodeIds.has(e.fromNode) && e.toNode && selNodeIds.has(e.toNode)),
-      );
+      const selEdges = s.edges.filter((e) => subtree.edgeIds.has(e.id));
       if (selNodes.length === 0 && selStrokes.length === 0 && selEdges.length === 0) return;
 
       // Power Duplicate: reuse user's exact (dx, dy) if they moved/nudged since last duplicate
