@@ -99,6 +99,8 @@ pub struct SavedAsset {
     pub relative_path: String,
     pub absolute_path: String,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -506,6 +508,7 @@ fn save_image_asset_in(base: &Path, base64_data: &str, ext: &str) -> Result<Save
         relative_path: format!("assets/{filename}"),
         absolute_path: abs.to_string_lossy().to_string(),
         name: filename,
+        source_path: None,
     })
 }
 
@@ -529,6 +532,7 @@ fn import_image_file_in(base: &Path, source_path: &str) -> Result<SavedAsset, St
         relative_path: format!("assets/{filename}"),
         absolute_path: dest.to_string_lossy().to_string(),
         name: orig_name,
+        source_path: Some(src.to_string_lossy().to_string()),
     })
 }
 
@@ -1317,6 +1321,7 @@ fn extract_app_icon(path: String) -> Result<Option<SavedAsset>, String> {
             relative_path: rel,
             absolute_path: dest.to_string_lossy().to_string(),
             name: file_name,
+            source_path: None,
         }));
     }
 
@@ -1328,6 +1333,7 @@ fn extract_app_icon(path: String) -> Result<Option<SavedAsset>, String> {
                 relative_path: rel,
                 absolute_path: dest.to_string_lossy().to_string(),
                 name: file_name,
+                source_path: None,
             }));
         }
     }

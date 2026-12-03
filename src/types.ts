@@ -91,6 +91,7 @@ export interface CanvasNode {
 
   // JSON Canvas / file / link / board / app fields
   file?: string;
+  sourcePath?: string;
   url?: string;
   label?: string;
   isDir?: boolean;
@@ -206,6 +207,7 @@ export interface SavedAsset {
   relativePath: string;
   absolutePath: string;
   name: string;
+  sourcePath?: string;
 }
 
 export interface LocalPathInfo {

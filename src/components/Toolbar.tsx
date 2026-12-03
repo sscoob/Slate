@@ -447,6 +447,7 @@ export const Toolbar: React.FC = () => {
           width: dims.width,
           height: dims.height,
           file: a.relativePath,
+          sourcePath: a.sourcePath,
           label: a.name,
         });
         if (i === 0) pulseNode(id);
