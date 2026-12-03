@@ -397,3 +397,25 @@ test('V10: Shift straight lines, Section subtree duplication, Tab cycle & Hex co
   assert.equal(normalizeHexColor('38BDF8'), '#38bdf8');
   assert.equal(normalizeHexColor('invalid'), null);
 });
+
+test('V10 polish: smooth diagonal corner scaling has zero discontinuity & keepRatio snap preserves exact aspect', () => {
+  const snap = { x: 100, y: 100, width: 200, height: 100, rotation: 0 };
+  // Crossing the 45-degree diagonal smoothly produces monotonic width/height with zero jump
+  const r1 = computeAnchoredResize(snap, 'se', { x: 380, y: 239 }, { mode: 'box', keepRatio: true });
+  const r2 = computeAnchoredResize(snap, 'se', { x: 380, y: 241 }, { mode: 'box', keepRatio: true });
+  assert.ok(Math.abs(r2.width - r1.width) <= 2);
+  assert.ok(Math.abs(r2.height - r1.height) <= 2);
+  assertClose(r2.width / r2.height, 2.0, 0.03);
+
+  // Aspect-ratio locked resize snap derives the other dimension instead of distorting the image
+  const sib: CanvasNode = { id: 'sib', type: 'rect', x: 500, y: 100, width: 100, height: 100 };
+  const snapped = computeResizeSnap(
+    { x: 100, y: 100, width: 396, height: 198 },
+    'se',
+    [sib],
+    8,
+    { keepRatio: true },
+  );
+  assert.equal(snapped.box.width, 400);
+  assert.equal(snapped.box.height, 200);
+});

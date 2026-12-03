@@ -221,7 +221,7 @@ body,
   gap: 6px;
   flex-wrap: wrap;
   justify-content: center;
-  max-width: calc(100vw - 28px);
+  max-width: calc((100vw - var(--sidebar-offset) * var(--ui-scale) - 28px) / var(--ui-scale));
 }
 
 .font-size-stepper {
@@ -1455,7 +1455,15 @@ body,
   color: var(--text);
   padding: 6px 12px 6px 10px;
   gap: 8px;
+  max-width: 190px;
   transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+.board-pill-btn .board-title {
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .board-pill-btn:hover {
@@ -1474,37 +1482,35 @@ body,
 
 .main-toolbar {
   align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
   gap: 3px;
   padding: 5px 6px;
   max-width: calc((100vw - var(--sidebar-offset) * var(--ui-scale) - 28px) / var(--ui-scale));
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.main-toolbar::-webkit-scrollbar {
-  display: none;
+  overflow: visible;
 }
 
 .tool-group {
   position: relative;
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 3px;
-  flex-shrink: 0;
+  max-width: 100%;
 }
 
 .tool-active-pill {
   position: absolute;
   top: 0;
-  bottom: 0;
   left: 0;
   border-radius: 8px;
   background: var(--accent-bg);
   border: 1px solid rgba(56, 189, 248, 0.3);
   pointer-events: none;
   z-index: 0;
-  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), width 200ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform, width;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), width 200ms cubic-bezier(0.22, 1, 0.36, 1), height 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, width, height;
 }
 
 .main-toolbar .tool-btn {

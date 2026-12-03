@@ -337,12 +337,16 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       let finalCardScale = res.cardScale;
 
       if (snapOthers.length > 0) {
+        const isCornerHandle =
+          sess.handle === 'nw' || sess.handle === 'ne' || sess.handle === 'se' || sess.handle === 'sw';
+        const lockRatioForSnap =
+          keepRatio || (isCornerHandle && (mode === 'text' || mode === 'card' || mode === 'app'));
         const snapped = computeResizeSnap(
           { x: finalX, y: finalY, width: finalW, height: finalH },
           sess.handle,
           snapOthers,
           snapThreshold,
-          { fromCenter: ev.altKey, keepRatio, minWidth: minW, minHeight: minH },
+          { fromCenter: ev.altKey, keepRatio: lockRatioForSnap, minWidth: minW, minHeight: minH },
         );
         guides = snapped.guides;
         dimMatches = snapped.dimMatches;
@@ -356,11 +360,26 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
           } else if (mode === 'card' || mode === 'app') {
             const baseH = n.type === 'file' ? 122 : 114;
             finalCardScale = Math.max(0.35, Number((finalH / baseH).toFixed(3)));
-          } else if (mode === 'text' && finalFont !== undefined) {
-            const r = finalW / Math.max(1, res.width);
-            if (Math.abs(r - 1) > 0.002 && (sess.handle === 'nw' || sess.handle === 'ne' || sess.handle === 'se' || sess.handle === 'sw')) {
-              finalFont = Math.max(8, Number((finalFont * r).toFixed(1)));
+          } else if (mode === 'text') {
+            if (isCornerHandle && finalFont !== undefined) {
+              const r = finalW / Math.max(1, res.width);
+              finalFont = Math.max(8, Number((finalFont * r).toFixed(2)));
             }
+            const nextH = measureTightTextHeight(
+              applyTextCase(n.text || '', n.textCase),
+              finalW + 1,
+              finalFont ?? (n.fontSize || 16),
+              FONT_FAMILIES[n.fontFamily || 'sans'].css,
+              n.lineHeight || 1.4,
+              n.letterSpacing || 0,
+              Boolean(n.hasBackground),
+              n.fontWeight,
+              n.fontStyle,
+            );
+            if (sess.handle === 'nw' || sess.handle === 'ne') {
+              finalY = Number((sess.snap.y + sess.snap.height - nextH).toFixed(2));
+            }
+            finalH = nextH;
           }
         }
       }
