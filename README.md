@@ -10,12 +10,18 @@
 
 ---
 
+## Download (Windows)
+
+Grab the latest Windows installer (`Slate_9.0.0_x64-setup.exe`) from [**GitHub Releases**](https://github.com/sscoob/Slate/releases/latest).
+
 ## Features
 
-- **Local-First JSON Canvas Storage:** Boards are stored as clean `.canvas` JSON files (with linked `assets/` and `settings.json`) in `%USERPROFILE%\Documents\Slate\` — human-readable, portable, and compatible with external tools.
+- **Fast at Scale & Zero-Flash Boot:** Spatial viewport culling renders only visible nodes, strokes, and edges (plus a 220px prefetch margin) to keep pan/zoom smooth and memory lean; zero-flash dark boot with Windows immersive dark titlebar, HiDPI multi-monitor DPR scaling, and automatic restore of window geometry, last board, and per-board camera state.
+- **Local-First JSON Canvas Storage & Data Safety:** Boards live as clean `.canvas` JSON files (with `assets/` and `settings.json`) in `%USERPROFILE%\Documents\Slate\`. Includes `.trash/` soft-delete with 6s Undo toast, rolling 3-revision `.backups/`, sidebar board pinning & duplication, lazy broken-path detection (`Missing` badge + 1-click Relink), and safe `Clean Unused Assets` in Settings.
 - **Zero-Jitter Pointer-Driven Transform Engine:** Deterministic anchored corner/edge resizing and center-locked rotation across plain text, shapes, images, file/folder/link cards, freehand drawings, and multi-select groups — with magnetic angle snapping (`0°`, `45°`, `90°`, `135°`, `180°`; `Shift` for `15°`; `Alt` for free).
-- **Canva-Style Rich Text & Smart Shapes:** 4 corner handles scale font size proportionally; left/right edge pills reflow wrap width with tight-hugging bounds; inline editing on rotated items, presets (`Heading`, `Subheading`, `Body`), bulleted/numbered list continuation, case cycling, line-height & letter-spacing controls, and optional background pills.
-- **Smart Connectors & Quick Flow:** Straight, curved, and elbow arrows glued accurately to rotated node edges, plus one-click Quick Flow spawning and live alignment/spacing guides.
+- **Canva-Style Rich Text & Smart Shapes:** 4 corner handles scale font size proportionally; left/right edge pills reflow wrap width with tight-hugging bounds; inline editing on rotated items (`Ctrl+Enter` commit, `Ctrl+Shift+V` plain paste, `Tab`/`Shift+Tab` list indent), presets (`Heading`, `Subheading`, `Body`), case cycling, line-height & letter-spacing controls, and optional background pills.
+- **Smart Connectors & Quick Flow:** Straight, curved, and elbow arrows glued accurately to rotated node edges, draggable midpoint bend handle (double-click to reset), one-click **Swap Direction**, Quick Flow spawning, Section **Fit to Contents**, and live alignment/spacing guides.
+- **In-Board Find, Native Explorer Paste & Eyedropper:** `Ctrl+F` floating find bar with on-canvas highlights and `Enter`/`Shift+Enter` camera gliding; `Ctrl+C` -> `Ctrl+V` files/folders/images/apps straight from Windows Explorer (`CF_HDROP` or raw paths); tactile drag-over drop halo; native `EyeDropper` color sampling in pickers.
 - **File, Folder, Web, Board & App Launcher Cards:** Insert local files, folders, web/board links, or launchable Windows apps (`.exe`/`.lnk`/`.bat`/`.cmd`/`.url` via searchable Start Menu picker or drag-and-drop) with real high-res Win32 native icon extraction and compact Tile or Card modes.
 - **Unrestricted Scaling & Group-Aware Layout:** Scale text, cards, app launchers, shapes, images, and strokes to any size on the infinite canvas; align, distribute, tidy up, and bulk-format grouped/multi-selected items, or double-click to drill into a group child.
 - **Selectable Freehand Drawings:** Pen and highlighter strokes are first-class selectable, hoverable, resizable, rotatable, and multi-draggable objects.
@@ -35,7 +41,7 @@
 | Select / Pan | `V` (or hold `Space`) |
 | Shapes / Pen / Highlighter / Eraser | `S` / `P` / `M` / `E` |
 | Plain Text / Smart Arrow | `T` / `A` |
-| Command Palette | `Ctrl+K` |
+| Command Palette / Find on Board | `Ctrl+K` / `Ctrl+F` |
 | Undo / Redo | `Ctrl+Z` / `Ctrl+Y` |
 | Duplicate / Delete | `Ctrl+D` / `Del` |
 | Copy / Paste Style | `Ctrl+Alt+C` / `Ctrl+Alt+V` |
