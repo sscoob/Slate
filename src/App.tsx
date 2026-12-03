@@ -58,6 +58,7 @@ async function placeLocalPathsAt(paths: string[], wx: number, wy: number) {
           width: dims.width,
           height: dims.height,
           file: saved.relativePath,
+          sourcePath: saved.sourcePath || info.path,
           label: info.name,
         });
         if (i === 0) state.pulseNode(id);

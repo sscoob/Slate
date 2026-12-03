@@ -76,6 +76,9 @@ export const ContextMenu: React.FC = () => {
   const targetSectionNode = menu.targetId
     ? nodes.find((n) => n.id === menu.targetId && n.type === 'section')
     : undefined;
+  const targetImageNode = menu.targetId
+    ? nodes.find((n) => n.id === menu.targetId && n.type === 'image')
+    : undefined;
 
   const insertImageHere = async () => {
     close();
@@ -93,6 +96,7 @@ export const ContextMenu: React.FC = () => {
           width: dims.width,
           height: dims.height,
           file: a.relativePath,
+          sourcePath: a.sourcePath,
           label: a.name,
         });
       }
@@ -160,6 +164,33 @@ export const ContextMenu: React.FC = () => {
     >
       {menu.targetId ? (
         <>
+          {targetImageNode && (
+            <>
+              <button
+                onClick={async () => {
+                  close();
+                  const src = targetImageNode.sourcePath;
+                  if (!src) {
+                    showToast('File not found');
+                    return;
+                  }
+                  try {
+                    const missing = await ipc.checkPathsExist([src]);
+                    if (missing.includes(src)) {
+                      showToast('File not found');
+                      return;
+                    }
+                    await ipc.revealInExplorer(src);
+                  } catch {
+                    showToast('File not found');
+                  }
+                }}
+              >
+                <FolderOpen size={14} /> Show File Location
+              </button>
+              <div className="menu-sep" />
+            </>
+          )}
           {targetSectionNode && (
             <>
               <button
