@@ -2,7 +2,7 @@ import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { availableMonitors, getCurrentWindow } from '@tauri-apps/api/window';
 import { AppPickerModal, spawnAppNodeAt } from './components/AppPickerModal';
 import { CanvasStage, getLastCursorWorld } from './components/CanvasStage';
 import { CommandPalette } from './components/CommandPalette';
@@ -124,7 +124,23 @@ export const App: React.FC = () => {
           const ws = useSlateStore.getState().settings.windowState;
           if (ws && ws.width >= 800 && ws.height >= 600) {
             await win.setSize(new PhysicalSize(ws.width, ws.height));
-            if (ws.x >= -100 && ws.y >= -100 && ws.x < 6000 && ws.y < 4000) {
+            const monitors = await availableMonitors().catch(() => []);
+            const onConnectedMonitor =
+              monitors.length === 0
+                ? ws.x >= -100 && ws.y >= -100 && ws.x < 6000 && ws.y < 4000
+                : monitors.some((m) => {
+                    const mx = m.position.x;
+                    const my = m.position.y;
+                    const mw = m.size.width;
+                    const mh = m.size.height;
+                    return (
+                      ws.x + ws.width > mx + 80 &&
+                      ws.x < mx + mw - 80 &&
+                      ws.y + ws.height > my + 60 &&
+                      ws.y < my + mh - 60
+                    );
+                  });
+            if (onConnectedMonitor) {
               await win.setPosition(new PhysicalPosition(ws.x, ws.y));
             }
             if (ws.maximized) {

@@ -527,6 +527,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
 
+    useSlateStore.getState().setContextMenu(null);
     pushHistory();
     const vp = useSlateStore.getState().viewport;
     sessionRef.current = {

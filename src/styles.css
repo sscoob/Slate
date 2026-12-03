@@ -2106,6 +2106,68 @@ body,
   gap: 5px;
 }
 
+/* V10.1 Craft & Visual Refinement: crisp font smoothing, tabular readouts, calm scrollbars, focus rings */
+body {
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.zoom-readout,
+.find-count,
+.resize-dim-pill,
+.dim-match-pill,
+.degree-pill,
+.spacing-val {
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar-list,
+.settings-v7-content,
+.palette-list,
+.shortcuts-grid,
+.inline-node-editor {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
+}
+
+.sidebar-list::-webkit-scrollbar,
+.settings-v7-content::-webkit-scrollbar,
+.palette-list::-webkit-scrollbar,
+.shortcuts-grid::-webkit-scrollbar,
+.inline-node-editor::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.sidebar-list::-webkit-scrollbar-thumb,
+.settings-v7-content::-webkit-scrollbar-thumb,
+.palette-list::-webkit-scrollbar-thumb,
+.shortcuts-grid::-webkit-scrollbar-thumb,
+.inline-node-editor::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.26);
+  border-radius: 999px;
+}
+
+.sidebar-list::-webkit-scrollbar-thumb:hover,
+.settings-v7-content::-webkit-scrollbar-thumb:hover,
+.palette-list::-webkit-scrollbar-thumb:hover,
+.shortcuts-grid::-webkit-scrollbar-thumb:hover,
+.inline-node-editor::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}
+
+.icon-btn:focus-visible,
+.mini-icon-btn:focus-visible,
+.mini-pill-btn:focus-visible,
+.board-pill-btn:focus-visible,
+.board-row:focus-visible,
+.settings-nav-item:focus-visible,
+.btn-primary:focus-visible,
+.btn-secondary:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 1px;
+}
+
 /* Respect Reduced Motion (Settings toggle + OS preference) */
 [data-reduced-motion='true'] *,
 [data-reduced-motion='true'] *::before,

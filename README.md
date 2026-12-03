@@ -12,7 +12,7 @@
 
 ## Download (Windows)
 
-Grab the latest Windows installer (`Slate_10.0.0_x64-setup.exe`) from [**GitHub Releases**](https://github.com/sscoob/Slate/releases/latest).
+Grab the latest Windows installer (`Slate_10.1.0_x64-setup.exe`) from [**GitHub Releases**](https://github.com/sscoob/Slate/releases/latest).
 
 ## Features
 
