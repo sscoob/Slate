@@ -620,73 +620,124 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Unified Smart Paste (OS image/URL/plain text + internal Slate objects across boards)
+  // Unified Smart Paste (OS image/URL/plain text + Explorer CF_HDROP + internal Slate objects)
   useEffect(() => {
     const onPaste = async (e: ClipboardEvent) => {
       if (isTypingTarget(e.target)) return;
       const state = useSlateStore.getState();
-      if (state.settingsOpen || state.linkModalOpen || state.exportModalOpen) return;
+      if (
+        state.settingsOpen ||
+        state.linkModalOpen ||
+        state.appPickerOpen ||
+        state.exportModalOpen ||
+        state.commandPaletteOpen ||
+        state.shortcutsOpen
+      ) {
+        return;
+      }
 
-      const items = e.clipboardData?.items;
+      // CRITICAL: Snapshot e.clipboardData SYNCHRONOUSLY before any `await`!
+      // Chromium/WebView2 clears DataTransfer items as soon as the event handler yields.
+      const pastedImages: { blob: Blob; ext: string }[] = [];
+      const cd = e.clipboardData;
+      if (cd?.items) {
+        for (const item of Array.from(cd.items)) {
+          if (item.type.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (file) {
+              pastedImages.push({ blob: file, ext: item.type.split('/')[1] || 'png' });
+            }
+          }
+        }
+      }
+      if (pastedImages.length === 0 && cd?.files) {
+        for (const file of Array.from(cd.files)) {
+          if (file.type.startsWith('image/')) {
+            pastedImages.push({ blob: file, ext: file.type.split('/')[1] || 'png' });
+          }
+        }
+      }
+      const text = cd?.getData('text/plain')?.trim() || '';
+
+      e.preventDefault();
+
       const cursor = getLastCursorWorld();
       const vp = state.viewport;
       const cx = cursor ? cursor.x : (window.innerWidth / 2 - vp.x) / vp.scale;
       const cy = cursor ? cursor.y : (window.innerHeight / 2 - vp.y) / vp.scale;
 
-      // 0. Native Windows Explorer CF_HDROP file/folder/image/app paste
+      // 0. Native Windows Explorer CF_HDROP file/folder/image/app paste (preserves sourcePath)
       try {
         const clipPaths = await ipc.readClipboardFilePaths();
         if (clipPaths.length > 0) {
-          e.preventDefault();
           await placeLocalPathsAt(clipPaths, cx, cy);
           return;
         }
       } catch {
-        // Fall back to standard clipboard items
+        // Fall back to captured clipboard items
       }
 
-      // 1. OS clipboard image (screenshots, copied images) always wins if present
-      if (items) {
-        for (const item of Array.from(items)) {
-          if (item.type.startsWith('image/')) {
-            e.preventDefault();
-            const blob = item.getAsFile();
-            if (!blob) continue;
-            try {
-              const dataUrl = await readBlobAsBase64(blob);
-              const ext = item.type.split('/')[1] || 'png';
-              const saved = await ipc.saveImageAsset(dataUrl, ext);
-              const dims = await measureDataUrl(dataUrl);
-              state.addNode({
-                id: makeId('img'),
-                type: 'image',
-                x: Math.round(cx - dims.width / 2),
-                y: Math.round(cy - dims.height / 2),
-                width: dims.width,
-                height: dims.height,
-                file: saved.relativePath,
-                label: saved.name,
-              });
-              state.showToast('Pasted image saved to Slate assets');
-            } catch (err) {
-              state.showToast(`Paste failed: ${String(err)}`);
+      // 1. OS clipboard image (Snipping Tool, browser Copy Image, etc.)
+      let imagesToInsert = pastedImages;
+      if (imagesToInsert.length === 0 && !text && navigator.clipboard?.read) {
+        try {
+          const clipItems = await navigator.clipboard.read();
+          for (const ci of clipItems) {
+            const imgType = ci.types.find((t) => t.startsWith('image/'));
+            if (imgType) {
+              const blob = await ci.getType(imgType);
+              imagesToInsert.push({ blob, ext: imgType.split('/')[1] || 'png' });
             }
-            return;
           }
+        } catch {
+          // Clipboard read permission denied or unsupported
         }
       }
 
+      if (imagesToInsert.length > 0) {
+        try {
+          const newIds: string[] = [];
+          for (let i = 0; i < imagesToInsert.length; i++) {
+            const { blob, ext } = imagesToInsert[i];
+            const dataUrl = await readBlobAsBase64(blob);
+            const saved = await ipc.saveImageAsset(dataUrl, ext);
+            const dims = await measureDataUrl(dataUrl);
+            const id = makeId('img');
+            state.addNode({
+              id,
+              type: 'image',
+              x: Math.round(cx - dims.width / 2 + i * 24),
+              y: Math.round(cy - dims.height / 2 + i * 24),
+              width: dims.width,
+              height: dims.height,
+              file: saved.relativePath,
+              label: saved.name,
+            });
+            newIds.push(id);
+          }
+          if (newIds.length > 0) {
+            state.setSelectedIds(newIds);
+            state.pulseNode(newIds[0]);
+          }
+          state.showToast(
+            newIds.length > 1
+              ? `Pasted ${newIds.length} images to Slate`
+              : 'Pasted image saved to Slate assets',
+          );
+        } catch (err) {
+          state.showToast(`Paste failed: ${String(err)}`);
+        }
+        return;
+      }
+
       // 2. Internal Slate clipboard (when latest copy was from Slate, or OS clipboard is empty)
-      const text = e.clipboardData?.getData('text/plain')?.trim() || '';
       if (state.clipboard && (!text || text === '__SLATE_V3__')) {
-        e.preventDefault();
         state.pasteFromInternalClipboard(cursor);
         return;
       }
 
-      // 3. External OS text / URL
+      // 3. External OS text / URL / local path
       if (!text) return;
-      e.preventDefault();
 
       if (text.startsWith('https://') || text.startsWith('http://')) {
         state.addNode({

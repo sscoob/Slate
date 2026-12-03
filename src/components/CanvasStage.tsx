@@ -1991,18 +1991,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                         align="center"
                         verticalAlign="middle"
                       />
-                      <Text
-                        x={pad + badgeW + 10 * sc}
-                        y={pad + 2 * sc}
-                        width={Math.max(40, node.width - (pad * 2 + badgeW + 10 * sc))}
-                        height={22 * sc}
-                        text={node.label || node.file || 'Local File'}
-                        fill="#f8fafc"
-                        fontSize={14 * sc}
-                        fontStyle="bold"
-                        ellipsis
-                        wrap="none"
-                      />
+                      {!isEditing && (
+                        <Text
+                          x={pad + badgeW + 10 * sc}
+                          y={pad + 2 * sc}
+                          width={Math.max(40, node.width - (pad * 2 + badgeW + 10 * sc))}
+                          height={22 * sc}
+                          text={node.label || node.file || 'Local File'}
+                          fill="#f8fafc"
+                          fontSize={14 * sc}
+                          fontStyle="bold"
+                          ellipsis
+                          wrap="none"
+                        />
+                      )}
                       <Text
                         x={pad}
                         y={46 * sc}
@@ -2112,18 +2114,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                         align="center"
                         verticalAlign="middle"
                       />
-                      <Text
-                        x={pad + badgeW + 10 * sc}
-                        y={pad + 2 * sc}
-                        width={Math.max(40, node.width - (pad * 2 + badgeW + 10 * sc))}
-                        height={20 * sc}
-                        text={node.label || 'Web Link'}
-                        fill="#f1f5f9"
-                        fontSize={13.5 * sc}
-                        fontStyle="bold"
-                        ellipsis
-                        wrap="none"
-                      />
+                      {!isEditing && (
+                        <Text
+                          x={pad + badgeW + 10 * sc}
+                          y={pad + 2 * sc}
+                          width={Math.max(40, node.width - (pad * 2 + badgeW + 10 * sc))}
+                          height={20 * sc}
+                          text={node.label || 'Web Link'}
+                          fill="#f1f5f9"
+                          fontSize={13.5 * sc}
+                          fontStyle="bold"
+                          ellipsis
+                          wrap="none"
+                        />
+                      )}
                       <Text
                         x={pad}
                         y={44 * sc}
@@ -2203,18 +2207,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                         align="center"
                         verticalAlign="middle"
                       />
-                      <Text
-                        x={pad + badgeW + 10 * sc}
-                        y={pad + 2 * sc}
-                        width={Math.max(40, node.width - (pad * 2 + badgeW + 10 * sc))}
-                        height={20 * sc}
-                        text={node.label || node.boardTarget || 'Board'}
-                        fill="#f5f3ff"
-                        fontSize={14 * sc}
-                        fontStyle="bold"
-                        ellipsis
-                        wrap="none"
-                      />
+                      {!isEditing && (
+                        <Text
+                          x={pad + badgeW + 10 * sc}
+                          y={pad + 2 * sc}
+                          width={Math.max(40, node.width - (pad * 2 + badgeW + 10 * sc))}
+                          height={20 * sc}
+                          text={node.label || node.boardTarget || 'Board'}
+                          fill="#f5f3ff"
+                          fontSize={14 * sc}
+                          fontStyle="bold"
+                          ellipsis
+                          wrap="none"
+                        />
+                      )}
                       <Text
                         x={pad}
                         y={44 * sc}
@@ -2855,6 +2861,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
           : null;
         const padX = isPlainText ? (editingNode.hasBackground ? 12 : 4) : 12;
         const padY = isPlainText ? (editingNode.hasBackground ? 10 : 4) : 10;
+        const labelCardBadgeW = editingNode.type === 'link' ? 46 * sc : 54 * sc;
+        const labelCardX = 14 * sc + labelCardBadgeW + 10 * sc;
         const localStart = isSection
           ? localToWorld(editingNode.x, editingNode.y, editingNode.rotation || 0, 16, -11)
           : appTileL
@@ -2862,7 +2870,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
             : appCardL
               ? localToWorld(editingNode.x, editingNode.y, editingNode.rotation || 0, appCardL.textX, appCardL.titleY)
               : isLabelCard
-                ? localToWorld(editingNode.x, editingNode.y, editingNode.rotation || 0, 14 * sc, 34 * sc)
+                ? localToWorld(editingNode.x, editingNode.y, editingNode.rotation || 0, labelCardX, 16 * sc)
                 : localToWorld(editingNode.x, editingNode.y, editingNode.rotation || 0, padX, padY);
         const left = localStart.x * viewport.scale + viewport.x;
         const top = localStart.y * viewport.scale + viewport.y;
@@ -2873,7 +2881,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
             : appCardL
               ? Math.max(80, appCardL.textW * viewport.scale)
               : isLabelCard
-                ? Math.max(80, (editingNode.width - 28 * sc) * viewport.scale)
+                ? Math.max(60, (editingNode.width - labelCardX - 14 * sc) * viewport.scale)
                 : Math.max(40, (editingNode.width - padX * 2) * viewport.scale);
         const height = isSection || isLabelOnly
           ? Math.max(22, (appTileL ? appTileL.labelH : 24) * viewport.scale)

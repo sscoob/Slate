@@ -882,6 +882,8 @@ export const useSlateStore = create<SlateState>((set, get) => {
         selectedIds: [],
         editingNodeId: null,
         editingEdgeId: null,
+        croppingNodeId: null,
+        drilledGroupNodeId: null,
       });
       scheduleSave();
     },
@@ -900,6 +902,8 @@ export const useSlateStore = create<SlateState>((set, get) => {
         selectedIds: [],
         editingNodeId: null,
         editingEdgeId: null,
+        croppingNodeId: null,
+        drilledGroupNodeId: null,
       });
       scheduleSave();
     },

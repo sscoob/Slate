@@ -801,8 +801,9 @@ fn reveal_in_explorer(path: String) -> Result<(), String> {
     let validated = validate_local_path(&path)?;
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         Command::new("explorer.exe")
-            .arg(format!("/select,{}", validated.to_string_lossy()))
+            .raw_arg(format!("/select,\"{}\"", validated.to_string_lossy()))
             .spawn()
             .map_err(|e| format!("Failed to launch Explorer: {e}"))?;
         Ok(())
