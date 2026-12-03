@@ -260,8 +260,9 @@ export const Toolbar: React.FC = () => {
   const toolBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const boardPillRef = useRef<HTMLButtonElement | null>(null);
   const topCenterRef = useRef<HTMLDivElement | null>(null);
-  const [pillGeom, setPillGeom] = useState<{ left: number; width: number } | null>(null);
+  const [pillGeom, setPillGeom] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const [toolbarNudgeX, setToolbarNudgeX] = useState(0);
+  const [toolbarMaxW, setToolbarMaxW] = useState<number | null>(null);
   const toolbarNudgeRef = useRef(0);
 
   const tool = useSlateStore((s) => s.tool);
@@ -369,48 +370,64 @@ export const Toolbar: React.FC = () => {
   };
 
   useLayoutEffect(() => {
-    const groupEl = toolGroupRef.current;
     const btnEl = toolBtnRefs.current[tool];
-    if (!groupEl || !btnEl) return;
-    const gRect = groupEl.getBoundingClientRect();
-    const bRect = btnEl.getBoundingClientRect();
-    const scale = settings.uiScale || 1;
-    setPillGeom({
-      left: (bRect.left - gRect.left) / scale,
-      width: bRect.width / scale,
-    });
-  }, [tool, showKbd, settings.uiScale, kb]);
+    if (!btnEl) return;
+    const measure = () => {
+      setPillGeom({
+        left: btnEl.offsetLeft,
+        top: btnEl.offsetTop,
+        width: btnEl.offsetWidth,
+        height: btnEl.offsetHeight,
+      });
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [tool, showKbd, settings.uiScale, kb, toolbarMaxW]);
 
   // Prevent Top-Left Board Pill from colliding with Top-Center Toolbar at high UI Scale or narrow widths
   useLayoutEffect(() => {
     const computeNudge = () => {
+      const scale = settings.uiScale || 1;
       if (sidebarOpen) {
         if (toolbarNudgeRef.current !== 0) {
           toolbarNudgeRef.current = 0;
           setToolbarNudgeX(0);
         }
+        setToolbarMaxW(null);
         return;
       }
       const leftEl = boardPillRef.current;
       const centerEl = topCenterRef.current;
       if (!leftEl || !centerEl) return;
-      const scale = settings.uiScale || 1;
       const curNudge = toolbarNudgeRef.current;
       const lRect = leftEl.getBoundingClientRect();
       const cRect = centerEl.getBoundingClientRect();
       const naturalLeft = cRect.left - curNudge * scale;
       const naturalRight = cRect.right - curNudge * scale;
       const minClearLeft = lRect.right + 12;
+      const availViewportPx = Math.max(220, window.innerWidth - minClearLeft - 14);
+      const availUnscaled = Math.floor(availViewportPx / scale);
+
       let nextNudge = 0;
+      let nextMaxW: number | null = null;
       if (naturalLeft < minClearLeft) {
         const needed = (minClearLeft - naturalLeft) / scale;
         const maxRightRoom = Math.max(0, (window.innerWidth - 14 - naturalRight) / scale);
         nextNudge = Math.round(Math.min(needed, maxRightRoom));
+        if (needed > maxRightRoom + 1) {
+          // Toolbar is wider than remaining space right of board pill: clamp width so it wraps cleanly
+          nextMaxW = availUnscaled;
+          // Re-center inside the space to the right of the board pill
+          const targetCenterScreen = minClearLeft + availViewportPx / 2;
+          nextNudge = Math.round((targetCenterScreen - window.innerWidth / 2) / scale);
+        }
       }
       if (Math.abs(nextNudge - curNudge) >= 1) {
         toolbarNudgeRef.current = nextNudge;
         setToolbarNudgeX(nextNudge);
       }
+      setToolbarMaxW((prev) => (prev === nextMaxW ? prev : nextMaxW));
     };
     computeNudge();
     window.addEventListener('resize', computeNudge);
@@ -629,20 +646,25 @@ export const Toolbar: React.FC = () => {
       <div
         ref={topCenterRef}
         className="floating-stack top-center"
-        style={
-          toolbarNudgeX > 0
+        style={{
+          ...(toolbarNudgeX !== 0
             ? { transform: `translateX(calc(-50% + ${Math.round(toolbarNudgeX)}px))` }
-            : undefined
-        }
+            : {}),
+          ...(toolbarMaxW !== null ? { maxWidth: toolbarMaxW } : {}),
+        }}
       >
-        <div className={`floating-bar main-toolbar ${showKbd ? 'with-kbds' : ''}`}>
+        <div
+          className={`floating-bar main-toolbar ${showKbd ? 'with-kbds' : ''}`}
+          style={toolbarMaxW !== null ? { maxWidth: toolbarMaxW } : undefined}
+        >
           <div className="tool-group" ref={toolGroupRef}>
             {pillGeom && (
               <span
                 className="tool-active-pill"
                 style={{
-                  transform: `translateX(${pillGeom.left}px)`,
+                  transform: `translate(${pillGeom.left}px, ${pillGeom.top}px)`,
                   width: pillGeom.width,
+                  height: pillGeom.height,
                 }}
               />
             )}

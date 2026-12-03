@@ -1589,6 +1589,8 @@ export function computeAnchoredResize(
   let nextFont: number | undefined = snap.fontSize;
   let nextCardScale: number | undefined = snap.cardScale;
 
+  const diagRatio = Math.max(0.05, (rawW * W + rawH * H) / (W * W + H * H));
+
   if (opts.mode === 'text' && opts.node) {
     const curFont = snap.fontSize || opts.node.fontSize || 16;
     const lh = opts.node.lineHeight || 1.4;
@@ -1598,18 +1600,13 @@ export function computeAnchoredResize(
     const fontCss = opts.fontCss || 'Segoe UI, Inter, system-ui, sans-serif';
 
     if (isCorner) {
-      const clampedW = Math.max(24, rawW);
-      const clampedH = Math.max(16, rawH);
-      const ratioW = clampedW / W;
-      const ratioH = clampedH / H;
-      const ratio = Math.abs(ratioW - 1) >= Math.abs(ratioH - 1) ? ratioW : ratioH;
-      const safeRatio = Math.max(0.1, ratio);
-      nextFont = Math.max(8, Number((curFont * safeRatio).toFixed(1)));
+      const safeRatio = Math.max(0.1, diagRatio);
+      nextFont = Math.max(8, Number((curFont * safeRatio).toFixed(2)));
       const actualRatio = nextFont / curFont;
       newW = Math.max(48, Math.round(W * actualRatio));
       newH = measureTightTextHeight(
         displayText,
-        newW,
+        newW + 1,
         nextFont,
         fontCss,
         lh,
@@ -1637,12 +1634,7 @@ export function computeAnchoredResize(
     const curScale = snap.cardScale || opts.node.cardScale || 1;
     const baseH = opts.node.type === 'file' ? 122 : 114;
     if (isCorner) {
-      const clampedW = Math.max(80, rawW);
-      const clampedH = Math.max(40, rawH);
-      const ratioW = clampedW / W;
-      const ratioH = clampedH / H;
-      const ratio = Math.abs(ratioW - 1) >= Math.abs(ratioH - 1) ? ratioW : ratioH;
-      nextCardScale = Math.max(0.5, Number((curScale * ratio).toFixed(3)));
+      nextCardScale = Math.max(0.5, Number((curScale * diagRatio).toFixed(3)));
       const actualRatio = nextCardScale / curScale;
       newW = Math.max(Math.round(220 * nextCardScale), Math.round(W * actualRatio));
       newH = Math.round(baseH * nextCardScale);
@@ -1658,12 +1650,7 @@ export function computeAnchoredResize(
     if (isCard) {
       const baseH = 114;
       if (isCorner) {
-        const clampedW = Math.max(80, rawW);
-        const clampedH = Math.max(40, rawH);
-        const ratioW = clampedW / W;
-        const ratioH = clampedH / H;
-        const ratio = Math.abs(ratioW - 1) >= Math.abs(ratioH - 1) ? ratioW : ratioH;
-        nextCardScale = Math.max(0.5, Number((curScale * ratio).toFixed(3)));
+        nextCardScale = Math.max(0.5, Number((curScale * diagRatio).toFixed(3)));
         const actualRatio = nextCardScale / curScale;
         newW = Math.max(Math.round(220 * nextCardScale), Math.round(W * actualRatio));
         newH = Math.round(baseH * nextCardScale);
@@ -1676,12 +1663,7 @@ export function computeAnchoredResize(
     } else {
       const baseW = 108;
       const baseH = 124;
-      const clampedW = Math.max(38, rawW);
-      const clampedH = Math.max(44, rawH);
-      const ratioW = clampedW / W;
-      const ratioH = clampedH / H;
-      const ratio = Math.abs(ratioW - 1) >= Math.abs(ratioH - 1) ? ratioW : ratioH;
-      nextCardScale = Math.max(0.35, Number((curScale * ratio).toFixed(3)));
+      nextCardScale = Math.max(0.35, Number((curScale * diagRatio).toFixed(3)));
       newW = Math.round(baseW * nextCardScale);
       newH = Math.round(baseH * nextCardScale);
     }
@@ -1689,18 +1671,10 @@ export function computeAnchoredResize(
     const minW = opts.minWidth ?? 24;
     const minH = opts.minHeight ?? 16;
     if (isCorner && opts.keepRatio) {
-      const aspect = W / H;
-      const clampedW = Math.max(minW, rawW);
-      const clampedH = Math.max(minH, rawH);
-      const rW = clampedW / W;
-      const rH = clampedH / H;
-      if (Math.abs(rW - 1) >= Math.abs(rH - 1)) {
-        newW = Math.max(minW, Math.round(clampedW));
-        newH = Math.max(minH, Math.round(newW / aspect));
-      } else {
-        newH = Math.max(minH, Math.round(clampedH));
-        newW = Math.max(minW, Math.round(newH * aspect));
-      }
+      const minScale = Math.max(minW / W, minH / H);
+      const scale = Math.max(minScale, diagRatio);
+      newW = Math.max(minW, Math.round(W * scale));
+      newH = Math.max(minH, Math.round(H * scale));
     } else {
       newW = isLeft || isRight ? Math.max(minW, Math.round(rawW)) : W;
       newH = isTop || isBottom ? Math.max(minH, Math.round(rawH)) : H;
@@ -2257,6 +2231,53 @@ export function computeResizeSnap(
         targetBox: { x, y, width, height },
         matchBox: getRotatedAABB(bestDimNode),
       });
+    }
+  }
+
+  // If aspect-ratio locked (images, multi-select, text/card/app corners), never distort!
+  // Re-derive the secondary dimension from the original box aspect ratio around the anchor.
+  const isCorner = (isLeft || isRight) && (isTop || isBottom);
+  if (opts?.keepRatio && isCorner && box.height > 0 && box.width > 0) {
+    const aspect = box.width / box.height;
+    const xChanged = width !== box.width;
+    const yChanged = height !== box.height;
+    if (xChanged && !yChanged) {
+      const nextH = Math.max(minH, Math.round(width / aspect));
+      if (fromCenter) y = cy - nextH / 2;
+      else if (isTop) y = anchorBottom - nextH;
+      height = nextH;
+    } else if (yChanged && !xChanged) {
+      const nextW = Math.max(minW, Math.round(height * aspect));
+      if (fromCenter) x = cx - nextW / 2;
+      else if (isLeft) x = anchorRight - nextW;
+      width = nextW;
+    } else if (xChanged && yChanged) {
+      // Keep the closer axis snap, drop the conflicting one so aspect stays exact
+      const dx = Math.abs(width - box.width);
+      const dy = Math.abs(height - box.height);
+      if (dx <= dy) {
+        const nextH = Math.max(minH, Math.round(width / aspect));
+        if (fromCenter) y = cy - nextH / 2;
+        else if (isTop) y = anchorBottom - nextH;
+        height = nextH;
+        for (let i = guides.length - 1; i >= 0; i--) {
+          if (guides[i].orientation === 'h') guides.splice(i, 1);
+        }
+        for (let i = dimMatches.length - 1; i >= 0; i--) {
+          if (dimMatches[i].axis === 'h') dimMatches.splice(i, 1);
+        }
+      } else {
+        const nextW = Math.max(minW, Math.round(height * aspect));
+        if (fromCenter) x = cx - nextW / 2;
+        else if (isLeft) x = anchorRight - nextW;
+        width = nextW;
+        for (let i = guides.length - 1; i >= 0; i--) {
+          if (guides[i].orientation === 'v') guides.splice(i, 1);
+        }
+        for (let i = dimMatches.length - 1; i >= 0; i--) {
+          if (dimMatches[i].axis === 'w') dimMatches.splice(i, 1);
+        }
+      }
     }
   }
 
