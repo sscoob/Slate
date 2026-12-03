@@ -7,14 +7,17 @@ const MAP_H = 128;
 
 export const MiniMap: React.FC = () => {
   const open = useSlateStore((s) => s.minimapOpen);
+  if (!open) return null;
+  return <MiniMapInner />;
+};
+
+const MiniMapInner: React.FC = () => {
   const nodes = useSlateStore((s) => s.nodes);
   const edges = useSlateStore((s) => s.edges);
   const strokes = useSlateStore((s) => s.strokes);
   const viewport = useSlateStore((s) => s.viewport);
   const setViewport = useSlateStore((s) => s.setViewport);
   const draggingRef = useRef(false);
-
-  if (!open) return null;
 
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
   const contentBounds = computeBoundsForItems(nodes, edges, strokes, nodeMap);

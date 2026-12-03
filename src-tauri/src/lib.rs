@@ -21,23 +21,74 @@ fn hash_str(s: &str) -> u64 {
     h.finish()
 }
 
-fn scan_storage_hashes(base: &Path) -> (HashMap<String, u64>, Option<u64>) {
+type FileStamp = (u128, u64);
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((mtime, meta.len()))
+}
+
+fn scan_storage_hashes_cached(
+    base: &Path,
+    cache: &mut HashMap<String, (FileStamp, u64)>,
+) -> (HashMap<String, u64>, Option<u64>) {
     let mut boards = HashMap::new();
+    let mut live_keys = std::collections::HashSet::new();
     if let Ok(entries) = fs::read_dir(base) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("canvas") {
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    if let Ok(content) = fs::read_to_string(&path) {
-                        boards.insert(stem.to_string(), hash_str(&content));
+                    let key = stem.to_string();
+                    live_keys.insert(key.clone());
+                    if let Some(stamp) = file_stamp(&path) {
+                        if let Some(&(cached_stamp, cached_hash)) = cache.get(&key) {
+                            if cached_stamp == stamp {
+                                boards.insert(key, cached_hash);
+                                continue;
+                            }
+                        }
+                        if let Ok(content) = fs::read_to_string(&path) {
+                            let h = hash_str(&content);
+                            cache.insert(key.clone(), (stamp, h));
+                            boards.insert(key, h);
+                        }
                     }
                 }
             }
         }
     }
-    let settings_hash = fs::read_to_string(base.join("settings.json"))
-        .ok()
-        .map(|s| hash_str(&s));
+    let settings_path = base.join("settings.json");
+    let settings_key = "__settings__".to_string();
+    let settings_hash = if let Some(stamp) = file_stamp(&settings_path) {
+        live_keys.insert(settings_key.clone());
+        if let Some(&(cached_stamp, cached_hash)) = cache.get(&settings_key) {
+            if cached_stamp == stamp {
+                Some(cached_hash)
+            } else if let Ok(s) = fs::read_to_string(&settings_path) {
+                let h = hash_str(&s);
+                cache.insert(settings_key, (stamp, h));
+                Some(h)
+            } else {
+                None
+            }
+        } else if let Ok(s) = fs::read_to_string(&settings_path) {
+            let h = hash_str(&s);
+            cache.insert(settings_key, (stamp, h));
+            Some(h)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    cache.retain(|k, _| live_keys.contains(k));
     (boards, settings_hash)
 }
 
@@ -1592,10 +1643,13 @@ pub fn run() {
                 let Ok(base) = default_storage_dir() else {
                     return;
                 };
-                let (mut prev_boards, mut prev_settings) = scan_storage_hashes(&base);
+                let mut stamp_cache: HashMap<String, (FileStamp, u64)> = HashMap::new();
+                let (mut prev_boards, mut prev_settings) =
+                    scan_storage_hashes_cached(&base, &mut stamp_cache);
                 loop {
                     std::thread::sleep(Duration::from_millis(250));
-                    let (next_boards, next_settings) = scan_storage_hashes(&base);
+                    let (next_boards, next_settings) =
+                        scan_storage_hashes_cached(&base, &mut stamp_cache);
                     let own_snapshot = own_writes
                         .lock()
                         .map(|m| m.clone())
