@@ -92,6 +92,7 @@ const KEYBIND_GROUPS: KeybindGroup[] = [
       { id: 'zoomIn', label: 'Zoom In' },
       { id: 'zoomOut', label: 'Zoom Out' },
       { id: 'toggleSidebar', label: 'Toggle Boards Sidebar' },
+      { id: 'toggleZenMode', label: 'Toggle Zen Mode' },
       { id: 'openSettings', label: 'Open Settings' },
       { id: 'commandPalette', label: 'Command Palette' },
       { id: 'findInBoard', label: 'Find on Board' },

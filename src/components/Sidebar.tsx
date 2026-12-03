@@ -44,6 +44,25 @@ export const Sidebar: React.FC = () => {
     return () => clearTimeout(timer);
   }, [query]);
 
+  // F2 in sidebar starts inline rename on active board (when no canvas item is selected)
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'F2' || renamingId) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      if (useSlateStore.getState().selectedIds.length > 0) return;
+      const active = boards.find((b) => b.id === activeBoardId);
+      if (active) {
+        e.preventDefault();
+        setRenamingId(active.id);
+        setRenameVal(active.name);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, renamingId, boards, activeBoardId]);
+
   if (!open) return null;
 
   const commitRename = async (id: string) => {

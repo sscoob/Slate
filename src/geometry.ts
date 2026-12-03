@@ -1528,6 +1528,7 @@ export interface TransformSnapshot {
 export interface AnchoredResizeOptions {
   mode: 'box' | 'text' | 'card' | 'app';
   keepRatio?: boolean;
+  fromCenter?: boolean;
   minWidth?: number;
   minHeight?: number;
   node?: CanvasNode;
@@ -1558,9 +1559,30 @@ export function computeAnchoredResize(
   const isTop = handle === 'nw' || handle === 'n' || handle === 'ne';
   const isBottom = handle === 'sw' || handle === 's' || handle === 'se';
   const isCorner = (isLeft || isRight) && (isTop || isBottom);
+  const fromCenter = Boolean(opts.fromCenter);
 
-  const rawW = isLeft ? W - localP.x : isRight ? localP.x : W;
-  const rawH = isTop ? H - localP.y : isBottom ? localP.y : H;
+  const rawW = fromCenter
+    ? isLeft
+      ? (W / 2 - localP.x) * 2
+      : isRight
+        ? (localP.x - W / 2) * 2
+        : W
+    : isLeft
+      ? W - localP.x
+      : isRight
+        ? localP.x
+        : W;
+  const rawH = fromCenter
+    ? isTop
+      ? (H / 2 - localP.y) * 2
+      : isBottom
+        ? (localP.y - H / 2) * 2
+        : H
+    : isTop
+      ? H - localP.y
+      : isBottom
+        ? localP.y
+        : H;
 
   let newW = W;
   let newH = H;
@@ -1654,12 +1676,12 @@ export function computeAnchoredResize(
     } else {
       const baseW = 108;
       const baseH = 124;
-      const clampedW = Math.max(54, rawW);
-      const clampedH = Math.max(62, rawH);
+      const clampedW = Math.max(38, rawW);
+      const clampedH = Math.max(44, rawH);
       const ratioW = clampedW / W;
       const ratioH = clampedH / H;
       const ratio = Math.abs(ratioW - 1) >= Math.abs(ratioH - 1) ? ratioW : ratioH;
-      nextCardScale = Math.max(0.5, Number((curScale * ratio).toFixed(3)));
+      nextCardScale = Math.max(0.35, Number((curScale * ratio).toFixed(3)));
       newW = Math.round(baseW * nextCardScale);
       newH = Math.round(baseH * nextCardScale);
     }
@@ -1685,8 +1707,8 @@ export function computeAnchoredResize(
     }
   }
 
-  const newMinX = isLeft ? W - newW : 0;
-  const newMinY = isTop ? H - newH : 0;
+  const newMinX = fromCenter ? (W - newW) / 2 : isLeft ? W - newW : 0;
+  const newMinY = fromCenter ? (H - newH) / 2 : isTop ? H - newH : 0;
   const worldOrigin = localToWorld(snap.x, snap.y, snap.rotation, newMinX, newMinY);
 
   return {
@@ -1894,4 +1916,486 @@ export function swapEdgeEndpoints(edge: CanvasEdge): Partial<CanvasEdge> {
     toSide: edge.fromSide,
     toPoint: edge.fromPoint ? ([...edge.fromPoint] as [number, number]) : undefined,
   };
+}
+
+// =====================================================================
+// V10 Resize-Time Smart Alignment, App Launcher Layout, Match Size,
+// Shift Straight Lines, Section Subtree & Keyboard Cycling
+// =====================================================================
+
+export interface AppTileLayout {
+  scale: number;
+  cornerRadius: number;
+  iconSize: number;
+  iconX: number;
+  iconY: number;
+  iconRadius: number;
+  fallbackFontSize: number;
+  labelX: number;
+  labelY: number;
+  labelW: number;
+  labelH: number;
+  labelFontSize: number;
+  launchX: number;
+  launchY: number;
+  launchRadius: number;
+  launchFontSize: number;
+}
+
+export interface AppCardLayout {
+  scale: number;
+  cornerRadius: number;
+  pad: number;
+  iconSize: number;
+  iconX: number;
+  iconY: number;
+  iconRadius: number;
+  fallbackFontSize: number;
+  textX: number;
+  textW: number;
+  titleY: number;
+  titleH: number;
+  titleFontSize: number;
+  pathY: number;
+  pathH: number;
+  pathFontSize: number;
+  btnY: number;
+  btnH: number;
+  btnRadius: number;
+  btnFontSize: number;
+  launchX: number;
+  launchW: number;
+  revX: number;
+  revW: number;
+}
+
+export function computeAppTileLayout(width: number, height: number): AppTileLayout {
+  const w = Math.max(36, width);
+  const h = Math.max(42, height);
+  const scale = Math.min(w / 108, h / 124);
+  const padTop = Math.max(4, Math.round(h * 0.08));
+  const padSide = Math.max(4, Math.round(w * 0.10));
+  const padBottom = Math.max(3, Math.round(h * 0.04));
+  const gap = Math.max(2, Math.round(h * 0.03));
+  const labelH = Math.max(12, Math.round(h * 0.19));
+
+  const availW = Math.max(14, w - padSide * 2);
+  const availH = Math.max(14, h - padTop - labelH - padBottom - gap);
+  const iconSize = Math.floor(Math.min(availW, availH));
+  const iconX = Number(((w - iconSize) / 2).toFixed(2));
+  const iconY = Number((padTop + (availH - iconSize) / 2).toFixed(2));
+
+  const labelPadX = Math.max(3, Math.round(w * 0.06));
+  const labelW = Math.max(16, w - labelPadX * 2);
+  const labelY = Number((h - padBottom - labelH).toFixed(2));
+  const labelFontSize = Math.max(7, Number((12 * scale).toFixed(1)));
+
+  const launchRadius = Math.max(5, Math.min(20, Number((9 * scale).toFixed(1))));
+  const launchMargin = Math.max(3, Math.round(5 * scale));
+  const launchX = Number((w - launchMargin - launchRadius * 2).toFixed(2));
+  const launchY = launchMargin;
+
+  return {
+    scale,
+    cornerRadius: Math.max(6, Number((16 * scale).toFixed(1))),
+    iconSize,
+    iconX,
+    iconY,
+    iconRadius: Math.max(4, Number((iconSize * 0.22).toFixed(1))),
+    fallbackFontSize: Math.max(8, Number((iconSize * 0.34).toFixed(1))),
+    labelX: labelPadX,
+    labelY,
+    labelW,
+    labelH,
+    labelFontSize,
+    launchX,
+    launchY,
+    launchRadius,
+    launchFontSize: Math.max(6, Number((launchRadius * 0.92).toFixed(1))),
+  };
+}
+
+export function computeAppCardLayout(width: number, height: number): AppCardLayout {
+  const w = Math.max(120, width);
+  const h = Math.max(64, height);
+  const scale = Math.max(0.45, Math.min(h / 114, w / 220));
+  const pad = Math.max(6, Math.round(14 * scale));
+  const btnH = Math.max(14, Math.round(24 * scale));
+  const btnY = Number((h - pad - btnH).toFixed(2));
+  const topAreaH = Math.max(20, btnY - pad - Math.max(4, Math.round(8 * scale)));
+
+  const iconSize = Math.max(18, Math.min(Math.round(44 * scale), Math.floor(topAreaH)));
+  const iconX = pad;
+  const iconY = Number((pad + (topAreaH - iconSize) / 2).toFixed(2));
+
+  const textGap = Math.max(6, Math.round(12 * scale));
+  const textX = iconX + iconSize + textGap;
+  const textW = Math.max(24, w - textX - pad);
+  const titleFontSize = Math.max(8, Number((14 * scale).toFixed(1)));
+  const pathFontSize = Math.max(7, Number((10.5 * scale).toFixed(1)));
+  const titleH = Math.max(12, Math.round(titleFontSize * 1.45));
+  const pathH = Math.max(10, Math.round(pathFontSize * 1.45));
+  const textBlockH = titleH + pathH + Math.max(1, Math.round(2 * scale));
+  const titleY = Number((pad + Math.max(0, (topAreaH - textBlockH) / 2)).toFixed(2));
+  const pathY = Number((titleY + titleH + Math.max(1, Math.round(2 * scale))).toFixed(2));
+
+  const btnGap = Math.max(4, Math.round(8 * scale));
+  const availBtnW = Math.max(48, w - pad * 2);
+  const desiredLaunchW = Math.round(78 * scale);
+  const desiredRevW = Math.round(92 * scale);
+  const totalDesired = desiredLaunchW + desiredRevW + btnGap;
+  const btnShrink = totalDesired > availBtnW ? (availBtnW - btnGap) / (desiredLaunchW + desiredRevW) : 1;
+  const launchW = Math.max(24, Math.floor(desiredLaunchW * btnShrink));
+  const revW = Math.max(24, Math.floor(desiredRevW * btnShrink));
+
+  return {
+    scale,
+    cornerRadius: Math.max(5, Number((12 * scale).toFixed(1))),
+    pad,
+    iconSize,
+    iconX,
+    iconY,
+    iconRadius: Math.max(4, Number((10 * scale).toFixed(1))),
+    fallbackFontSize: Math.max(8, Number((iconSize * 0.36).toFixed(1))),
+    textX,
+    textW,
+    titleY,
+    titleH,
+    titleFontSize,
+    pathY,
+    pathH,
+    pathFontSize,
+    btnY,
+    btnH,
+    btnRadius: Math.max(3, Number((6 * scale).toFixed(1))),
+    btnFontSize: Math.max(7, Number((11 * scale).toFixed(1))),
+    launchX: pad,
+    launchW,
+    revX: pad + launchW + btnGap,
+    revW,
+  };
+}
+
+export interface DimensionMatchGuide {
+  axis: 'w' | 'h';
+  value: number;
+  targetBox: RectBox;
+  matchBox: RectBox;
+}
+
+export interface ResizeSnapResult {
+  box: RectBox;
+  guides: AlignmentGuide[];
+  dimMatches: DimensionMatchGuide[];
+}
+
+export function computeResizeSnap(
+  box: RectBox,
+  handle: Exclude<TransformHandleId, 'rotate'>,
+  others: CanvasNode[],
+  threshold: number,
+  opts?: {
+    fromCenter?: boolean;
+    keepRatio?: boolean;
+    minWidth?: number;
+    minHeight?: number;
+  },
+): ResizeSnapResult {
+  if (others.length === 0 || threshold <= 0) {
+    return { box, guides: [], dimMatches: [] };
+  }
+  const fromCenter = Boolean(opts?.fromCenter);
+  const minW = opts?.minWidth ?? 24;
+  const minH = opts?.minHeight ?? 16;
+
+  const isLeft = handle === 'nw' || handle === 'w' || handle === 'sw';
+  const isRight = handle === 'ne' || handle === 'e' || handle === 'se';
+  const isTop = handle === 'nw' || handle === 'n' || handle === 'ne';
+  const isBottom = handle === 'sw' || handle === 's' || handle === 'se';
+
+  let { x, y, width, height } = box;
+  const cx = x + width / 2;
+  const cy = y + height / 2;
+  const anchorRight = x + width;
+  const anchorBottom = y + height;
+
+  const guides: AlignmentGuide[] = [];
+  const dimMatches: DimensionMatchGuide[] = [];
+
+  // 1. Horizontal edge / width snap
+  if (isLeft || isRight) {
+    let bestEdgeDist = threshold + 1;
+    let bestEdgePos = 0;
+    let bestEdgeNode: CanvasNode | null = null;
+    const movingEdgeX = isLeft ? x : x + width;
+
+    for (const o of others) {
+      const ob = getRotatedAABB(o);
+      const candidates = [ob.x, ob.x + ob.width / 2, ob.x + ob.width];
+      for (const c of candidates) {
+        const d = Math.abs(movingEdgeX - c);
+        if (d < bestEdgeDist) {
+          bestEdgeDist = d;
+          bestEdgePos = c;
+          bestEdgeNode = o;
+        }
+      }
+    }
+
+    let bestDimDist = threshold + 1;
+    let bestDimNode: CanvasNode | null = null;
+    let bestDimW = width;
+    for (const o of others) {
+      const ob = getRotatedAABB(o);
+      const d = Math.abs(width - ob.width);
+      if (d < bestDimDist) {
+        bestDimDist = d;
+        bestDimW = ob.width;
+        bestDimNode = o;
+      }
+    }
+
+    if (bestEdgeNode && bestEdgeDist <= threshold && bestEdgeDist <= bestDimDist) {
+      if (fromCenter) {
+        const nextW = Math.max(minW, Math.round(Math.abs(bestEdgePos - cx) * 2));
+        x = cx - nextW / 2;
+        width = nextW;
+      } else if (isLeft) {
+        const nextW = Math.max(minW, Math.round(anchorRight - bestEdgePos));
+        x = anchorRight - nextW;
+        width = nextW;
+      } else {
+        width = Math.max(minW, Math.round(bestEdgePos - x));
+      }
+      const ob = getRotatedAABB(bestEdgeNode);
+      guides.push({
+        orientation: 'v',
+        pos: bestEdgePos,
+        start: Math.min(y, ob.y) - 16,
+        end: Math.max(y + height, ob.y + ob.height) + 16,
+      });
+    } else if (bestDimNode && bestDimDist <= threshold) {
+      const nextW = Math.max(minW, Math.round(bestDimW));
+      if (fromCenter) {
+        x = cx - nextW / 2;
+      } else if (isLeft) {
+        x = anchorRight - nextW;
+      }
+      width = nextW;
+      dimMatches.push({
+        axis: 'w',
+        value: Math.round(width),
+        targetBox: { x, y, width, height },
+        matchBox: getRotatedAABB(bestDimNode),
+      });
+    }
+  }
+
+  // 2. Vertical edge / height snap
+  if (isTop || isBottom) {
+    let bestEdgeDist = threshold + 1;
+    let bestEdgePos = 0;
+    let bestEdgeNode: CanvasNode | null = null;
+    const movingEdgeY = isTop ? y : y + height;
+
+    for (const o of others) {
+      const ob = getRotatedAABB(o);
+      const candidates = [ob.y, ob.y + ob.height / 2, ob.y + ob.height];
+      for (const c of candidates) {
+        const d = Math.abs(movingEdgeY - c);
+        if (d < bestEdgeDist) {
+          bestEdgeDist = d;
+          bestEdgePos = c;
+          bestEdgeNode = o;
+        }
+      }
+    }
+
+    let bestDimDist = threshold + 1;
+    let bestDimNode: CanvasNode | null = null;
+    let bestDimH = height;
+    for (const o of others) {
+      const ob = getRotatedAABB(o);
+      const d = Math.abs(height - ob.height);
+      if (d < bestDimDist) {
+        bestDimDist = d;
+        bestDimH = ob.height;
+        bestDimNode = o;
+      }
+    }
+
+    if (bestEdgeNode && bestEdgeDist <= threshold && bestEdgeDist <= bestDimDist) {
+      if (fromCenter) {
+        const nextH = Math.max(minH, Math.round(Math.abs(bestEdgePos - cy) * 2));
+        y = cy - nextH / 2;
+        height = nextH;
+      } else if (isTop) {
+        const nextH = Math.max(minH, Math.round(anchorBottom - bestEdgePos));
+        y = anchorBottom - nextH;
+        height = nextH;
+      } else {
+        height = Math.max(minH, Math.round(bestEdgePos - y));
+      }
+      const ob = getRotatedAABB(bestEdgeNode);
+      guides.push({
+        orientation: 'h',
+        pos: bestEdgePos,
+        start: Math.min(x, ob.x) - 16,
+        end: Math.max(x + width, ob.x + ob.width) + 16,
+      });
+    } else if (bestDimNode && bestDimDist <= threshold) {
+      const nextH = Math.max(minH, Math.round(bestDimH));
+      if (fromCenter) {
+        y = cy - nextH / 2;
+      } else if (isTop) {
+        y = anchorBottom - nextH;
+      }
+      height = nextH;
+      dimMatches.push({
+        axis: 'h',
+        value: Math.round(height),
+        targetBox: { x, y, width, height },
+        matchBox: getRotatedAABB(bestDimNode),
+      });
+    }
+  }
+
+  // Keep targetBox synced on any dimMatches if both axes updated
+  for (const dm of dimMatches) {
+    dm.targetBox = { x, y, width, height };
+  }
+
+  return {
+    box: {
+      x: Number(x.toFixed(2)),
+      y: Number(y.toFixed(2)),
+      width,
+      height,
+    },
+    guides,
+    dimMatches,
+  };
+}
+
+export function matchNodesSize(
+  selectedNodes: CanvasNode[],
+  mode: 'width' | 'height' | 'both',
+): Map<string, Partial<CanvasNode>> {
+  const patches = new Map<string, Partial<CanvasNode>>();
+  const unlocked = selectedNodes.filter((n) => !n.locked);
+  if (unlocked.length < 2) return patches;
+
+  const ref = unlocked[0];
+  const refW = Math.max(24, Math.round(ref.width));
+  const refH = Math.max(16, Math.round(ref.height));
+
+  for (let i = 1; i < unlocked.length; i++) {
+    const n = unlocked[i];
+    const nextW = mode === 'width' || mode === 'both' ? refW : n.width;
+    const nextH = mode === 'height' || mode === 'both' ? refH : n.height;
+    const patch: Partial<CanvasNode> = {};
+    if (nextW !== n.width) patch.width = nextW;
+    if (nextH !== n.height) patch.height = nextH;
+
+    if (n.type === 'app' || n.type === 'file' || n.type === 'link' || n.type === 'board') {
+      const baseW = n.type === 'app' && (n.appStyle || 'tile') === 'tile' ? 108 : 220;
+      const baseH =
+        n.type === 'app' && (n.appStyle || 'tile') === 'tile'
+          ? 124
+          : n.type === 'file'
+            ? 122
+            : 114;
+      const nextScale = Math.max(
+        0.35,
+        Number(Math.min(nextW / baseW, nextH / baseH).toFixed(3)),
+      );
+      patch.cardScale = nextScale;
+    }
+
+    if (Object.keys(patch).length > 0) {
+      patches.set(n.id, patch);
+    }
+  }
+  return patches;
+}
+
+export function constrainStraightLinePoint(start: Point, current: Point): Point {
+  const dx = current.x - start.x;
+  const dy = current.y - start.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 0.001) return { x: start.x, y: start.y };
+  const angle = Math.atan2(dy, dx);
+  const step = Math.PI / 4; // 45-degree increments (H, V, 45° diagonals)
+  const snapped = Math.round(angle / step) * step;
+  return {
+    x: Number((start.x + Math.cos(snapped) * dist).toFixed(2)),
+    y: Number((start.y + Math.sin(snapped) * dist).toFixed(2)),
+  };
+}
+
+export function collectSectionSubtree(
+  selectedIds: string[],
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+): { nodeIds: Set<string>; edgeIds: Set<string> } {
+  const nodeIds = new Set<string>();
+  const edgeIds = new Set<string>();
+  const selSet = new Set(selectedIds);
+
+  for (const n of nodes) {
+    if (!selSet.has(n.id)) continue;
+    nodeIds.add(n.id);
+    if (n.type === 'section') {
+      for (const child of getSectionChildren(n, nodes)) {
+        nodeIds.add(child.id);
+      }
+    }
+  }
+
+  for (const e of edges) {
+    if (selSet.has(e.id)) {
+      edgeIds.add(e.id);
+    } else if (e.fromNode && e.toNode && nodeIds.has(e.fromNode) && nodeIds.has(e.toNode)) {
+      edgeIds.add(e.id);
+    }
+  }
+
+  return { nodeIds, edgeIds };
+}
+
+export function getNextCycleSelectionId(
+  nodes: CanvasNode[],
+  currentSelectedIds: string[],
+  reverse: boolean,
+): string | null {
+  if (nodes.length === 0) return null;
+  const sorted = [...nodes].sort((a, b) => {
+    const rowDiff = Math.round(a.y / 40) - Math.round(b.y / 40);
+    if (rowDiff !== 0) return rowDiff;
+    return a.x - b.x || a.id.localeCompare(b.id);
+  });
+  if (currentSelectedIds.length === 0) {
+    return reverse ? sorted[sorted.length - 1].id : sorted[0].id;
+  }
+  const curId = currentSelectedIds[0];
+  const idx = sorted.findIndex((n) => n.id === curId);
+  if (idx < 0) return sorted[0].id;
+  const nextIdx = (idx + (reverse ? -1 : 1) + sorted.length) % sorted.length;
+  return sorted[nextIdx].id;
+}
+
+export function normalizeHexColor(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{3}$/.test(cleaned)) {
+    const exp = cleaned
+      .split('')
+      .map((c) => c + c)
+      .join('')
+      .toLowerCase();
+    return `#${exp}`;
+  }
+  if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
+    return `#${cleaned.toLowerCase()}`;
+  }
+  return null;
 }
