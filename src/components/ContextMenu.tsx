@@ -81,13 +81,16 @@ export const ContextMenu: React.FC = () => {
     : undefined;
 
   const insertImageHere = async () => {
+    const isCurrentBoard = useSlateStore.getState().captureBoardTarget();
     close();
     try {
       const assets = await ipc.pickImageFiles();
       for (let i = 0; i < assets.length; i++) {
+        if (!isCurrentBoard()) return;
         const a = assets[i];
         const dataUrl = await ipc.readImageDataUrl(a.relativePath);
         const dims = await measureDataUrl(dataUrl);
+        if (!isCurrentBoard()) return;
         addNode({
           id: makeId('img'),
           type: 'image',
@@ -106,9 +109,11 @@ export const ContextMenu: React.FC = () => {
   };
 
   const insertFileHere = async () => {
+    const isCurrentBoard = useSlateStore.getState().captureBoardTarget();
     close();
     try {
       const infos = await ipc.pickLocalFiles();
+      if (!isCurrentBoard()) return;
       for (let i = 0; i < infos.length; i++) {
         const info = infos[i];
         addNode({
@@ -131,10 +136,11 @@ export const ContextMenu: React.FC = () => {
   };
 
   const insertFolderHere = async () => {
+    const isCurrentBoard = useSlateStore.getState().captureBoardTarget();
     close();
     try {
       const info = await ipc.pickLocalFolder();
-      if (!info) return;
+      if (!info || !isCurrentBoard()) return;
       addNode({
         id: makeId('file'),
         type: 'file',
@@ -242,10 +248,11 @@ export const ContextMenu: React.FC = () => {
               </button>
               <button
                 onClick={async () => {
+                  const isCurrentBoard = useSlateStore.getState().captureBoardTarget();
                   close();
                   try {
                     const imgs = await ipc.pickImageFiles();
-                    if (imgs.length > 0) {
+                    if (imgs.length > 0 && isCurrentBoard()) {
                       updateNode(targetAppNode.id, { iconFile: imgs[0].relativePath }, true);
                     }
                   } catch (err) {

@@ -10,7 +10,8 @@ export async function spawnAppNodeAt(
   wx: number,
   wy: number,
 ) {
-  const { addNode, pulseNode, showToast } = useSlateStore.getState();
+  const { addNode, pulseNode, showToast, captureBoardTarget } = useSlateStore.getState();
+  const isCurrentBoard = captureBoardTarget();
   let iconFile: string | undefined;
   try {
     const extracted = await ipc.extractAppIcon(appPath);
@@ -18,6 +19,7 @@ export async function spawnAppNodeAt(
   } catch {
     // Graceful fallback to generic app icon
   }
+  if (!isCurrentBoard()) return;
   const id = makeId('app');
   addNode({
     id,
@@ -58,7 +60,7 @@ export const AppPickerModal: React.FC = () => {
     let cancelled = false;
     setQuery('');
     setActiveIdx(0);
-    setTimeout(() => inputRef.current?.focus(), 20);
+    const focusTimer = setTimeout(() => inputRef.current?.focus(), 20);
     setLoading(true);
     ipc
       .listInstalledApps()
@@ -71,6 +73,7 @@ export const AppPickerModal: React.FC = () => {
       });
     return () => {
       cancelled = true;
+      clearTimeout(focusTimer);
     };
   }, [open]);
 
@@ -94,9 +97,10 @@ export const AppPickerModal: React.FC = () => {
   };
 
   const handleBrowse = async () => {
+    const isCurrentBoard = useSlateStore.getState().captureBoardTarget();
     try {
       const info = await ipc.pickAppFile();
-      if (!info) return;
+      if (!info || !isCurrentBoard()) return;
       setAppPickerOpen(false);
       const cleanName = info.name.replace(/\.(exe|lnk|bat|cmd|url)$/i, '');
       const c = centerWorld();
@@ -124,7 +128,9 @@ export const AppPickerModal: React.FC = () => {
               setActiveIdx(0);
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
               if (e.key === 'Escape') {
+                e.preventDefault();
                 setAppPickerOpen(false);
               } else if (e.key === 'ArrowDown') {
                 e.preventDefault();

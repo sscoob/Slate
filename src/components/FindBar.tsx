@@ -38,8 +38,9 @@ const FindBarInner: React.FC = () => {
     return () => clearTimeout(t);
   }, []);
 
-  const glideToMatch = (idx: number) => {
+  const glideToMatch = (step: -1 | 1) => {
     if (matches.length === 0) return;
+    const idx = matchIndex < 0 ? (step === 1 ? 0 : matches.length - 1) : matchIndex + step;
     const wrapped = ((idx % matches.length) + matches.length) % matches.length;
     setFindMatchIndex(wrapped);
     const hit = matches[wrapped];
@@ -54,7 +55,7 @@ const FindBarInner: React.FC = () => {
     if (hit.kind === 'node') pulseNode(hit.id);
   };
 
-  const safeIdx = matches.length > 0 ? matchIndex % matches.length : 0;
+  const safeIdx = matches.length > 0 && matchIndex >= 0 ? matchIndex % matches.length : -1;
 
   return (
     <div className="floating-bar find-bar" onMouseDown={(e) => e.stopPropagation()}>
@@ -67,19 +68,20 @@ const FindBarInner: React.FC = () => {
         value={query}
         onChange={(e) => setFindQuery(e.target.value)}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
           if (e.key === 'Escape') {
             e.preventDefault();
             setFindOpen(false);
           } else if (e.key === 'Enter') {
             e.preventDefault();
-            glideToMatch(e.shiftKey ? safeIdx - 1 : safeIdx + 1);
+            glideToMatch(e.shiftKey ? -1 : 1);
           }
         }}
       />
       <span className="find-count">
         {query.trim()
           ? matches.length > 0
-            ? `${safeIdx + 1} / ${matches.length}`
+            ? safeIdx < 0 ? `${matches.length} matches` : `${safeIdx + 1} / ${matches.length}`
             : '0 / 0'
           : ''}
       </span>
@@ -87,7 +89,7 @@ const FindBarInner: React.FC = () => {
         className="mini-icon-btn"
         title="Previous match (Shift+Enter)"
         disabled={matches.length === 0}
-        onClick={() => glideToMatch(safeIdx - 1)}
+        onClick={() => glideToMatch(-1)}
       >
         <ChevronUp size={14} />
       </button>
@@ -95,7 +97,7 @@ const FindBarInner: React.FC = () => {
         className="mini-icon-btn"
         title="Next match (Enter)"
         disabled={matches.length === 0}
-        onClick={() => glideToMatch(safeIdx + 1)}
+        onClick={() => glideToMatch(1)}
       >
         <ChevronDown size={14} />
       </button>

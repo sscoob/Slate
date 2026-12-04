@@ -218,6 +218,8 @@ const CommandPaletteInner: React.FC = () => {
     nodes,
     selectedIds.length,
     minimapOpen,
+    zenMode,
+    toggleZenMode,
     setCommandPaletteOpen,
     createNewBoard,
     tidyUpSelected,
@@ -239,6 +241,7 @@ const CommandPaletteInner: React.FC = () => {
         className="palette-card"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
           if (e.key === 'Escape') {
             e.preventDefault();
             setCommandPaletteOpen(false);
@@ -248,7 +251,7 @@ const CommandPaletteInner: React.FC = () => {
           } else if (e.key === 'ArrowUp') {
             e.preventDefault();
             setActiveIdx((i) => Math.max(0, i - 1));
-          } else if (e.key === 'Enter' && items[activeIdx]) {
+          } else if (e.key === 'Enter' && e.target === inputRef.current && items[activeIdx]) {
             e.preventDefault();
             items[activeIdx].run();
           }
