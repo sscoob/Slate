@@ -250,6 +250,14 @@ fn file_updated_at(path: &Path) -> u64 {
 
 fn list_boards_in(base: &Path) -> Result<Vec<BoardMeta>, String> {
     ensure_storage_dirs(base)?;
+    let mut boards = read_board_list(base)?;
+    if boards.is_empty() {
+        boards.push(create_board_in(base, "Untitled Board")?);
+    }
+    Ok(boards)
+}
+
+fn read_board_list(base: &Path) -> Result<Vec<BoardMeta>, String> {
     let mut boards = Vec::new();
     let entries = fs::read_dir(base).map_err(|e| format!("Failed to read Slate folder: {e}"))?;
 
@@ -265,11 +273,6 @@ fn list_boards_in(base: &Path) -> Result<Vec<BoardMeta>, String> {
                 });
             }
         }
-    }
-
-    if boards.is_empty() {
-        let starter = create_board_in(base, "Untitled Board")?;
-        boards.push(starter);
     }
 
     boards.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.name.cmp(&b.name)));
@@ -352,6 +355,9 @@ fn save_board_in(base: &Path, board_id: &str, json_content: &str) -> Result<(), 
     let pretty =
         serde_json::to_string_pretty(&parsed).map_err(|e| format!("Failed to format JSON: {e}"))?;
     let path = board_file_path(base, board_id)?;
+    if !path.is_file() {
+        return Err(format!("Board '{board_id}' no longer exists"));
+    }
     write_rolling_backup(base, board_id, &path, 60_000);
     let tmp_path = base.join(format!(".{}.canvas.tmp", sanitize_board_name(board_id)));
     fs::write(&tmp_path, pretty).map_err(|e| format!("Failed to write temp board: {e}"))?;
@@ -1421,27 +1427,34 @@ fn check_paths_exist(paths: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-fn collect_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            collect_files_recursive(&p, out);
-        } else if p.is_file() {
-            out.push(p);
+fn collect_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    // Windows junctions can look like ordinary directories to is_dir().
+    let meta = fs::symlink_metadata(dir)?;
+    if meta.is_symlink() {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Ok(());
         }
     }
+    if meta.is_file() {
+        out.push(dir.to_owned());
+    } else if meta.is_dir() {
+        for entry in fs::read_dir(dir)? {
+            collect_files_recursive(&entry?.path(), out)?;
+        }
+    }
+    Ok(())
 }
 
 fn get_storage_stats_in(base: &Path) -> Result<StorageStats, String> {
-    let boards = list_boards_in(base)?;
+    let boards = read_board_list(base)?;
     let mut asset_files = Vec::new();
-    let assets_dir = base.join("assets");
-    if assets_dir.is_dir() {
-        collect_files_recursive(&assets_dir, &mut asset_files);
-    }
+    collect_files_recursive(&base.join("assets"), &mut asset_files)
+        .map_err(|e| format!("Cannot inspect assets: {e}"))?;
     let asset_bytes: u64 = asset_files
         .iter()
         .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
@@ -1453,57 +1466,86 @@ fn get_storage_stats_in(base: &Path) -> Result<StorageStats, String> {
     })
 }
 
-fn collect_referenced_assets(base: &Path) -> std::collections::HashSet<String> {
-    let mut refs = std::collections::HashSet::new();
-    let mut canvas_files = Vec::new();
-    for scan_dir in [base.to_path_buf(), base.join(".trash")] {
-        if let Ok(entries) = fs::read_dir(scan_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("canvas") {
-                    canvas_files.push(p);
-                }
+fn asset_key(base: &Path, value: &str) -> String {
+    let normalized = value.replace('\\', "/");
+    base.join(normalized)
+        .components()
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_lowercase()
+}
+
+fn collect_referenced_assets(
+    base: &Path,
+    live_paths: &[String],
+) -> Result<std::collections::HashSet<String>, String> {
+    let mut refs: std::collections::HashSet<_> =
+        live_paths.iter().map(|p| asset_key(base, p)).collect();
+    for dir in [base.to_owned(), base.join(".trash"), base.join(".backups")] {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if dir != base && e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("Cannot inspect {}: {e}", dir.display())),
+        };
+        for entry in entries {
+            let path = entry
+                .map_err(|e| format!("Cannot inspect {}: {e}", dir.display()))?
+                .path();
+            if !path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("canvas"))
+            {
+                continue;
             }
-        }
-    }
-    for cf in canvas_files {
-        if let Ok(raw) = fs::read_to_string(&cf) {
-            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                if let Some(nodes) = val.get("nodes").and_then(|n| n.as_array()) {
-                    for n in nodes {
-                        for key in ["file", "iconFile"] {
-                            if let Some(rel) = n.get(key).and_then(|v| v.as_str()) {
-                                let norm = rel.replace('\\', "/").to_lowercase();
-                                if norm.starts_with("assets/") {
-                                    refs.insert(norm);
-                                }
-                            }
+            let meta = fs::metadata(&path)
+                .map_err(|e| format!("Cannot inspect {}: {e}", path.display()))?;
+            if meta.is_dir() {
+                continue;
+            }
+            let raw = fs::read_to_string(&path)
+                .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+            let board: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+                .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+            if !board.is_object() || board.get("nodes").is_some_and(|n| !n.is_array()) {
+                return Err(format!("Invalid board in {}", path.display()));
+            }
+            if let Some(nodes) = board["nodes"].as_array() {
+                for node in nodes {
+                    for key in ["file", "iconFile", "sourcePath", "appPath"] {
+                        if let Some(value) = node[key].as_str() {
+                            refs.insert(asset_key(base, value));
                         }
                     }
                 }
             }
         }
     }
-    refs
+    Ok(refs)
 }
 
-fn clean_unused_assets_in(base: &Path) -> Result<CleanupResult, String> {
-    let refs = collect_referenced_assets(base);
-    let assets_dir = base.join("assets");
+fn clean_unused_assets_in(base: &Path, live_paths: &[String]) -> Result<CleanupResult, String> {
     let mut all_assets = Vec::new();
-    if assets_dir.is_dir() {
-        collect_files_recursive(&assets_dir, &mut all_assets);
-    }
+    collect_files_recursive(&base.join("assets"), &mut all_assets)
+        .map_err(|e| format!("Cannot inspect assets: {e}"))?;
+    let refs = collect_referenced_assets(base, live_paths)?;
     let mut removed_count = 0usize;
     let mut freed_bytes = 0u64;
     for file_path in all_assets {
         if let Ok(rel) = file_path.strip_prefix(base) {
-            let norm = rel.to_string_lossy().replace('\\', "/").to_lowercase();
+            let norm = asset_key(base, &rel.to_string_lossy());
             if !refs.contains(&norm) {
                 let sz = fs::metadata(&file_path).map(|m| m.len()).unwrap_or(0);
-                if fs::remove_file(&file_path).is_ok() {
-                    removed_count += 1;
-                    freed_bytes += sz;
+                match fs::remove_file(&file_path) {
+                    Ok(()) => {
+                        removed_count += 1;
+                        freed_bytes += sz;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(format!(
+                        "Removed {removed_count} assets before cleanup stopped at {}: {e}",
+                        rel.display()
+                    )),
                 }
             }
         }
@@ -1521,9 +1563,9 @@ fn get_storage_stats() -> Result<StorageStats, String> {
 }
 
 #[tauri::command]
-fn clean_unused_assets() -> Result<CleanupResult, String> {
+fn clean_unused_assets(live_paths: Option<Vec<String>>) -> Result<CleanupResult, String> {
     let dir = default_storage_dir()?;
-    clean_unused_assets_in(&dir)
+    clean_unused_assets_in(&dir, live_paths.as_deref().unwrap_or_default())
 }
 
 #[cfg(target_os = "windows")]
@@ -1776,6 +1818,8 @@ mod tests {
 
         delete_board_in(&dir, "Project Beta").unwrap();
         assert!(load_board_in(&dir, "Project Beta").is_err());
+        assert!(save_board_in(&dir, "Project Beta", &payload).is_err());
+        assert!(load_board_in(&dir, "Project Beta").is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1915,6 +1959,54 @@ mod tests {
     }
 
     #[test]
+    fn test_cleanup_checks_recovery_boards_before_removing_any_assets() {
+        let dir = temp_test_dir("recovery_refs");
+        ensure_storage_dirs(&dir).unwrap();
+        let image = dir.join("assets/old.png");
+        fs::write(&image, b"image").unwrap();
+        let backups = dir.join(".backups");
+        fs::create_dir(&backups).unwrap();
+        let backup = backups.join("Version_1.CANVAS");
+        fs::write(&backup, "{").unwrap();
+        assert!(clean_unused_assets_in(&dir, &[]).is_err());
+        assert!(image.exists());
+        fs::write(&backup, r#"{"nodes":[{"file":"./assets/old.png"}]}"#).unwrap();
+        let pending = dir.join("assets/pending.png");
+        fs::write(&pending, b"pending").unwrap();
+        let live_paths = [pending.to_string_lossy().into_owned()];
+        assert_eq!(clean_unused_assets_in(&dir, &live_paths).unwrap().removed_count, 0);
+        assert!(image.exists());
+        assert!(pending.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn test_cleanup_reports_a_locked_unused_asset() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp_test_dir("locked_asset");
+        ensure_storage_dirs(&dir).unwrap();
+        let asset = dir.join("assets/locked.png");
+        fs::write(&asset, b"fixture").unwrap();
+        let lock = fs::OpenOptions::new().read(true).share_mode(0).open(&asset).unwrap();
+        let error = clean_unused_assets_in(&dir, &[]).unwrap_err();
+        assert!(error.contains("locked.png"));
+        assert!(asset.exists());
+        drop(lock);
+        assert_eq!(clean_unused_assets_in(&dir, &[]).unwrap().removed_count, 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_empty_storage_stats_do_not_create_a_board() {
+        let dir = temp_test_dir("empty_stats");
+        ensure_storage_dirs(&dir).unwrap();
+        assert_eq!(get_storage_stats_in(&dir).unwrap().board_count, 0);
+        assert!(!dir.join("Untitled Board.canvas").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_unused_asset_cleanup_preserves_active_and_trashed_refs() {
         let dir = temp_test_dir("cleanup");
         ensure_storage_dirs(&dir).unwrap();
@@ -1930,21 +2022,23 @@ mod tests {
             "edges": []
         })
         .to_string();
-        save_board_in(&dir, "Active", &active_doc).unwrap();
+        let active = create_board_in(&dir, "Active").unwrap();
+        save_board_in(&dir, &active.id, &active_doc).unwrap();
 
         let trashed_doc = serde_json::json!({
             "nodes": [{ "id": "a1", "type": "app", "x": 0, "y": 0, "width": 108, "height": 124, "iconFile": "assets/icons/trashed_icon.png" }],
             "edges": []
         })
         .to_string();
-        save_board_in(&dir, "OldBoard", &trashed_doc).unwrap();
+        let old = create_board_in(&dir, "OldBoard").unwrap();
+        save_board_in(&dir, &old.id, &trashed_doc).unwrap();
         delete_board_in(&dir, "OldBoard").unwrap();
 
         let stats = get_storage_stats_in(&dir).unwrap();
         assert_eq!(stats.board_count, 1);
         assert_eq!(stats.asset_count, 3);
 
-        let cleaned = clean_unused_assets_in(&dir).unwrap();
+        let cleaned = clean_unused_assets_in(&dir, &[]).unwrap();
         assert_eq!(cleaned.removed_count, 1);
         assert_eq!(cleaned.freed_bytes, 10);
         assert!(dir.join("assets").join("keep.png").is_file());

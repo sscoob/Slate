@@ -344,7 +344,7 @@ export const SettingsModal: React.FC = () => {
                         onClick={async () => {
                           setCleaning(true);
                           try {
-                            const res = await ipc.cleanUnusedAssets();
+                            const res = await useSlateStore.getState().cleanUnusedAssets();
                             const stats = await ipc.getStorageStats();
                             setStorageStats(stats);
                             showToast(

@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import test from 'node:test';
+
+// Vite resolves the application's extensionless imports in production.
+const hooks = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (context.parentURL?.includes('/src/') && /^\.\/[^.]+$/.test(specifier)) {
+      return nextResolve(`${specifier}.ts`, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
+const { ipc } = await import('../src/ipc.ts');
+const { useSlateStore } = await import('../src/store.ts');
+hooks.deregister();
+
+const originalIpc = { ...ipc };
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+test.beforeEach(() => {
+  useSlateStore.setState(useSlateStore.getInitialState(), true);
+  useSlateStore.setState({ activeBoardId: 'A' });
+});
+test.afterEach(() => Object.assign(ipc, originalIpc));
+
+test('a clean board is not written back over external edits', async () => {
+  let writes = 0;
+  ipc.saveBoard = async () => { writes++; };
+  await useSlateStore.getState().flushSaveNow();
+  assert.equal(writes, 0);
+});
+
+test('flush waits for edits made during a write and serializes them', async () => {
+  const firstWrite = deferred<void>();
+  const positions: number[] = [];
+  ipc.saveBoard = async (_id, raw) => {
+    positions.push(JSON.parse(raw).slate.viewport.x);
+    if (positions.length === 1) await firstWrite.promise;
+  };
+  const store = useSlateStore.getState();
+  store.setViewport({ x: 1, y: 0, scale: 1 });
+  const first = store.flushSaveNow();
+  store.setViewport({ x: 2, y: 0, scale: 1 });
+  const second = store.flushSaveNow();
+  const writesWhileFirstPending = [...positions];
+  firstWrite.resolve();
+  await Promise.all([first, second]);
+  assert.deepEqual(writesWhileFirstPending, [1]);
+  assert.deepEqual(positions, [1, 2]);
+});
+
+test('a failed save keeps the current board open when switching', async () => {
+  ipc.saveBoard = async () => { throw Error('disk full'); };
+  ipc.loadBoard = async () => '{}';
+  useSlateStore.setState({ settings: { ...useSlateStore.getState().settings, lastBoardId: 'B' } });
+  const store = useSlateStore.getState();
+  store.setViewport({ x: 12, y: 0, scale: 1 });
+  await store.selectBoard('B');
+  assert.equal(useSlateStore.getState().activeBoardId, 'A');
+  assert.equal(useSlateStore.getState().saveStatus, 'error');
+});
+
+test('deleting the last board clears the active document', async () => {
+  ipc.deleteBoard = async () => {};
+  ipc.listBoards = async () => [];
+  await useSlateStore.getState().deleteBoardById('A');
+  assert.equal(useSlateStore.getState().activeBoardId, null);
+});
+
+test('late board loads cannot override the latest selection', async () => {
+  const oldLoad = deferred<string>();
+  ipc.loadBoard = (id) => id === 'B' ? oldLoad.promise : Promise.resolve('{}');
+  useSlateStore.setState({ settings: { ...useSlateStore.getState().settings, lastBoardId: 'C' } });
+  const store = useSlateStore.getState();
+  const oldSelection = store.selectBoard('B');
+  await store.selectBoard('C');
+  oldLoad.resolve('{}');
+  await oldSelection;
+  assert.equal(useSlateStore.getState().activeBoardId, 'C');
+});
+
+test('an external reload cannot roll back edits made while it is reading', async () => {
+  const diskRead = deferred<string>();
+  ipc.loadBoard = () => diskRead.promise;
+  ipc.saveBoard = async () => {};
+  const store = useSlateStore.getState();
+  const reload = store.reloadActiveBoardFromDisk();
+  store.setViewport({ x: 34, y: 0, scale: 1 });
+  diskRead.resolve('{"nodes":[{"id":"stale"}]}');
+  await reload;
+  assert.deepEqual(useSlateStore.getState().nodes, []);
+  assert.equal(useSlateStore.getState().saveStatus, 'saving');
+  await store.flushSaveNow();
+});
+
+test('malformed board JSON leaves the current board open', async () => {
+  ipc.loadBoard = async () => '{';
+  useSlateStore.setState({ settings: { ...useSlateStore.getState().settings, lastBoardId: 'B' } });
+  await useSlateStore.getState().selectBoard('B');
+  assert.equal(useSlateStore.getState().activeBoardId, 'A');
+  assert.match(useSlateStore.getState().toast ?? '', /Could not open board/);
+});
+
+test('cleanup protects current, undo, redo and copied assets', async () => {
+  const snapshot = (file: string) => ({
+    nodes: [{ id: file, type: 'image' as const, x: 0, y: 0, width: 10, height: 10, file }],
+    edges: [], strokes: [],
+  });
+  useSlateStore.setState({
+    nodes: snapshot('assets/current.png').nodes,
+    past: [snapshot('assets/undo.png')],
+    future: [snapshot('assets/redo.png')],
+    clipboard: snapshot('assets/copied.png'),
+  });
+  let protectedPaths: string[] = [];
+  ipc.cleanUnusedAssets = async (paths) => {
+    protectedPaths = paths;
+    return { removedCount: 0, freedBytes: 0 };
+  };
+  await useSlateStore.getState().cleanUnusedAssets();
+  assert.deepEqual(protectedPaths.sort(), [
+    'assets/copied.png', 'assets/current.png', 'assets/redo.png', 'assets/undo.png',
+  ]);
+});
