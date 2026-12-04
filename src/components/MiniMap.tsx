@@ -17,7 +17,6 @@ const MiniMapInner: React.FC = () => {
   const strokes = useSlateStore((s) => s.strokes);
   const viewport = useSlateStore((s) => s.viewport);
   const setViewport = useSlateStore((s) => s.setViewport);
-  const draggingRef = useRef(false);
 
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
   const contentBounds = computeBoundsForItems(nodes, edges, strokes, nodeMap);
@@ -43,13 +42,18 @@ const MiniMapInner: React.FC = () => {
   const mapScale = Math.min((MAP_W - 12) / worldW, (MAP_H - 12) / worldH);
   const offX = (MAP_W - worldW * mapScale) / 2;
   const offY = (MAP_H - worldH * mapScale) / 2;
+  const mapping = { minX, minY, mapScale, offX, offY };
+  const dragMapping = useRef<typeof mapping | null>(null);
 
   const toMapX = (wx: number) => offX + (wx - minX) * mapScale;
   const toMapY = (wy: number) => offY + (wy - minY) * mapScale;
 
-  const navigateFromClient = (clientX: number, clientY: number, rect: DOMRect) => {
-    const mx = clientX - rect.left;
-    const my = clientY - rect.top;
+  const navigateFromClient = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (!dragMapping.current) return;
+    const { minX, minY, mapScale, offX, offY } = dragMapping.current;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const mx = (e.clientX - rect.left) * MAP_W / rect.width;
+    const my = (e.clientY - rect.top) * MAP_H / rect.height;
     const targetWorldX = minX + (mx - offX) / mapScale;
     const targetWorldY = minY + (my - offY) / mapScale;
     setViewport({
@@ -60,24 +64,18 @@ const MiniMapInner: React.FC = () => {
   };
 
   return (
-    <div
-      className="minimap-panel"
-      onMouseDown={(e) => {
-        draggingRef.current = true;
-        navigateFromClient(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect());
-      }}
-      onMouseMove={(e) => {
-        if (!draggingRef.current) return;
-        navigateFromClient(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect());
-      }}
-      onMouseUp={() => {
-        draggingRef.current = false;
-      }}
-      onMouseLeave={() => {
-        draggingRef.current = false;
-      }}
-    >
-      <svg width={MAP_W} height={MAP_H}>
+    <div className="minimap-panel">
+      <svg
+        width={MAP_W}
+        height={MAP_H}
+        onMouseDown={(e) => {
+          dragMapping.current = mapping;
+          navigateFromClient(e);
+        }}
+        onMouseMove={navigateFromClient}
+        onMouseUp={() => { dragMapping.current = null; }}
+        onMouseLeave={() => { dragMapping.current = null; }}
+      >
         {nodes.map((n) => (
           <rect
             key={n.id}
