@@ -168,6 +168,8 @@ interface SlateState {
   resetViewport: () => void;
   zoomBy: (factor: number, center?: { x: number; y: number }) => void;
   zoomToFit: (selectionOnly: boolean) => void;
+  startViewportInertia: (vx: number, vy: number) => void;
+  stopViewportMotion: () => void;
   jumpToNode: (nodeId: string) => void;
   setSelectedIds: (ids: string[]) => void;
   expandGroupSelection: (ids: string[]) => string[];
@@ -291,6 +293,11 @@ function mergeSettings(raw: string): SlateSettings {
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      // In-app motion setting wins over the OS. First run (no saved value) starts from the OS preference.
+      reducedMotion:
+        typeof parsed.reducedMotion === 'boolean'
+          ? parsed.reducedMotion
+          : (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false),
       uiScale: clampUiScale(parsed.uiScale ?? DEFAULT_SETTINGS.uiScale),
       pinnedBoards: Array.isArray(parsed.pinnedBoards) ? parsed.pinnedBoards : [],
       recentColors: Array.isArray(parsed.recentColors) ? parsed.recentColors.slice(0, 8) : [],
@@ -717,10 +724,13 @@ export const useSlateStore = create<SlateState>((set, get) => {
       }
       const start = { ...get().viewport };
       const t0 = performance.now();
-      const duration = 180;
+      // Longer glide for longer trips, eased out (quint) for a soft landing.
+      const travel = Math.hypot(target.x - start.x, target.y - start.y);
+      const zoomTravel = Math.abs(Math.log(target.scale / start.scale));
+      const duration = Math.min(420, 200 + travel * 0.12 + zoomTravel * 140);
       const step = (now: number) => {
         const raw = Math.min(1, (now - t0) / duration);
-        const ease = 1 - (1 - raw) ** 3;
+        const ease = 1 - (1 - raw) ** 5;
         const next: Viewport = {
           x: start.x + (target.x - start.x) * ease,
           y: start.y + (target.y - start.y) * ease,
@@ -737,6 +747,40 @@ export const useSlateStore = create<SlateState>((set, get) => {
       viewportAnimFrame = requestAnimationFrame(step);
     },
 
+    startViewportInertia: (vx, vy) => {
+      if (viewportAnimFrame !== null) {
+        cancelAnimationFrame(viewportAnimFrame);
+        viewportAnimFrame = null;
+      }
+      let velX = vx;
+      let velY = vy;
+      let last = performance.now();
+      const step = (now: number) => {
+        const dt = Math.min(32, now - last);
+        last = now;
+        const decay = Math.pow(0.991, dt); // px/ms friction, frame-rate independent
+        velX *= decay;
+        velY *= decay;
+        const vp = get().viewport;
+        set({ viewport: { ...vp, x: vp.x + velX * dt, y: vp.y + velY * dt } });
+        if (Math.hypot(velX, velY) > 0.02) {
+          viewportAnimFrame = requestAnimationFrame(step);
+        } else {
+          viewportAnimFrame = null;
+          scheduleSave();
+        }
+      };
+      viewportAnimFrame = requestAnimationFrame(step);
+    },
+
+    stopViewportMotion: () => {
+      if (viewportAnimFrame !== null) {
+        cancelAnimationFrame(viewportAnimFrame);
+        viewportAnimFrame = null;
+        scheduleSave();
+      }
+    },
+
     resetViewport: () => {
       get().animateViewportTo({ x: 0, y: 0, scale: 1 });
     },
@@ -748,7 +792,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
       const cy = center ? center.y : window.innerHeight / 2;
       const worldX = (cx - vp.x) / vp.scale;
       const worldY = (cy - vp.y) / vp.scale;
-      get().setViewport({
+      get().animateViewportTo({
         scale: newScale,
         x: cx - worldX * newScale,
         y: cy - worldY * newScale,

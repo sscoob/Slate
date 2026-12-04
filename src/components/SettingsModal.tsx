@@ -371,7 +371,7 @@ export const SettingsModal: React.FC = () => {
                     <div className="setting-row">
                       <div className="setting-meta">
                         <span>Interface motion</span>
-                        <small>Subtle spring transitions &amp; canvas pulses</small>
+                        <small>Spring transitions, pan momentum &amp; object pop-ins (overrides Windows animation setting)</small>
                       </div>
                       <div className="swatch-row">
                         <button

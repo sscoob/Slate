@@ -3,6 +3,9 @@ import ReactDOM from 'react-dom/client';
 import App from './App';
 import { ipc } from './ipc';
 import './styles.css';
+import { installChromeMotion } from './motion';
+
+installChromeMotion();
 
 class ErrorBoundary extends React.Component<
   { children: React.ReactNode },

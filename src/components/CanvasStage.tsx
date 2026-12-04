@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Konva from 'konva';
+import { useCanvasMotion, skipSpawnFx, suppressSpawnFx } from '../canvasMotion';
+import { motionReduced } from '../motion';
 import {
   Arrow,
   Circle as KonvaCircle,
@@ -474,6 +476,7 @@ interface CanvasStageProps {
 
 export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   const stageRef = useRef<Konva.Stage | null>(null);
+  useCanvasMotion(stageRef);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const edgeInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -588,6 +591,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     startClientY: number;
     origX: number;
     origY: number;
+    samples?: { x: number; y: number; t: number }[];
   }>({ active: false, startClientX: 0, startClientY: 0, origX: 0, origY: 0 });
 
   const erasingRef = useRef(false);
@@ -825,6 +829,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     if (!stage) return;
 
     setContextMenu(null);
+    useSlateStore.getState().stopViewportMotion();
 
     if (evt.button === 0) {
       clickIntentRef.current.downX = evt.clientX;
@@ -846,6 +851,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         startClientY: evt.clientY,
         origX: viewport.x,
         origY: viewport.y,
+        samples: [],
       };
       setIsPanning(true);
       return;
@@ -979,6 +985,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
           startClientY: evt.clientY,
           origX: viewport.x,
           origY: viewport.y,
+          samples: [],
         };
         setIsPanning(true);
       }
@@ -1035,6 +1042,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     if (panningRef.current.active) {
       const dx = evt.clientX - panningRef.current.startClientX;
       const dy = evt.clientY - panningRef.current.startClientY;
+      const samples = panningRef.current.samples;
+      if (samples) {
+        const t = performance.now();
+        samples.push({ x: evt.clientX, y: evt.clientY, t });
+        while (samples.length > 2 && t - samples[0].t > 80) samples.shift();
+      }
       setViewport({
         ...viewport,
         x: panningRef.current.origX + dx,
@@ -1183,6 +1196,23 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     if (panningRef.current.active) {
       panningRef.current.active = false;
       setIsPanning(false);
+      // Momentum: carry the release velocity into a short friction glide.
+      const samples = panningRef.current.samples;
+      if (samples && samples.length >= 2 && !motionReduced()) {
+        const first = samples[0];
+        const lastS = samples[samples.length - 1];
+        const dt = lastS.t - first.t;
+        const idle = performance.now() - lastS.t;
+        if (dt > 8 && idle < 60) {
+          const vx = (lastS.x - first.x) / dt;
+          const vy = (lastS.y - first.y) / dt;
+          const speed = Math.hypot(vx, vy);
+          if (speed > 0.5) {
+            const k = Math.min(1, 2.8 / speed); // cap fling speed
+            useSlateStore.getState().startViewportInertia(vx * k, vy * k);
+          }
+        }
+      }
       if (clickIntentRef.current.maxTravel > 4) {
         clickIntentRef.current.lastInteractionEndMs = now;
       }
@@ -1212,6 +1242,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       const w = draftShape.width > 8 ? draftShape.width : defaultW;
       const h = draftShape.height > 8 ? draftShape.height : defaultH;
       const id = makeId(draftShape.type);
+      skipSpawnFx(id);
       addNode({
         id,
         type: draftShape.type,
@@ -1440,6 +1471,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       const origStrokes = s.strokes.filter((st) => idSet.has(st.id) && !st.locked);
       const origEdges = s.edges.filter((ed) => !ed.locked && subtree.edgeIds.has(ed.id));
       if (origNodes.length > 0 || origStrokes.length > 0) {
+        suppressSpawnFx();
         pushHistory();
         const nodeIdMap = new Map<string, string>();
         const groupIdMap = new Map<string, string>();
@@ -2775,6 +2807,36 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
             const pad = 8 / viewport.scale;
             return (
               <Rect
+                key={pulseNodeId}
+                ref={(r) => {
+                  // Ripple: ring breathes outward and fades, twice.
+                  if (!r || r.getAttr('rippling') || motionReduced()) return;
+                  r.setAttr('rippling', true);
+                  const grow = 14 / viewport.scale;
+                  const base = { x: r.x(), y: r.y(), width: r.width(), height: r.height() };
+                  let runs = 0;
+                  const play = () => {
+                    if (!r.getStage() || runs >= 2) return;
+                    runs += 1;
+                    r.setAttrs({ ...base, opacity: 1 });
+                    const tw = new Konva.Tween({
+                      node: r,
+                      duration: 0.55,
+                      easing: Konva.Easings.EaseOut,
+                      x: base.x - grow,
+                      y: base.y - grow,
+                      width: base.width + grow * 2,
+                      height: base.height + grow * 2,
+                      opacity: 0,
+                      onFinish: () => {
+                        tw.destroy();
+                        play();
+                      },
+                    });
+                    tw.play();
+                  };
+                  play();
+                }}
                 x={pn.x - pad}
                 y={pn.y - pad}
                 width={pn.width + pad * 2}
