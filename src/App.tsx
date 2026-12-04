@@ -481,6 +481,14 @@ export const App: React.FC = () => {
           state.setExportModalOpen(false);
           return;
         }
+        if (state.settingsOpen) {
+          state.setSettingsOpen(false);
+          return;
+        }
+        if (state.linkModalOpen) {
+          state.setLinkModalOpen(false);
+          return;
+        }
         if (state.formatPainterActive) {
           state.setFormatPainterActive(false);
           return;

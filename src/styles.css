@@ -7,7 +7,11 @@
   --text: #f1f5f9;
   --muted: #94a3b8;
   --accent: #38bdf8;
-  --accent-bg: rgba(56, 189, 248, 0.16);
+  --accent-bg: color-mix(in srgb, var(--accent) 16%, transparent);
+  --accent-line: color-mix(in srgb, var(--accent) 34%, transparent);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --panel-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.045);
   --danger: #f87171;
   --ui-scale: 1;
 }
@@ -1575,44 +1579,51 @@ body,
 @keyframes slate-unfurl {
   from {
     opacity: 0;
-    transform: translateY(-4px) scale(0.96);
+    translate: 0 -5px;
+    scale: 0.96;
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    translate: 0 0;
+    scale: 1;
   }
 }
 
+/* Kept as an alias: individual `translate`/`scale` compose with translateX(-50%) */
 @keyframes slate-unfurl-centered {
   from {
     opacity: 0;
-    transform: translateX(-50%) translateY(-4px) scale(0.96);
+    translate: 0 -5px;
+    scale: 0.96;
   }
   to {
     opacity: 1;
-    transform: translateX(-50%) translateY(0) scale(1);
+    translate: 0 0;
+    scale: 1;
   }
 }
 
 @keyframes slate-sidebar-in {
   from {
     opacity: 0;
-    transform: translateX(-16px);
+    translate: -18px 0;
   }
   to {
     opacity: 1;
-    transform: translateX(0);
+    translate: 0 0;
   }
 }
 
 @keyframes slate-modal-in {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.975);
+    translate: 0 10px;
+    scale: 0.96;
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    translate: 0 0;
+    scale: 1;
   }
 }
 
@@ -1626,30 +1637,35 @@ body,
 }
 
 .shape-popover,
-.spacing-popover {
-  animation: slate-unfurl-centered 150ms cubic-bezier(0.22, 1, 0.36, 1);
+.spacing-popover,
+.color-hex-popover {
+  animation: slate-unfurl 190ms var(--ease-spring);
+  transform-origin: top center;
 }
 
-.context-menu,
+.context-menu {
+  animation: slate-unfurl 170ms var(--ease-out);
+}
+
 .sub-bar {
-  animation: slate-unfurl 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: slate-unfurl 200ms var(--ease-out);
 }
 
 .sidebar {
-  animation: slate-sidebar-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: slate-sidebar-in 240ms var(--ease-out);
 }
 
 .modal-backdrop {
-  animation: slate-backdrop-in 150ms ease-out;
+  animation: slate-backdrop-in 180ms ease-out;
 }
 
 .modal-card,
 .palette-card {
-  animation: slate-modal-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: slate-modal-in 260ms var(--ease-spring);
 }
 
 .toast {
-  animation: slate-unfurl-centered 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: slate-modal-in 260ms var(--ease-spring);
 }
 
 /* Redesigned V7 Settings Modal (Sidebar + Content + Search) */
@@ -2177,12 +2193,529 @@ body {
   transition-duration: 0.01ms !important;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+/* OS prefers-reduced-motion seeds the in-app setting on first run (see mergeSettings);
+   after that [data-reduced-motion] above is the single switch. */
+
+/* =====================================================================
+   V11 Motion & Depth Pass: springy controls, staggered lists, exit ghosts,
+   animated tooltips & toggles, boot choreography, board crossfade
+   ===================================================================== */
+
+/* Depth: faint top highlight + layered soft shadows on every chrome surface */
+.floating-bar,
+.sidebar,
+.modal-card,
+.palette-card,
+.context-menu,
+.micro-action-pill,
+.toast,
+.minimap-panel {
+  box-shadow: var(--panel-highlight), 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 32px rgba(0, 0, 0, 0.42);
+}
+
+.modal-backdrop {
+  backdrop-filter: blur(3px) saturate(0.9);
+}
+
+/* Springy press + smooth release on every button family */
+.icon-btn,
+.mini-icon-btn,
+.mini-pill-btn,
+.micro-btn,
+.mini-btn,
+.btn-primary,
+.btn-secondary,
+.width-btn,
+.shape-opt,
+.zoom-readout,
+.folder-btn,
+.settings-gear-btn,
+.toast-undo-btn {
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 160ms ease,
+    transform 220ms var(--ease-spring);
+}
+
+.icon-btn:active:not(:disabled),
+.mini-icon-btn:active,
+.mini-pill-btn:active,
+.micro-btn:active,
+.mini-btn:active,
+.width-btn:active,
+.shape-opt:active,
+.btn-secondary:active,
+.btn-primary:active,
+.toast-undo-btn:active {
+  transform: scale(0.92);
+  transition-duration: 70ms;
+}
+
+/* Icons nudge up on hover */
+.icon-btn svg,
+.micro-btn svg,
+.mini-icon-btn svg {
+  transition: transform 220ms var(--ease-spring);
+}
+
+.icon-btn:hover:not(:disabled) svg,
+.micro-btn:hover svg,
+.mini-icon-btn:hover svg {
+  transform: translateY(-1px) scale(1.06);
+}
+
+/* Gear spins a little */
+.settings-gear-btn svg {
+  transition: transform 420ms var(--ease-spring);
+}
+
+.settings-gear-btn:hover svg {
+  transform: rotate(60deg);
+}
+
+/* Primary button: accent glow on hover */
+.btn-primary:hover:not(:disabled) {
+  box-shadow: 0 0 0 1px var(--accent-line), 0 6px 18px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+/* Sliding tool pill gets a soft spring + active icon pop */
+.tool-active-pill {
+  transition:
+    transform 320ms var(--ease-spring),
+    width 260ms var(--ease-out),
+    height 260ms var(--ease-out);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+@keyframes slate-icon-pop {
+  0% {
+    scale: 0.78;
   }
+  60% {
+    scale: 1.14;
+  }
+  100% {
+    scale: 1;
+  }
+}
+
+.main-toolbar .tool-btn.active svg,
+.micro-btn.active svg,
+.mini-icon-btn.active svg {
+  animation: slate-icon-pop 300ms var(--ease-out);
+}
+
+/* Swatches: springy hover + selected ring grows in */
+.swatch {
+  transition: transform 220ms var(--ease-spring), border-color 140ms ease, box-shadow 200ms ease;
+}
+
+.swatch:hover {
+  transform: scale(1.18);
+}
+
+.swatch:active {
+  transform: scale(0.9);
+  transition-duration: 70ms;
+}
+
+/* Staggered list entrances */
+@keyframes slate-item-in {
+  from {
+    opacity: 0;
+    translate: 0 -3px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+.context-menu > *,
+.shape-popover > *,
+.sidebar-list > * {
+  animation: slate-item-in 220ms var(--ease-out) backwards;
+}
+
+.context-menu > :nth-child(1), .shape-popover > :nth-child(1), .sidebar-list > :nth-child(1) { animation-delay: 15ms; }
+.context-menu > :nth-child(2), .shape-popover > :nth-child(2), .sidebar-list > :nth-child(2) { animation-delay: 30ms; }
+.context-menu > :nth-child(3), .shape-popover > :nth-child(3), .sidebar-list > :nth-child(3) { animation-delay: 45ms; }
+.context-menu > :nth-child(4), .shape-popover > :nth-child(4), .sidebar-list > :nth-child(4) { animation-delay: 60ms; }
+.context-menu > :nth-child(5), .shape-popover > :nth-child(5), .sidebar-list > :nth-child(5) { animation-delay: 75ms; }
+.context-menu > :nth-child(6), .shape-popover > :nth-child(6), .sidebar-list > :nth-child(6) { animation-delay: 90ms; }
+.context-menu > :nth-child(7), .shape-popover > :nth-child(7), .sidebar-list > :nth-child(7) { animation-delay: 105ms; }
+.context-menu > :nth-child(8), .shape-popover > :nth-child(8), .sidebar-list > :nth-child(8) { animation-delay: 120ms; }
+.context-menu > :nth-child(n + 9), .shape-popover > :nth-child(n + 9), .sidebar-list > :nth-child(n + 9) { animation-delay: 135ms; }
+
+/* Menu & list rows: hover slides content a hair */
+.context-menu button,
+.palette-row,
+.board-row {
+  transition: background-color 130ms ease, color 130ms ease, padding-left 200ms var(--ease-out);
+}
+
+.context-menu button:hover:not(:disabled) {
+  padding-left: 13px;
+}
+
+/* Active board row: accent bar grows in */
+.board-row {
+  position: relative;
+}
+
+.board-row::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 22%;
+  bottom: 22%;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--accent);
+  scale: 1 0;
+  transition: scale 260ms var(--ease-spring);
+}
+
+.board-row.active::before {
+  scale: 1 1;
+}
+
+/* Settings: section content fades as you switch tabs */
+.settings-sections {
+  animation: slate-item-in 240ms var(--ease-out);
+}
+
+.settings-nav-indicator {
+  transition: transform 300ms var(--ease-spring);
+}
+
+/* Animated toggle switches (replaces native checkboxes in Settings & Export) */
+.modal-card input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  width: 32px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.24);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  cursor: pointer;
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.modal-card input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  transition: translate 260ms var(--ease-spring), width 160ms ease;
+}
+
+.modal-card input[type='checkbox']:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.modal-card input[type='checkbox']:checked::after {
+  translate: 14px 0;
+  background: #fff;
+}
+
+.modal-card input[type='checkbox']:active::after {
+  width: 15px;
+}
+
+.modal-card input[type='checkbox']:checked:active::after {
+  translate: 11px 0;
+}
+
+.modal-card input[type='checkbox']:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Range sliders: accent thumb that grows under the finger */
+.modal-card input[type='range'],
+.mini-slider,
+.spacing-slider {
+  accent-color: var(--accent);
+  transition: filter 140ms ease;
+}
+
+.modal-card input[type='range']:hover,
+.mini-slider:hover,
+.spacing-slider:hover {
+  filter: brightness(1.15);
+}
+
+/* Save indicator: breathing ring while saving, settle pop when saved */
+.save-dot {
+  transition: background-color 240ms ease, scale 300ms var(--ease-spring);
+}
+
+@keyframes slate-save-breathe {
+  0% {
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 6px rgba(251, 191, 36, 0);
+  }
+}
+
+.save-dot.saving {
+  animation: slate-save-breathe 900ms ease-out infinite;
+  scale: 0.85;
+}
+
+/* Floating pills over the canvas fade/scale in */
+@keyframes slate-pop-in {
+  from {
+    opacity: 0;
+    scale: 0.9;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+.micro-action-pill {
+  animation: slate-pop-in 200ms var(--ease-spring);
+}
+
+.degree-pill,
+.resize-dim-pill,
+.dim-match-pill {
+  animation: slate-pop-in 140ms var(--ease-out);
+}
+
+.drop-halo-pill {
+  animation: slate-pop-in 260ms var(--ease-spring);
+}
+
+@keyframes slate-halo-breathe {
+  0%,
+  100% {
+    background-color: color-mix(in srgb, var(--accent) 5%, transparent);
+  }
+  50% {
+    background-color: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+}
+
+.drop-halo-overlay {
+  animation: slate-backdrop-in 140ms ease-out, slate-halo-breathe 1.6s ease-in-out infinite;
+}
+
+/* Boot choreography: chrome glides in, staggered (fill: backwards so Zen Mode still wins after) */
+@keyframes slate-boot-down {
+  from {
+    opacity: 0;
+    translate: 0 -10px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes slate-boot-up {
+  from {
+    opacity: 0;
+    translate: 0 10px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+.floating-bar.top-left {
+  animation: slate-boot-down 420ms var(--ease-out) 60ms backwards;
+}
+
+.floating-stack.top-center > .floating-bar:first-child {
+  animation: slate-boot-down 460ms var(--ease-out) 120ms backwards;
+}
+
+.floating-bar.bottom-left,
+.floating-bar.bottom-right {
+  animation: slate-boot-up 460ms var(--ease-out) 180ms backwards;
+}
+
+.empty-board-hint {
+  animation: slate-backdrop-in 700ms ease-out 350ms backwards;
+}
+
+/* Board switch: soft canvas crossfade (opacity only; Stage stays 1:1) */
+@keyframes slate-board-enter {
+  from {
+    opacity: 0.25;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.canvas-wrapper.board-enter {
+  animation: slate-board-enter 260ms var(--ease-out);
+}
+
+/* Zen mode slides chrome away smoothly in both directions */
+.floating-bar,
+.floating-stack,
+.minimap-panel {
+  transition: opacity 220ms ease, transform 260ms var(--ease-out);
+}
+
+.top-center {
+  transition: left 220ms var(--ease-out), opacity 220ms ease;
+}
+
+.bottom-left {
+  transition: left 220ms var(--ease-out), opacity 220ms ease, transform 260ms var(--ease-out);
+}
+
+/* Board pill keeps its own hover/press transitions on top of the shared bar ones */
+.board-pill-btn {
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 200ms ease,
+    opacity 220ms ease,
+    transform 220ms var(--ease-spring);
+}
+
+/* Exit ghosts: static clones animate out after React unmounts the original */
+.slate-ghost,
+.slate-ghost * {
+  pointer-events: none !important;
+}
+
+.slate-ghost * {
+  animation: none !important;
+  transition: none !important;
+}
+
+@keyframes slate-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes slate-drop-out {
+  to {
+    opacity: 0;
+    translate: 0 6px;
+    scale: 0.97;
+  }
+}
+
+@keyframes slate-lift-out {
+  to {
+    opacity: 0;
+    translate: 0 -4px;
+    scale: 0.96;
+  }
+}
+
+@keyframes slate-sidebar-out {
+  to {
+    opacity: 0;
+    translate: -18px 0;
+  }
+}
+
+.slate-ghost {
+  animation: slate-lift-out 170ms var(--ease-out) forwards !important;
+}
+
+.slate-ghost.modal-backdrop,
+.slate-ghost.drop-halo-overlay {
+  animation: slate-fade-out 180ms ease-out forwards !important;
+}
+
+.slate-ghost.modal-backdrop > * {
+  animation: slate-drop-out 180ms var(--ease-out) forwards !important;
+}
+
+.slate-ghost.sidebar {
+  animation: slate-sidebar-out 190ms var(--ease-out) forwards !important;
+}
+
+.slate-ghost.toast {
+  animation: slate-drop-out 180ms var(--ease-out) forwards !important;
+}
+
+/* Animated tooltips (replace native title popups) */
+.slate-tip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 200;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 280px;
+  padding: calc(5px * var(--ui-scale)) calc(9px * var(--ui-scale));
+  border-radius: calc(7px * var(--ui-scale));
+  background: #0b0d11;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #e2e8f0;
+  font-family: 'Segoe UI', Inter, system-ui, sans-serif;
+  font-size: calc(11.5px * var(--ui-scale));
+  font-weight: 500;
+  line-height: 1.3;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  opacity: 0;
+  translate: 0 -3px;
+  scale: 0.96;
+  visibility: hidden;
+  transition: opacity 140ms ease, translate 180ms var(--ease-out), scale 180ms var(--ease-out), visibility 0s linear 140ms;
+}
+
+.slate-tip[data-side='above'] {
+  translate: 0 3px;
+}
+
+.slate-tip.show {
+  opacity: 1;
+  translate: 0 0;
+  scale: 1;
+  visibility: visible;
+  transition: opacity 140ms ease, translate 180ms var(--ease-out), scale 180ms var(--ease-out), visibility 0s;
+}
+
+.slate-tip.instant {
+  transition: none;
+}
+
+.slate-tip kbd {
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(255, 255, 255, 0.05);
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 0.88em;
+  color: #94a3b8;
+}
+
+/* Keep reduced-motion users fully static (re-asserted after the V11 rules) */
+[data-reduced-motion='true'] .slate-tip {
+  transition: none;
+}
+
+/* Fix: a fixed element at left:50% shrink-wraps to half the viewport, which forced the
+   toolbar into two rows on wide windows. Size to content; max-width still clamps. */
+.floating-stack.top-center {
+  width: max-content;
 }

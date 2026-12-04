@@ -1,81 +1,136 @@
 <p align="center">
-  <img src="src-tauri/icons/128x128@2x.png" alt="Slate Logo" width="96" height="96" />
+  <img src="src-tauri/icons/128x128@2x.png" alt="Slate logo" width="88" height="88" />
 </p>
 
 <h1 align="center">Slate</h1>
 
 <p align="center">
-  A fast, local-first, minimalist infinite-canvas whiteboard for Windows built with Tauri v2, React, TypeScript, and Konva.
+  <b>A calm, fast whiteboard for Windows.</b><br/>
+  Infinite canvas. Local files. Zero clutter.
+</p>
+
+<p align="center">
+  <a href="https://github.com/sscoob/Slate/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/sscoob/Slate?style=flat-square&color=38bdf8&label=release" /></a>
+  <img alt="Windows" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0f1115?style=flat-square&logo=windows" />
+  <img alt="Size" src="https://img.shields.io/badge/installer-~2%20MB-0f1115?style=flat-square" />
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-0f1115?style=flat-square" /></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/sscoob/Slate/releases/latest"><b>⬇ Download for Windows</b></a>
+</p>
+
+<p align="center">
+  <img src="docs/demo.gif" alt="Slate in motion: tooltips, pop-in duplicates, fade-out delete, context menu, sidebar, pan momentum, zoom glide and command palette" width="900" />
 </p>
 
 ---
 
-## Download (Windows)
+## Why Slate
 
-Grab the latest Windows installer (`Slate_10.1.0_x64-setup.exe`) from [**GitHub Releases**](https://github.com/sscoob/Slate/releases/latest).
+| | |
+| :-- | :-- |
+| **Feels smooth** | Spring animations, pan momentum, camera glides, objects that pop in and fade out. |
+| **Stays out of the way** | One slim toolbar. Formatting shows up only when you select something. |
+| **Your files, your disk** | Boards are plain `.canvas` JSON in `Documents\Slate`. No account, no cloud. |
+| **Fast with big boards** | Only what's on screen is drawn. Moving and zooming never wait on the disk. |
+| **Drop anything in** | Images, files, folders, links, other boards, and app launchers with real icons. |
+| **Agent-ready** | A Python CLI (`cli-anything-slate`) lets AI agents build boards live. |
 
-## Features
+<table>
+  <tr>
+    <td><img src="docs/selection.png" alt="Selecting a shape shows handles, quick actions and formatting bars" /></td>
+    <td><img src="docs/palette.png" alt="Ctrl+K command palette over a blurred board" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Select → handles, quick actions, formatting</sub></td>
+    <td align="center"><sub><code>Ctrl+K</code> → jump to anything</sub></td>
+  </tr>
+</table>
 
-- **Fast at Scale & Zero-Flash Boot:** Spatial viewport culling renders only visible nodes, strokes, and edges (plus a 220px prefetch margin) to keep pan/zoom smooth and memory lean; zero-flash dark boot with Windows immersive dark titlebar, HiDPI multi-monitor DPR scaling, and automatic restore of window geometry, last board, and per-board camera state.
-- **Local-First JSON Canvas Storage & Data Safety:** Boards live as clean `.canvas` JSON files (with `assets/` and `settings.json`) in `%USERPROFILE%\Documents\Slate\`. Includes `.trash/` soft-delete with 6s Undo toast, rolling 3-revision `.backups/`, sidebar board pinning & duplication, lazy broken-path detection (`Missing` badge + 1-click Relink), and safe `Clean Unused Assets` in Settings.
-- **Zero-Jitter Pointer-Driven Transform Engine:** Deterministic anchored corner/edge resizing and center-locked rotation across plain text, shapes, images, file/folder/link cards, freehand drawings, and multi-select groups — with magnetic angle snapping (`0°`, `45°`, `90°`, `135°`, `180°`; `Shift` for `15°`; `Alt` for free).
-- **Canva-Style Rich Text & Smart Shapes:** 4 corner handles scale font size proportionally; left/right edge pills reflow wrap width with tight-hugging bounds; inline editing on rotated items (`Ctrl+Enter` commit, `Ctrl+Shift+V` plain paste, `Tab`/`Shift+Tab` list indent), presets (`Heading`, `Subheading`, `Body`), case cycling, line-height & letter-spacing controls, and optional background pills.
-- **Smart Connectors & Quick Flow:** Straight, curved, and elbow arrows glued accurately to rotated node edges, draggable midpoint bend handle (double-click to reset), one-click **Swap Direction**, Quick Flow spawning, Section **Fit to Contents**, and live alignment/spacing guides.
-- **In-Board Find, Native Explorer Paste & Eyedropper:** `Ctrl+F` floating find bar with on-canvas highlights and `Enter`/`Shift+Enter` camera gliding; `Ctrl+C` -> `Ctrl+V` files/folders/images/apps straight from Windows Explorer (`CF_HDROP` or raw paths); tactile drag-over drop halo; native `EyeDropper` color sampling in pickers.
-- **File, Folder, Web, Board & App Launcher Cards:** Insert local files, folders, web/board links, or launchable Windows apps (`.exe`/`.lnk`/`.bat`/`.cmd`/`.url` via searchable Start Menu picker or drag-and-drop) with real high-res Win32 native icon extraction and compact Tile or Card modes.
-- **Unrestricted Scaling & Group-Aware Layout:** Scale text, cards, app launchers, shapes, images, and strokes to any size on the infinite canvas; align, distribute, tidy up, and bulk-format grouped/multi-selected items, or double-click to drill into a group child.
-- **Selectable Freehand Drawings:** Pen and highlighter strokes are first-class selectable, hoverable, resizable, rotatable, and multi-draggable objects.
-- **Customizable Settings, UI Scale & Micro-Animations:** Organized sidebar Settings with live search, `85%`–`150%` chrome-only UI scaling, live toolbar keybind labels, tactile sliding tool pill & reduced-motion support, `Ctrl+K` command palette, mini-map, and live external-file reload.
-- **Agent-Ready CLI (`cli-anything-slate`):** Included Python agent harness in `agent-harness/` for programmatic board creation, layout checks, auto-layout, and SVG/PNG export with live sync to the open app.
+## What's new in v11 — Motion
 
-## Tech Stack
+- Objects **pop in** when created and **fade out** when deleted.
+- **Pan momentum**: flick the canvas and it glides to a stop.
+- **Camera glides** on zoom buttons, Fit, and find/jump, with a ripple on the target.
+- Menus, modals, sidebar and toasts **animate out** instead of vanishing.
+- **Springy buttons**, animated **toggle switches**, and **fast tooltips** with shortcut chips.
+- Fixed: Windows "Animation effects: off" no longer silently disables all of Slate's motion. Pick **Full** or **Reduced** in *Settings → Workspace*.
+- Fixed: the toolbar no longer wraps into two rows on wide windows. `Esc` now closes Settings.
 
-- **Desktop Shell & Backend:** Tauri v2 (Rust) — native file/folder/image dialogs, atomic JSON persistence, live file-watcher sync, cached image data URLs.
-- **Frontend:** React 19, TypeScript, Vite, Zustand, Konva (`react-konva`), Lucide icons.
-- **Agent Harness:** Python (`click`, `prompt_toolkit`, `pillow`, `pytest`).
+## Get started
 
-## Default Keyboard Shortcuts
+1. Download `Slate_<version>_x64-setup.exe` from [Releases](https://github.com/sscoob/Slate/releases/latest).
+2. Run it. Updates install over the old version. Your boards are kept.
+3. Double-click the canvas to type. Drag files in. Press <kbd>?</kbd> for all shortcuts.
 
-| Action | Shortcut |
+<details>
+<summary><b>Keyboard shortcuts</b></summary>
+
+| Action | Keys |
 | --- | --- |
-| Select / Pan | `V` (or hold `Space`) |
-| Shapes / Pen / Highlighter / Eraser | `S` / `P` / `M` / `E` |
-| Plain Text / Smart Arrow | `T` / `A` |
-| Command Palette / Find on Board | `Ctrl+K` / `Ctrl+F` |
-| Undo / Redo | `Ctrl+Z` / `Ctrl+Y` |
-| Duplicate / Delete | `Ctrl+D` / `Del` |
-| Copy / Paste Style | `Ctrl+Alt+C` / `Ctrl+Alt+V` |
-| Group / Ungroup | `Ctrl+G` / `Ctrl+Shift+G` |
-| Lock / Unlock | `Ctrl+L` |
-| Zoom to Fit All / Selection / Reset | `Shift+1` / `Shift+2` / `Ctrl+0` |
-| Toggle Sidebar / Settings / Cheat Sheet | `Ctrl+B` / `Ctrl+,` / `?` |
+| Select / Pan | <kbd>V</kbd> (or hold <kbd>Space</kbd>) |
+| Shapes / Pen / Highlighter / Eraser | <kbd>S</kbd> / <kbd>P</kbd> / <kbd>M</kbd> / <kbd>E</kbd> |
+| Text / Arrow | <kbd>T</kbd> / <kbd>A</kbd> |
+| Command palette / Find | <kbd>Ctrl</kbd>+<kbd>K</kbd> / <kbd>Ctrl</kbd>+<kbd>F</kbd> |
+| Undo / Redo | <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd> |
+| Duplicate / Delete | <kbd>Ctrl</kbd>+<kbd>D</kbd> / <kbd>Del</kbd> |
+| Copy / Paste style | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>C</kbd> / <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> |
+| Group / Ungroup | <kbd>Ctrl</kbd>+<kbd>G</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> |
+| Lock / Unlock | <kbd>Ctrl</kbd>+<kbd>L</kbd> |
+| Fit all / Fit selection / Reset zoom | <kbd>Shift</kbd>+<kbd>1</kbd> / <kbd>Shift</kbd>+<kbd>2</kbd> / <kbd>Ctrl</kbd>+<kbd>0</kbd> |
+| Sidebar / Settings / Cheat sheet | <kbd>Ctrl</kbd>+<kbd>B</kbd> / <kbd>Ctrl</kbd>+<kbd>,</kbd> / <kbd>?</kbd> |
 
-## Build from Source (Windows)
+All shortcuts can be changed in *Settings → Keybindings*.
+</details>
 
-### Prerequisites
-- [Node.js](https://nodejs.org/) (v20+)
-- [Rust](https://rustup.rs/) (`stable-x86_64-pc-windows-msvc`)
-- Visual Studio 2022 Build Tools (`Desktop development with C++` + Windows 11 SDK)
+<details>
+<summary><b>Everything it can do</b></summary>
 
-### Development & Production Build
+- **Canvas:** smooth wheel/trackpad zoom, pan momentum, dot or line grid, snap to grid, mini-map, Zen mode.
+- **Text:** rich inline editing, presets, lists, case cycling, spacing controls, optional background pill.
+- **Shapes & arrows:** 10 shapes, sections with *Fit to contents*, straight/curved/elbow arrows glued to edges, Quick Flow `+` handles.
+- **Transform:** zero-jitter resize and rotate with angle snaps (<kbd>Shift</kbd> = 15°, <kbd>Alt</kbd> = free), smart guides, size-match hints.
+- **Media & cards:** paste screenshots, drop images/files/folders, link cards, board links, Windows app launchers.
+- **Organize:** groups, align/distribute/tidy, lock, layers, find on board, pinned boards.
+- **Safety:** autosave, 3 rolling backups per board, trash with undo, missing-file relink, clean unused assets.
+- **Personalize:** accent color, 85–150% UI scale, custom keybindings, Full/Reduced motion.
+</details>
+
+<details>
+<summary><b>Build from source</b></summary>
+
+Needs [Node.js](https://nodejs.org/) 20+, [Rust](https://rustup.rs/) (MSVC), and Visual Studio 2022 Build Tools (*Desktop development with C++*).
+
 ```powershell
 npm install
-npm run tauri dev      # Run in development mode
-npm run tauri build    # Build release binary + NSIS installer
+npm run tauri dev      # run in development
+npm run tauri build    # release build + NSIS installer
 ```
 
-### Run Tests
+Tests:
+
 ```powershell
-npm run typecheck
+npm run build
 node --test tests/geometry.test.ts
-cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings
+cd src-tauri; cargo test; cargo clippy --all-targets -- -D warnings
 ```
 
-### Optional: Install `cli-anything-slate` Agent Harness
+Stack: Tauri v2 (Rust) · React 19 · TypeScript · Vite · Zustand · Konva.
+</details>
+
+<details>
+<summary><b>Agent CLI (<code>cli-anything-slate</code>)</b></summary>
+
+Create boards, shapes, text and arrows from scripts or AI agents. The open app reloads live.
+
 ```powershell
 pip install -e ./agent-harness
+cli-anything-slate board create "Plan"
+cli-anything-slate shape add rounded-rect --text "Idea" --x 100 --y 100
 pytest -q agent-harness/cli_anything/slate/tests
 ```
+</details>
 
 ## License
 
