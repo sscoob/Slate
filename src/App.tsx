@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -165,11 +166,13 @@ export const App: React.FC = () => {
 
   // Persist window size, position, and maximized state (debounced)
   useEffect(() => {
+    let disposed = false;
     let unlistenResize: (() => void) | null = null;
     let unlistenMove: (() => void) | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     const schedulePersist = () => {
+      if (disposed) return;
       if (timer) clearTimeout(timer);
       timer = setTimeout(async () => {
         try {
@@ -179,6 +182,7 @@ export const App: React.FC = () => {
             win.outerSize(),
             win.outerPosition(),
           ]);
+          if (disposed) return;
           const prev = useSlateStore.getState().settings.windowState;
           const next = maximized && prev
             ? { ...prev, maximized: true }
@@ -192,13 +196,20 @@ export const App: React.FC = () => {
 
     try {
       const win = getCurrentWindow();
-      win.onResized(schedulePersist).then((fn) => { unlistenResize = fn; }).catch(() => {});
-      win.onMoved(schedulePersist).then((fn) => { unlistenMove = fn; }).catch(() => {});
+      win.onResized(schedulePersist).then((fn) => {
+        if (disposed) fn();
+        else unlistenResize = fn;
+      }).catch(() => {});
+      win.onMoved(schedulePersist).then((fn) => {
+        if (disposed) fn();
+        else unlistenMove = fn;
+      }).catch(() => {});
     } catch {
       // Ignore outside Tauri
     }
 
     return () => {
+      disposed = true;
       if (timer) clearTimeout(timer);
       if (unlistenResize) unlistenResize();
       if (unlistenMove) unlistenMove();
@@ -207,6 +218,7 @@ export const App: React.FC = () => {
 
   // Live external-change sync (e.g. edits made by cli-anything-slate)
   useEffect(() => {
+    let disposed = false;
     let unlistenBoards: (() => void) | null = null;
     let unlistenBoard: (() => void) | null = null;
     let unlistenSettings: (() => void) | null = null;
@@ -215,7 +227,8 @@ export const App: React.FC = () => {
       void useSlateStore.getState().refreshBoardsFromDisk();
     })
       .then((fn) => {
-        unlistenBoards = fn;
+      if (disposed) fn();
+      else unlistenBoards = fn;
       })
       .catch(() => {});
 
@@ -226,7 +239,8 @@ export const App: React.FC = () => {
       }
     })
       .then((fn) => {
-        unlistenBoard = fn;
+        if (disposed) fn();
+        else unlistenBoard = fn;
       })
       .catch(() => {});
 
@@ -234,24 +248,45 @@ export const App: React.FC = () => {
       void useSlateStore.getState().reloadSettingsFromDisk();
     })
       .then((fn) => {
-        unlistenSettings = fn;
+      if (disposed) fn();
+      else unlistenSettings = fn;
       })
       .catch(() => {});
 
     return () => {
+      disposed = true;
       if (unlistenBoards) unlistenBoards();
       if (unlistenBoard) unlistenBoard();
       if (unlistenSettings) unlistenSettings();
     };
   }, []);
 
-  // Flush save before window closes
+  // Wait for the native save before allowing WebView teardown.
   useEffect(() => {
-    const onBeforeUnload = () => {
-      void useSlateStore.getState().flushSaveNow();
+    if (!isTauri()) return;
+    let disposed = false;
+    let closing = false;
+    let unlisten: (() => void) | undefined;
+    const win = getCurrentWindow();
+    win.onCloseRequested(async (event) => {
+      event.preventDefault();
+      if (disposed || closing) return;
+      closing = true;
+      try {
+        if (await useSlateStore.getState().flushSaveNow()) await win.destroy();
+      } catch (err) {
+        useSlateStore.getState().showToast(`Close failed: ${String(err)}`);
+      } finally {
+        closing = false;
+      }
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
     };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, []);
 
   // Customizable keyboard shortcuts + arrow nudge + progressive Esc
@@ -840,6 +875,7 @@ export const App: React.FC = () => {
 
   // Native Tauri v2 file/folder drag-and-drop + tactile drop halo
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | null = null;
 
     try {
@@ -869,7 +905,8 @@ export const App: React.FC = () => {
           await placeLocalPathsAt(paths, wx, wy);
         })
         .then((fn) => {
-          unlisten = fn;
+          if (disposed) fn();
+          else unlisten = fn;
         })
         .catch(() => {});
     } catch {
@@ -877,6 +914,7 @@ export const App: React.FC = () => {
     }
 
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
     };
   }, []);

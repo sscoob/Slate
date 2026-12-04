@@ -60,6 +60,6 @@ export const ipc = {
   readClipboardFilePaths: () => invoke<string[]>('read_clipboard_file_paths'),
   checkPathsExist: (paths: string[]) => invoke<string[]>('check_paths_exist', { paths }),
   getStorageStats: () => invoke<StorageStats>('get_storage_stats'),
-  cleanUnusedAssets: () => invoke<CleanupResult>('clean_unused_assets'),
+  cleanUnusedAssets: (livePaths: string[]) => invoke<CleanupResult>('clean_unused_assets', { livePaths }),
   revealMainWindow: () => invoke<void>('reveal_main_window'),
 };

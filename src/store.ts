@@ -26,6 +26,7 @@ import {
   type CanvasEdge,
   type CanvasNode,
   type ClipboardPayload,
+  type CleanupResult,
   type CopiedStyle,
   type MatchSizeMode,
   type ShapeKind,
@@ -132,6 +133,7 @@ interface SlateState {
   duplicateBoardById: (boardId: string) => Promise<void>;
   togglePinBoard: (boardId: string) => void;
   checkBoardPaths: () => Promise<void>;
+  cleanUnusedAssets: () => Promise<CleanupResult>;
   swapEdgeDirection: (edgeId: string) => void;
   fitSectionToContents: (sectionId: string) => void;
 
@@ -226,7 +228,7 @@ interface SlateState {
   deleteSelected: () => void;
   duplicateSelected: () => void;
 
-  flushSaveNow: () => Promise<void>;
+  flushSaveNow: () => Promise<boolean>;
 }
 
 const MAX_HISTORY = 50;
@@ -269,22 +271,21 @@ function parseBoard(raw: string): {
   strokes: Stroke[];
   viewport: Viewport;
 } {
-  try {
-    const parsed = JSON.parse(raw) as Partial<BoardDocument>;
-    return {
-      nodes: Array.isArray(parsed.nodes) ? parsed.nodes : [],
-      edges: Array.isArray(parsed.edges) ? parsed.edges : [],
-      strokes: Array.isArray(parsed.slate?.strokes)
-        ? parsed.slate.strokes.map(normalizeStroke)
-        : [],
-      viewport:
-        parsed.slate?.viewport && typeof parsed.slate.viewport.scale === 'number'
-          ? parsed.slate.viewport
-          : { x: 0, y: 0, scale: 1 },
-    };
-  } catch {
-    return { nodes: [], edges: [], strokes: [], viewport: { x: 0, y: 0, scale: 1 } };
+  const parsed = JSON.parse(raw) as Partial<BoardDocument>;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid board document');
   }
+  return {
+    nodes: Array.isArray(parsed.nodes) ? parsed.nodes : [],
+    edges: Array.isArray(parsed.edges) ? parsed.edges : [],
+    strokes: Array.isArray(parsed.slate?.strokes)
+      ? parsed.slate.strokes.map(normalizeStroke)
+      : [],
+    viewport:
+      parsed.slate?.viewport && typeof parsed.slate.viewport.scale === 'number'
+        ? parsed.slate.viewport
+        : { x: 0, y: 0, scale: 1 },
+  };
 }
 
 function mergeSettings(raw: string): SlateSettings {
@@ -320,14 +321,54 @@ function applyThemeVars(settings: SlateSettings) {
 }
 
 export const useSlateStore = create<SlateState>((set, get) => {
+  let saveRevision = 0;
+  let saving: Promise<boolean> | null = null;
+  let boardSelection = 0;
+  let externalReload = 0;
+
+  const clearSaveTimer = () => {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = null;
+  };
+
   const scheduleSave = () => {
     const { activeBoardId, settings } = get();
     if (!activeBoardId) return;
+    saveRevision++;
     set({ saveStatus: 'saving' });
-    if (saveTimer) clearTimeout(saveTimer);
+    clearSaveTimer();
     saveTimer = setTimeout(() => {
       void get().flushSaveNow();
     }, Math.max(150, settings.autosaveDebounceMs || 600));
+  };
+
+  const showBoard = (activeBoardId: string | null, data: ReturnType<typeof parseBoard>) => {
+    if (viewportAnimFrame !== null) {
+      cancelAnimationFrame(viewportAnimFrame);
+      viewportAnimFrame = null;
+    }
+    clearSaveTimer();
+    externalReload++;
+    set({
+      ...data,
+      activeBoardId,
+      past: [],
+      future: [],
+      selectedIds: [],
+      editingNodeId: null,
+      editingEdgeId: null,
+      croppingNodeId: null,
+      drilledGroupNodeId: null,
+      formatPainterActive: false,
+      powerDupOrigin: null,
+      contextMenu: null,
+      findOpen: false,
+      findQuery: '',
+      findMatchIndex: 0,
+      brokenPaths: new Set<string>(),
+      pendingExternalReload: false,
+      saveStatus: 'saved',
+    });
   };
 
   return {
@@ -421,6 +462,8 @@ export const useSlateStore = create<SlateState>((set, get) => {
         set({ boards });
         if (active && !boards.some((b) => b.id === active) && boards.length > 0) {
           await get().selectBoard(boards[0].id);
+        } else if (active && boards.length === 0 && get().saveStatus === 'saved') {
+          showBoard(null, parseBoard('{}'));
         }
       } catch {
         // Ignore transient read errors during external atomic rename
@@ -430,20 +473,38 @@ export const useSlateStore = create<SlateState>((set, get) => {
     async reloadActiveBoardFromDisk() {
       const s = get();
       if (!s.activeBoardId) return;
+      if (s.saveStatus !== 'saved') {
+        set({ pendingExternalReload: false });
+        return;
+      }
       if (s.editingNodeId || s.editingEdgeId) {
         set({ pendingExternalReload: true });
         return;
       }
+      const request = ++externalReload;
+      const revision = saveRevision;
       try {
         const raw = await ipc.loadBoard(s.activeBoardId);
         const data = parseBoard(raw);
+        const current = get();
+        if (request !== externalReload || current.activeBoardId !== s.activeBoardId) return;
+        if (revision !== saveRevision) {
+          set({ pendingExternalReload: false });
+          return;
+        }
+        if (current.editingNodeId || current.editingEdgeId) {
+          set({ pendingExternalReload: true });
+          return;
+        }
         set({
           nodes: data.nodes,
           edges: data.edges,
           strokes: data.strokes,
           pendingExternalReload: false,
-          saveStatus: 'saved',
+          past: [],
+          future: [],
         });
+        void get().checkBoardPaths();
       } catch {
         // Ignore transient errors
       }
@@ -461,45 +522,25 @@ export const useSlateStore = create<SlateState>((set, get) => {
     },
 
     async selectBoard(boardId: string) {
-      if (get().activeBoardId && get().activeBoardId !== boardId) {
-        await get().flushSaveNow();
-      }
+      const request = ++boardSelection;
+      if (get().activeBoardId === boardId) return;
       try {
         const raw = await ipc.loadBoard(boardId);
         const data = parseBoard(raw);
-        set({
-          activeBoardId: boardId,
-          nodes: data.nodes,
-          edges: data.edges,
-          strokes: data.strokes,
-          viewport: data.viewport,
-          past: [],
-          future: [],
-          selectedIds: [],
-          editingNodeId: null,
-          editingEdgeId: null,
-          croppingNodeId: null,
-          drilledGroupNodeId: null,
-          formatPainterActive: false,
-          powerDupOrigin: null,
-          contextMenu: null,
-          findOpen: false,
-          findQuery: '',
-          findMatchIndex: 0,
-          brokenPaths: new Set<string>(),
-          saveStatus: 'saved',
-        });
+        if (request !== boardSelection || !await get().flushSaveNow()) return;
+        if (request !== boardSelection) return;
+        showBoard(boardId, data);
         if (get().settings.lastBoardId !== boardId) {
           get().updateSettings({ lastBoardId: boardId });
         }
         void get().checkBoardPaths();
       } catch (err) {
-        get().showToast(`Could not open board: ${String(err)}`);
+        if (request === boardSelection) get().showToast(`Could not open board: ${String(err)}`);
       }
     },
 
     async createNewBoard(name = 'Untitled Board') {
-      await get().flushSaveNow();
+      if (!await get().flushSaveNow()) return;
       try {
         const created = await ipc.createBoard(name);
         const boards = await ipc.listBoards();
@@ -512,14 +553,14 @@ export const useSlateStore = create<SlateState>((set, get) => {
 
     async renameActiveBoard(boardId: string, newName: string) {
       if (!newName.trim()) return;
-      await get().flushSaveNow();
+      if (get().activeBoardId === boardId && !await get().flushSaveNow()) return;
       try {
         const renamed = await ipc.renameBoard(boardId, newName.trim());
+        if (get().activeBoardId === boardId) {
+          set({ activeBoardId: renamed.id, pendingExternalReload: false });
+        }
         const boards = await ipc.listBoards();
-        set((s) => ({
-          boards,
-          activeBoardId: s.activeBoardId === boardId ? renamed.id : s.activeBoardId,
-        }));
+        set({ boards });
       } catch (err) {
         get().showToast(`Rename failed: ${String(err)}`);
       }
@@ -528,11 +569,11 @@ export const useSlateStore = create<SlateState>((set, get) => {
     async deleteBoardById(boardId: string) {
       try {
         const targetMeta = get().boards.find((b) => b.id === boardId);
-        if (get().activeBoardId === boardId && saveTimer) {
-          clearTimeout(saveTimer);
-          saveTimer = null;
-        }
+        if (get().activeBoardId === boardId && !await get().flushSaveNow()) return;
         await ipc.deleteBoard(boardId);
+        const deletedActiveBoard = get().activeBoardId === boardId;
+        if (deletedActiveBoard) showBoard(null, parseBoard('{}'));
+        const selection = boardSelection;
         const boards = await ipc.listBoards();
         const pinned = (get().settings.pinnedBoards || []).filter((id) => id !== boardId);
         if (pinned.length !== (get().settings.pinnedBoards || []).length) {
@@ -545,7 +586,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
         });
         if (toastTimer) clearTimeout(toastTimer);
         toastTimer = setTimeout(() => set({ toast: null, undoDeleteBoard: null }), 6000);
-        if (get().activeBoardId === boardId && boards.length > 0) {
+        if (deletedActiveBoard && selection === boardSelection && boards.length > 0) {
           await get().selectBoard(boards[0].id);
         }
       } catch (err) {
@@ -568,7 +609,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
     },
 
     async duplicateBoardById(boardId: string) {
-      await get().flushSaveNow();
+      if (!await get().flushSaveNow()) return;
       try {
         const dup = await ipc.duplicateBoard(boardId);
         const boards = await ipc.listBoards();
@@ -588,6 +629,19 @@ export const useSlateStore = create<SlateState>((set, get) => {
       get().updateSettings({ pinnedBoards: next });
     },
 
+    cleanUnusedAssets() {
+      const state = get();
+      const paths = new Set<string>();
+      for (const snapshot of [state, ...state.past, ...state.future, state.clipboard]) {
+        for (const node of snapshot?.nodes ?? []) {
+          for (const path of [node.file, node.iconFile, node.sourcePath, node.appPath]) {
+            if (path) paths.add(path);
+          }
+        }
+      }
+      return ipc.cleanUnusedAssets([...paths]);
+    },
+
     async checkBoardPaths() {
       const nodes = get().nodes;
       const paths = new Set<string>();
@@ -601,7 +655,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
       }
       try {
         const missing = await ipc.checkPathsExist(Array.from(paths));
-        set({ brokenPaths: new Set(missing) });
+        if (get().nodes === nodes) set({ brokenPaths: new Set(missing) });
       } catch {
         // Ignore transient checks
       }
@@ -1627,20 +1681,31 @@ export const useSlateStore = create<SlateState>((set, get) => {
       scheduleSave();
     },
 
-    async flushSaveNow() {
-      if (saveTimer) {
-        clearTimeout(saveTimer);
-        saveTimer = null;
-      }
-      const s = get();
-      if (!s.activeBoardId) return;
-      try {
-        await ipc.saveBoard(s.activeBoardId, serializeBoard(s));
-        set({ saveStatus: 'saved' });
-      } catch (err) {
-        set({ saveStatus: 'error' });
-        get().showToast(`Save failed: ${String(err)}`);
-      }
+    flushSaveNow() {
+      clearSaveTimer();
+      if (saving) return saving;
+      if (!get().activeBoardId || get().saveStatus === 'saved') return Promise.resolve(true);
+
+      saving = (async () => {
+        while (true) {
+          const s = get();
+          if (!s.activeBoardId || s.saveStatus === 'saved') return true;
+          const revision = saveRevision;
+          clearSaveTimer();
+          try {
+            await ipc.saveBoard(s.activeBoardId, serializeBoard(s));
+          } catch (err) {
+            if (get().activeBoardId !== s.activeBoardId) continue;
+            set({ saveStatus: 'error' });
+            get().showToast(`Save failed: ${String(err)}`);
+            return false;
+          }
+          if (get().activeBoardId === s.activeBoardId && revision === saveRevision) {
+            set({ saveStatus: 'saved' });
+          }
+        }
+      })().finally(() => { saving = null; });
+      return saving;
     },
   };
 });
