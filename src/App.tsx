@@ -756,7 +756,8 @@ export const App: React.FC = () => {
           }
         }
       }
-      const text = cd?.getData('text/plain')?.trim() || '';
+      const rawText = cd?.getData('text/plain') || '';
+      const text = rawText.trim();
 
       e.preventDefault();
 
@@ -833,7 +834,8 @@ export const App: React.FC = () => {
       }
 
       // 2. Internal Slate clipboard (when latest copy was from Slate, or OS clipboard is empty)
-      if (state.clipboard && (!text || text === '__SLATE_V3__')) {
+      // Whitespace-only OS text is still an external copy: don't fall back to a stale Slate copy.
+      if (state.clipboard && (!rawText || text === '__SLATE_V3__')) {
         state.pasteFromInternalClipboard(cursor);
         return;
       }
@@ -877,7 +879,9 @@ export const App: React.FC = () => {
           state.setSelectedIds([id]);
         }
       } else {
-        const lines = text.split('\n');
+        // Keep first-line indentation (e.g. code); only drop leading blank lines and trailing whitespace.
+        const body = rawText.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
+        const lines = body.split('\n');
         const longest = Math.max(...lines.map((l) => l.length));
         const width = Math.min(480, Math.max(180, longest * 9 + 24));
         const height = Math.min(400, Math.max(44, lines.length * 24 + 16));
@@ -889,7 +893,7 @@ export const App: React.FC = () => {
           y: Math.round(cy - height / 2),
           width,
           height,
-          text,
+          text: body,
           hasBackground: false,
           fontSize: 16,
           fontFamily: 'sans',
