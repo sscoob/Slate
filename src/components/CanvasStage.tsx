@@ -2953,6 +2953,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         const height = isSection || isLabelOnly
           ? Math.max(22, (appTileL ? appTileL.labelH : 24) * viewport.scale)
           : Math.max(28, (editingNode.height - padY * 2) * viewport.scale);
+        const finishEdit = (value: string) => {
+          if (isLabelOnly) {
+            updateNode(editingNode.id, { label: value.trim() || (isApp ? 'Application' : 'Untitled') });
+          }
+          setEditingNodeId(null);
+        };
 
         return (
           <textarea
@@ -2984,23 +2990,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
               }
               updateNode(editingNode.id, patch, false);
             }}
-            onBlur={() => {
-              if (isLabelOnly) {
-                const fallback = isApp ? 'Application' : editingNode.label || 'Untitled';
-                updateNode(editingNode.id, { label: editingNode.label?.trim() || fallback }, true);
-              } else {
-                updateNode(editingNode.id, { text: editingNode.text || '' }, true);
-              }
-              setEditingNodeId(null);
-            }}
+            onBlur={(e) => finishEdit(e.currentTarget.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
               if (
                 e.key === 'Escape' ||
                 ((e.ctrlKey || e.metaKey) && e.key === 'Enter') ||
                 ((isSection || isLabelOnly) && e.key === 'Enter')
               ) {
                 e.preventDefault();
-                setEditingNodeId(null);
+                finishEdit(e.currentTarget.value);
                 return;
               }
               // Ctrl+Shift+V: paste unformatted plain text cleanly
@@ -3010,7 +3009,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                 navigator.clipboard
                   ?.readText()
                   .then((plain) => {
-                    if (!plain) return;
+                    if (!plain || !el.isConnected || document.activeElement !== el) return;
                     const start = el.selectionStart;
                     const end = el.selectionEnd;
                     const next = el.value.slice(0, start) + plain + el.value.slice(end);
@@ -3134,12 +3133,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
           value={editingEdge.label || ''}
           placeholder="Connector label..."
           onChange={(e) => updateEdge(editingEdge.id, { label: e.target.value }, false)}
-          onBlur={() => {
-            updateEdge(editingEdge.id, { label: editingEdge.label || '' }, true);
-            setEditingEdgeId(null);
-          }}
+          onBlur={() => setEditingEdgeId(null)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
             if (e.key === 'Enter' || e.key === 'Escape') {
+              e.preventDefault();
               setEditingEdgeId(null);
             }
           }}

@@ -45,20 +45,26 @@ function isTypingTarget(el: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
 }
 
-async function placeLocalPathsAt(paths: string[], wx: number, wy: number) {
+async function placeLocalPathsAt(
+  paths: string[], wx: number, wy: number,
+  isCurrentBoard = useSlateStore.getState().captureBoardTarget(),
+) {
   if (paths.length === 0) return;
   const state = useSlateStore.getState();
   const positions = computeFanOutPositions(paths.length, { x: wx, y: wy }, 280, 140, 26);
   const appExts = new Set(['exe', 'lnk', 'bat', 'cmd', 'url']);
 
   for (let i = 0; i < paths.length; i++) {
+    if (!isCurrentBoard()) return;
     try {
       const info = await ipc.inspectLocalPath(paths[i]);
+      if (!isCurrentBoard()) return;
       const pos = positions[i];
       if (info.isImage) {
         const saved = await ipc.importImageFile(info.path);
         const dataUrl = await ipc.readImageDataUrl(saved.relativePath);
         const dims = await measureDataUrl(dataUrl);
+        if (!isCurrentBoard()) return;
         const id = makeId('img');
         state.addNode({
           id,
@@ -321,10 +327,13 @@ export const App: React.FC = () => {
           state.setTool('arrow');
           break;
         case 'insertImage': {
-          const assets = await ipc.pickImageFiles().catch(() => []);
+          const isCurrentBoard = state.captureBoardTarget();
+          const assets = await ipc.pickImageFiles();
           for (let i = 0; i < assets.length; i++) {
+            if (!isCurrentBoard()) return;
             const dataUrl = await ipc.readImageDataUrl(assets[i].relativePath);
             const dims = await measureDataUrl(dataUrl);
+            if (!isCurrentBoard()) return;
             state.addNode({
               id: makeId('img'),
               type: 'image',
@@ -333,13 +342,16 @@ export const App: React.FC = () => {
               width: dims.width,
               height: dims.height,
               file: assets[i].relativePath,
+              sourcePath: assets[i].sourcePath,
               label: assets[i].name,
             });
           }
           break;
         }
         case 'insertFile': {
-          const infos = await ipc.pickLocalFiles().catch(() => []);
+          const isCurrentBoard = state.captureBoardTarget();
+          const infos = await ipc.pickLocalFiles();
+          if (!isCurrentBoard()) return;
           for (let i = 0; i < infos.length; i++) {
             state.addNode({
               id: makeId('file'),
@@ -358,8 +370,9 @@ export const App: React.FC = () => {
           break;
         }
         case 'insertFolder': {
-          const info = await ipc.pickLocalFolder().catch(() => null);
-          if (info) {
+          const isCurrentBoard = state.captureBoardTarget();
+          const info = await ipc.pickLocalFolder();
+          if (info && isCurrentBoard()) {
             state.addNode({
               id: makeId('file'),
               type: 'file',
@@ -492,14 +505,11 @@ export const App: React.FC = () => {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
       const state = useSlateStore.getState();
 
       // Close modals on Escape
       if (e.key === 'Escape') {
-        if (state.findOpen) {
-          state.setFindOpen(false);
-          return;
-        }
         if (state.appPickerOpen) {
           state.setAppPickerOpen(false);
           return;
@@ -524,37 +534,50 @@ export const App: React.FC = () => {
           state.setLinkModalOpen(false);
           return;
         }
+        if (state.findOpen) {
+          state.setFindOpen(false);
+          return;
+        }
         if (state.formatPainterActive) {
           state.setFormatPainterActive(false);
           return;
         }
       }
 
-      // Allow Ctrl+K (Command Palette) & Ctrl+F (In-Board Find) cleanly
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !state.settingsOpen) {
-        e.preventDefault();
-        state.setCommandPaletteOpen(!state.commandPaletteOpen);
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && !state.settingsOpen) {
-        e.preventDefault();
-        state.setFindOpen(true);
-        return;
-      }
-
       if (
         state.settingsOpen ||
         state.linkModalOpen ||
         state.appPickerOpen ||
+        state.shortcutsOpen ||
         state.exportModalOpen ||
-        state.commandPaletteOpen ||
-        state.croppingNodeId ||
-        isTypingTarget(e.target)
+        state.croppingNodeId
       ) {
         return;
       }
 
-      if (e.code === 'Space') {
+      const combo = normalizeKeyEvent(e);
+      const { keybindings } = state.settings;
+      if (combo && combo === keybindings.commandPalette &&
+          (!isTypingTarget(e.target) || e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        if (!e.repeat) state.setCommandPaletteOpen(!state.commandPaletteOpen);
+        return;
+      }
+      if (state.commandPaletteOpen) return;
+      if (combo && combo === keybindings.findInBoard &&
+          (!isTypingTarget(e.target) || e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        state.setFindOpen(true);
+        return;
+      }
+      if (isTypingTarget(e.target)) return;
+      if (
+        (e.key === 'Tab' || e.key === 'Enter' || e.code === 'Space') &&
+        e.target instanceof HTMLElement &&
+        e.target.closest('button, a[href], [role="button"]')
+      ) return;
+
+      if (combo === 'space') {
         e.preventDefault();
         setSpacePressed(true);
         return;
@@ -650,7 +673,6 @@ export const App: React.FC = () => {
         return;
       }
 
-      const combo = normalizeKeyEvent(e);
       if (!combo) return;
 
       // Let native paste event handle Ctrl+V so OS clipboard (images, URLs, external text) works seamlessly
@@ -674,7 +696,7 @@ export const App: React.FC = () => {
       for (const [action, bound] of entries) {
         if (bound && bound === combo) {
           e.preventDefault();
-          void runAction(action);
+          void runAction(action).catch((err) => state.showToast(`Action failed: ${String(err)}`));
           return;
         }
       }
@@ -683,12 +705,15 @@ export const App: React.FC = () => {
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') setSpacePressed(false);
     };
+    const onBlur = () => setSpacePressed(false);
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
     };
   }, []);
 
@@ -697,6 +722,8 @@ export const App: React.FC = () => {
     const onPaste = async (e: ClipboardEvent) => {
       if (isTypingTarget(e.target)) return;
       const state = useSlateStore.getState();
+      const isCurrentBoard = state.captureBoardTarget();
+      if (!isCurrentBoard()) return;
       if (
         state.settingsOpen ||
         state.linkModalOpen ||
@@ -741,8 +768,9 @@ export const App: React.FC = () => {
       // 0. Native Windows Explorer CF_HDROP file/folder/image/app paste (preserves sourcePath)
       try {
         const clipPaths = await ipc.readClipboardFilePaths();
+        if (!isCurrentBoard()) return;
         if (clipPaths.length > 0) {
-          await placeLocalPathsAt(clipPaths, cx, cy);
+          await placeLocalPathsAt(clipPaths, cx, cy, isCurrentBoard);
           return;
         }
       } catch {
@@ -766,6 +794,7 @@ export const App: React.FC = () => {
         }
       }
 
+      if (!isCurrentBoard()) return;
       if (imagesToInsert.length > 0) {
         try {
           const newIds: string[] = [];
@@ -774,6 +803,7 @@ export const App: React.FC = () => {
             const dataUrl = await readBlobAsBase64(blob);
             const saved = await ipc.saveImageAsset(dataUrl, ext);
             const dims = await measureDataUrl(dataUrl);
+            if (!isCurrentBoard()) return;
             const id = makeId('img');
             state.addNode({
               id,
@@ -826,8 +856,9 @@ export const App: React.FC = () => {
         const cleaned = text.replace(/^"+|"+$/g, '');
         try {
           await ipc.inspectLocalPath(cleaned);
-          await placeLocalPathsAt([cleaned], cx, cy);
+          await placeLocalPathsAt([cleaned], cx, cy, isCurrentBoard);
         } catch {
+          if (!isCurrentBoard()) return;
           const id = makeId('text');
           state.addNode({
             id,

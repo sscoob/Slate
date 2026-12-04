@@ -338,12 +338,14 @@ export const Toolbar: React.FC = () => {
   };
 
   const relinkBrokenNode = async (node: CanvasNode) => {
+    const isCurrentBoard = useSlateStore.getState().captureBoardTarget();
     try {
       if (node.type === 'app') {
         const info = await ipc.pickAppFile();
         if (!info) return;
         const cleanName = info.name.replace(/\.(exe|lnk|bat|cmd|url)$/i, '');
         const icon = await ipc.extractAppIcon(info.path).catch(() => null);
+        if (!isCurrentBoard()) return;
         updateNode(
           node.id,
           { appPath: info.path, label: cleanName || node.label, iconFile: icon?.relativePath || node.iconFile },
@@ -351,11 +353,11 @@ export const Toolbar: React.FC = () => {
         );
       } else if (node.isDir) {
         const info = await ipc.pickLocalFolder();
-        if (!info) return;
+        if (!info || !isCurrentBoard()) return;
         updateNode(node.id, { file: info.path, label: info.name }, true);
       } else {
         const infos = await ipc.pickLocalFiles();
-        if (infos.length === 0) return;
+        if (infos.length === 0 || !isCurrentBoard()) return;
         updateNode(
           node.id,
           { file: infos[0].path, label: infos[0].name, extension: infos[0].extension },
@@ -443,9 +445,10 @@ export const Toolbar: React.FC = () => {
   };
 
   const handleInsertImages = async () => {
+    const isCurrentBoard = useSlateStore.getState().captureBoardTarget();
     try {
       const assets = await ipc.pickImageFiles();
-      if (assets.length === 0) return;
+      if (assets.length === 0 || !isCurrentBoard()) return;
       const [cx, cy] = getCenterWorld();
       const loaded = await Promise.all(
         assets.map(async (a) => {
@@ -454,6 +457,7 @@ export const Toolbar: React.FC = () => {
           return { a, dims };
         }),
       );
+      if (!isCurrentBoard()) return;
       const maxW = Math.max(...loaded.map((l) => l.dims.width));
       const maxH = Math.max(...loaded.map((l) => l.dims.height));
       const positions = computeFanOutPositions(loaded.length, { x: cx, y: cy }, maxW, maxH, 24);
@@ -478,9 +482,10 @@ export const Toolbar: React.FC = () => {
   };
 
   const handleInsertFiles = async () => {
+    const isCurrentBoard = useSlateStore.getState().captureBoardTarget();
     try {
       const infos = await ipc.pickLocalFiles();
-      if (infos.length === 0) return;
+      if (infos.length === 0 || !isCurrentBoard()) return;
       const [cx, cy] = getCenterWorld();
       const positions = computeFanOutPositions(infos.length, { x: cx, y: cy }, 280, 122, 24);
       infos.forEach((info, i) => {
@@ -506,9 +511,10 @@ export const Toolbar: React.FC = () => {
   };
 
   const handleInsertFolder = async () => {
+    const isCurrentBoard = useSlateStore.getState().captureBoardTarget();
     try {
       const info = await ipc.pickLocalFolder();
-      if (!info) return;
+      if (!info || !isCurrentBoard()) return;
       const [cx, cy] = getCenterWorld();
       addNode({
         id: makeId('file'),
@@ -1589,9 +1595,10 @@ export const Toolbar: React.FC = () => {
               className="mini-pill-btn"
               title="Change Icon Image"
               onClick={async () => {
+                const isCurrentBoard = useSlateStore.getState().captureBoardTarget();
                 try {
                   const imgs = await ipc.pickImageFiles();
-                  if (imgs.length > 0) {
+                  if (imgs.length > 0 && isCurrentBoard()) {
                     updateNode(primaryNode.id, { iconFile: imgs[0].relativePath }, true);
                   }
                 } catch (err) {

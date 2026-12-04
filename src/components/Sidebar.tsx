@@ -31,27 +31,35 @@ export const Sidebar: React.FC = () => {
 
   useEffect(() => {
     const trimmed = query.trim();
-    if (!trimmed) {
-      setHits([]);
-      return;
-    }
+    setHits([]);
+    if (!open || !trimmed) return;
+    let cancelled = false;
     const timer = setTimeout(() => {
       ipc
         .searchBoards(trimmed)
-        .then(setHits)
-        .catch(() => setHits([]));
+        .then((results) => {
+          if (!cancelled) setHits(results);
+        })
+        .catch(() => {});
     }, 180);
-    return () => clearTimeout(timer);
-  }, [query]);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [open, query]);
 
   // F2 in sidebar starts inline rename on active board (when no canvas item is selected)
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'F2' || renamingId) return;
+      if (e.key !== 'F2' || e.defaultPrevented || e.isComposing || renamingId) return;
+      const state = useSlateStore.getState();
+      if (state.settingsOpen || state.linkModalOpen || state.appPickerOpen ||
+          state.exportModalOpen || state.commandPaletteOpen || state.shortcutsOpen ||
+          state.croppingNodeId || query.trim()) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-      if (useSlateStore.getState().selectedIds.length > 0) return;
+      if (state.selectedIds.length > 0) return;
       const active = boards.find((b) => b.id === activeBoardId);
       if (active) {
         e.preventDefault();
@@ -61,7 +69,7 @@ export const Sidebar: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, renamingId, boards, activeBoardId]);
+  }, [open, renamingId, boards, activeBoardId, query]);
 
   if (!open) return null;
 
@@ -151,8 +159,14 @@ export const Sidebar: React.FC = () => {
                   onChange={(e) => setRenameVal(e.target.value)}
                   onBlur={() => void commitRename(b.id)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') void commitRename(b.id);
-                    if (e.key === 'Escape') setRenamingId(null);
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      e.currentTarget.blur();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setRenamingId(null);
+                    }
                   }}
                 />
               ) : (

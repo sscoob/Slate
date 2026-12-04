@@ -126,6 +126,7 @@ interface SlateState {
   reloadActiveBoardFromDisk: () => Promise<void>;
   reloadSettingsFromDisk: () => Promise<void>;
   selectBoard: (boardId: string) => Promise<void>;
+  captureBoardTarget: () => () => boolean;
   createNewBoard: (name?: string) => Promise<void>;
   renameActiveBoard: (boardId: string, newName: string) => Promise<void>;
   deleteBoardById: (boardId: string) => Promise<void>;
@@ -325,6 +326,8 @@ export const useSlateStore = create<SlateState>((set, get) => {
   let saving: Promise<boolean> | null = null;
   let boardSelection = 0;
   let externalReload = 0;
+  let boardSession = 0;
+  let editingHasHistory = false;
 
   const clearSaveTimer = () => {
     if (saveTimer) clearTimeout(saveTimer);
@@ -343,6 +346,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
   };
 
   const showBoard = (activeBoardId: string | null, data: ReturnType<typeof parseBoard>) => {
+    boardSession++;
     if (viewportAnimFrame !== null) {
       cancelAnimationFrame(viewportAnimFrame);
       viewportAnimFrame = null;
@@ -364,7 +368,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
       contextMenu: null,
       findOpen: false,
       findQuery: '',
-      findMatchIndex: 0,
+      findMatchIndex: -1,
       brokenPaths: new Set<string>(),
       pendingExternalReload: false,
       saveStatus: 'saved',
@@ -409,7 +413,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
     commandPaletteOpen: false,
     findOpen: false,
     findQuery: '',
-    findMatchIndex: 0,
+    findMatchIndex: -1,
     minimapOpen: false,
     contextMenu: null,
     toast: null,
@@ -537,6 +541,12 @@ export const useSlateStore = create<SlateState>((set, get) => {
       } catch (err) {
         if (request === boardSelection) get().showToast(`Could not open board: ${String(err)}`);
       }
+    },
+
+    captureBoardTarget() {
+      const session = boardSession;
+      const hasBoard = get().activeBoardId !== null;
+      return () => hasBoard && boardSession === session;
     },
 
     async createNewBoard(name = 'Untitled Board') {
@@ -744,12 +754,8 @@ export const useSlateStore = create<SlateState>((set, get) => {
     setExportModalOpen: (exportModalOpen) => set({ exportModalOpen }),
     setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
     setFindOpen: (findOpen) =>
-      set((s) => ({
-        findOpen,
-        findQuery: findOpen ? s.findQuery : '',
-        findMatchIndex: 0,
-      })),
-    setFindQuery: (findQuery) => set({ findQuery, findMatchIndex: 0 }),
+      set(findOpen ? { findOpen } : { findOpen, findQuery: '', findMatchIndex: -1 }),
+    setFindQuery: (findQuery) => set({ findQuery, findMatchIndex: -1 }),
     setFindMatchIndex: (findMatchIndex) => set({ findMatchIndex }),
     setMinimapOpen: (minimapOpen) => set({ minimapOpen }),
     setCroppingNodeId: (croppingNodeId) => set({ croppingNodeId }),
@@ -945,12 +951,14 @@ export const useSlateStore = create<SlateState>((set, get) => {
     },
 
     setEditingNodeId: (editingNodeId) => {
+      if (editingNodeId !== get().editingNodeId) editingHasHistory = false;
       set({ editingNodeId, editingEdgeId: null });
       if (editingNodeId === null && get().pendingExternalReload) {
         void get().reloadActiveBoardFromDisk();
       }
     },
     setEditingEdgeId: (editingEdgeId) => {
+      if (editingEdgeId !== get().editingEdgeId) editingHasHistory = false;
       set({ editingEdgeId, editingNodeId: null });
       if (editingEdgeId === null && get().pendingExternalReload) {
         void get().reloadActiveBoardFromDisk();
@@ -1019,6 +1027,15 @@ export const useSlateStore = create<SlateState>((set, get) => {
     },
 
     updateNode: (id, patch, recordHistory = false) => {
+      if (get().editingNodeId === id) {
+        const node = get().nodes.find((n) => n.id === id);
+        if (!node || Object.entries(patch).every(([key, value]) =>
+          node[key as keyof CanvasNode] === value
+          || (value === '' && node[key as keyof CanvasNode] === undefined),
+        )) return;
+        recordHistory = !editingHasHistory;
+        editingHasHistory = true;
+      }
       if (recordHistory) get().pushHistory();
       set((s) => ({
         nodes: s.nodes.map((n) => (n.id === id ? { ...n, ...patch } : n)),
@@ -1043,6 +1060,15 @@ export const useSlateStore = create<SlateState>((set, get) => {
     },
 
     updateEdge: (id, patch, recordHistory = false) => {
+      if (get().editingEdgeId === id) {
+        const edge = get().edges.find((e) => e.id === id);
+        if (!edge || Object.entries(patch).every(([key, value]) =>
+          edge[key as keyof CanvasEdge] === value
+          || (key === 'label' && value === '' && edge.label === undefined),
+        )) return;
+        recordHistory = !editingHasHistory;
+        editingHasHistory = true;
+      }
       if (recordHistory) get().pushHistory();
       set((s) => ({
         edges: s.edges.map((e) => (e.id === id ? { ...e, ...patch } : e)),

@@ -28,6 +28,56 @@ test.beforeEach(() => {
 });
 test.afterEach(() => Object.assign(ipc, originalIpc));
 
+test('in-flight board operations expire when switching away and back', async () => {
+  ipc.loadBoard = async () => '{}';
+  ipc.saveSettings = async () => {};
+  useSlateStore.setState({
+    settings: { ...useSlateStore.getState().settings, lastBoardId: 'B' },
+  });
+  const store = useSlateStore.getState();
+  const isCurrentBoard = store.captureBoardTarget();
+  assert.equal(isCurrentBoard(), true);
+  await store.selectBoard('B');
+  assert.equal(isCurrentBoard(), false);
+  useSlateStore.setState({ settings: { ...useSlateStore.getState().settings, lastBoardId: 'A' } });
+  await store.selectBoard('A');
+  assert.equal(isCurrentBoard(), false);
+  assert.equal(store.captureBoardTarget()(), true);
+});
+
+test('inline text editing records one undo step before the first change', async () => {
+  ipc.saveBoard = async () => {};
+  useSlateStore.setState({
+    nodes: [{ id: 'note', type: 'text', x: 0, y: 0, width: 120, height: 40, text: 'Before' }],
+  });
+  const store = useSlateStore.getState();
+  store.setEditingNodeId('note');
+  store.updateNode('note', { text: 'During' });
+  store.updateNode('note', { text: 'After', height: 80 });
+  store.setEditingNodeId(null);
+  assert.equal(useSlateStore.getState().past.length, 1);
+  store.undo();
+  assert.equal(useSlateStore.getState().nodes[0].text, 'Before');
+  assert.equal(useSlateStore.getState().nodes[0].height, 40);
+  store.redo();
+  assert.equal(useSlateStore.getState().nodes[0].text, 'After');
+  await store.flushSaveNow();
+});
+
+test('editing a connector no-op leaves history intact and a change is undoable', async () => {
+  ipc.saveBoard = async () => {};
+  useSlateStore.setState({ edges: [{ id: 'edge', fromNode: 'a', toNode: 'b', label: 'Before' }] });
+  const store = useSlateStore.getState();
+  store.setEditingEdgeId('edge');
+  store.updateEdge('edge', { label: 'Before' });
+  assert.equal(useSlateStore.getState().past.length, 0);
+  store.updateEdge('edge', { label: 'After' });
+  store.setEditingEdgeId(null);
+  store.undo();
+  assert.equal(useSlateStore.getState().edges[0].label, 'Before');
+  await store.flushSaveNow();
+});
+
 test('a clean board is not written back over external edits', async () => {
   let writes = 0;
   ipc.saveBoard = async () => { writes++; };
