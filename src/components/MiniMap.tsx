@@ -69,10 +69,15 @@ const MiniMapInner: React.FC = () => {
         width={MAP_W}
         height={MAP_H}
         onMouseDown={(e) => {
+          if (e.button !== 0) return;
           dragMapping.current = mapping;
           navigateFromClient(e);
         }}
-        onMouseMove={navigateFromClient}
+        onMouseMove={(e) => {
+          if ((e.buttons & 1) === 0) { dragMapping.current = null; return; }
+          navigateFromClient(e);
+        }}
+        onContextMenu={(e) => e.preventDefault()}
         onMouseUp={() => { dragMapping.current = null; }}
         onMouseLeave={() => { dragMapping.current = null; }}
       >
