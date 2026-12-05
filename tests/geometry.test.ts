@@ -1,3 +1,4 @@
+import { clipboardPath, fileManagerName, formatPlatformHint, revealFileLabel } from '../src/platform.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -18,6 +19,7 @@ import {
   filterVisibleBoardItems,
   findInBoardItems,
   formatCompactKeybind,
+  formatKeybinding,
   getNextCycleSelectionId,
   getNodeAnchorPoint,
   getNodeAnchors,
@@ -257,8 +259,8 @@ test('V7: unrestricted max scale for text, cards, and app tiles + group-aware al
   assert.equal(aligned.get('g1b')?.x, 80); // Preserves +60 internal offset!
 
   // Compact keybind formatting (readable uppercase text) & multi-drop fan-out
-  assert.equal(formatCompactKeybind('ctrl+shift+a'), 'CTRL+SHIFT+A');
-  assert.equal(formatCompactKeybind('ctrl+z'), 'CTRL+Z');
+  assert.equal(formatCompactKeybind('ctrl+shift+a', false), 'CTRL+SHIFT+A');
+  assert.equal(formatCompactKeybind('ctrl+z', false), 'CTRL+Z');
   assert.equal(formatCompactKeybind('v'), 'V');
   assert.equal(formatCompactKeybind('delete'), 'DEL');
 
@@ -418,4 +420,31 @@ test('V10 polish: smooth diagonal corner scaling has zero discontinuity & keepRa
   );
   assert.equal(snapped.box.width, 400);
   assert.equal(snapped.box.height, 200);
+});
+
+test('modifier labels follow the platform while bindings stay portable', () => {
+  assert.equal(formatKeybinding('ctrl+alt+c', true), 'Cmd+Option+C');
+  assert.equal(formatKeybinding('ctrl+alt+c', false), 'Ctrl+Alt+C');
+  assert.equal(formatCompactKeybind('ctrl+alt+c', true), 'Cmd+Option+C');
+  assert.equal(formatPlatformHint('Ctrl+K / Alt+Drag', true), 'Cmd+K / Option+Drag');
+  assert.equal(fileManagerName(true), 'Finder');
+  assert.equal(fileManagerName(false), 'Explorer');
+  assert.equal(revealFileLabel(true), 'Reveal in Finder');
+  assert.equal(revealFileLabel(false), 'Show in Folder');
+});
+
+test('clipboard paths include quoted app bundles, home paths and Windows files', () => {
+  assert.equal(clipboardPath('"/Applications/My App.app"'), '/Applications/My App.app');
+  assert.equal(clipboardPath("'~/Documents/A B'"), '~/Documents/A B');
+  assert.equal(clipboardPath('C:\\A B'), 'C:\\A B');
+  assert.equal(clipboardPath('/first\n/second'), undefined);
+  assert.equal(clipboardPath('https://example.com/'), undefined);
+});
+
+test('normalizeRotation wraps group rotation into (-180, 180]', async () => {
+  const { normalizeRotation } = await import('../src/geometry.ts');
+  assert.equal(normalizeRotation(350 + 30), 20);
+  assert.equal(normalizeRotation(-190), 170);
+  assert.equal(normalizeRotation(-180), 180);
+  assert.equal(normalizeRotation(12.345), 12.3);
 });

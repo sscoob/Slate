@@ -1,6 +1,6 @@
 # cli-anything-slate
 
-Production CLI-Anything agent harness for **Slate**, the local-first Windows desktop digital whiteboard.
+Production CLI-Anything agent harness for **Slate**, the local-first Windows and macOS desktop digital whiteboard.
 
 ## Install
 

@@ -1,3 +1,4 @@
+import { formatPlatformHint, isMacOS } from './platform.ts';
 import type {
   AlignMode,
   AnchorSide,
@@ -545,16 +546,17 @@ export function normalizeKeyEvent(e: KeyboardEvent): string {
   return parts.join('+');
 }
 
-export function formatKeybinding(combo: string): string {
+export function formatKeybinding(combo: string, isMac = isMacOS()): string {
   if (!combo) return 'Unbound';
   if (combo === 'shift+/') return '?';
-  return combo
+  const label = combo
     .split('+')
     .map((p) => (p.length === 1 ? p.toUpperCase() : p[0].toUpperCase() + p.slice(1)))
     .join('+');
+  return formatPlatformHint(label, isMac);
 }
 
-export function formatCompactKeybind(combo: string): string {
+export function formatCompactKeybind(combo: string, isMac = isMacOS()): string {
   if (!combo) return '';
   if (combo === 'shift+/') return '?';
   const parts = combo.toLowerCase().split('+').filter(Boolean);
@@ -562,8 +564,8 @@ export function formatCompactKeybind(combo: string): string {
   const key = parts[parts.length - 1];
   const mods = parts.slice(0, -1);
   const modLabels: string[] = [];
-  if (mods.includes('ctrl') || mods.includes('meta')) modLabels.push('CTRL');
-  if (mods.includes('alt')) modLabels.push('ALT');
+  if (mods.includes('ctrl') || mods.includes('meta')) modLabels.push(isMac ? 'Cmd' : 'CTRL');
+  if (mods.includes('alt')) modLabels.push(isMac ? 'Option' : 'ALT');
   if (mods.includes('shift')) modLabels.push('SHIFT');
   const keyMap: Record<string, string> = {
     delete: 'DEL',
@@ -2419,4 +2421,11 @@ export function normalizeHexColor(raw: string): string | null {
     return `#${cleaned.toLowerCase()}`;
   }
   return null;
+}
+
+/** Wrap to (-180, 180] and round to 0.1 deg so stored rotation matches the math that placed the shape. */
+export function normalizeRotation(deg: number): number {
+  let norm = ((deg + 180) % 360 + 360) % 360 - 180;
+  if (norm === -180) norm = 180;
+  return Number(norm.toFixed(1));
 }

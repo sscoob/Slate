@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import { formatPlatformHint } from '../platform.ts';
+import React, { useEffect, useRef, useState } from 'react';
 import { Copy, Lock, MoreHorizontal, Paintbrush, Trash2, Unlock } from 'lucide-react';
 import { computeBoundsForItems } from '../geometry';
 import { useSlateStore } from '../store';
@@ -75,6 +76,10 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [croppingNode, cropRect, updateNode, setCroppingNodeId]);
 
+  // Ends an in-flight crop drag if crop mode exits (Esc/Enter) or the overlay unmounts mid-drag.
+  const cropDragCleanup = useRef<(() => void) | null>(null);
+  useEffect(() => () => cropDragCleanup.current?.(), [croppingNodeId]);
+
   const startCropDrag = (
     edge: 'left' | 'right' | 'top' | 'bottom',
     e: React.MouseEvent,
@@ -112,7 +117,10 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      if (cropDragCleanup.current === onUp) cropDragCleanup.current = null;
     };
+    cropDragCleanup.current?.();
+    cropDragCleanup.current = onUp;
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
   };
@@ -167,21 +175,21 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
         >
           <button
             className="micro-btn"
-            title="Duplicate (Ctrl+D)"
+            title={formatPlatformHint('Duplicate (Ctrl+D)')}
             onClick={duplicateSelected}
           >
             <Copy size={13} />
           </button>
           <button
             className={`micro-btn ${formatPainterActive ? 'active' : ''}`}
-            title="Copy Style / Format Painter (Ctrl+Alt+C)"
+            title={formatPlatformHint('Copy Style / Format Painter (Ctrl+Alt+C)')}
             onClick={() => copyStyleFromSelection(true)}
           >
             <Paintbrush size={13} />
           </button>
           <button
             className={`micro-btn ${anyLocked ? 'active' : ''}`}
-            title={anyLocked ? 'Unlock (Ctrl+L)' : 'Lock (Ctrl+L)'}
+            title={formatPlatformHint(anyLocked ? 'Unlock (Ctrl+L)' : 'Lock (Ctrl+L)')}
             onClick={toggleLockSelected}
           >
             {anyLocked ? <Unlock size={13} /> : <Lock size={13} />}

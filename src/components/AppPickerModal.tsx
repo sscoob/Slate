@@ -1,3 +1,4 @@
+import { isMacOS } from '../platform.ts';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AppWindow, FolderOpen, Search, X } from 'lucide-react';
 import { ipc } from '../ipc';
@@ -102,7 +103,7 @@ export const AppPickerModal: React.FC = () => {
       const info = await ipc.pickAppFile();
       if (!info || !isCurrentBoard()) return;
       setAppPickerOpen(false);
-      const cleanName = info.name.replace(/\.(exe|lnk|bat|cmd|url)$/i, '');
+      const cleanName = info.name.replace(/\.(exe|lnk|bat|cmd|url|app)$/i, '');
       const c = centerWorld();
       await spawnAppNodeAt(cleanName || info.name, info.path, c.x, c.y);
     } catch (err) {
@@ -121,7 +122,7 @@ export const AppPickerModal: React.FC = () => {
           <input
             ref={inputRef}
             type="text"
-            placeholder="Search installed Windows apps (VS Code, Obsidian, Brave...)"
+            placeholder={isMacOS() ? 'Search Applications...' : 'Search installed Windows apps (VS Code, Obsidian, Brave...)'}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -146,7 +147,7 @@ export const AppPickerModal: React.FC = () => {
           />
           <button
             className="btn-secondary sm"
-            title="Browse for any .exe, .lnk, .bat, .cmd, or .url"
+            title={isMacOS() ? 'Browse for an .app bundle' : 'Browse for any .exe, .lnk, .bat, .cmd, or .url'}
             onClick={() => void handleBrowse()}
           >
             <FolderOpen size={13} /> Browse...
@@ -164,7 +165,7 @@ export const AppPickerModal: React.FC = () => {
             <div className="empty-hint">Scanning installed apps...</div>
           ) : filtered.length === 0 ? (
             <div className="empty-hint">
-              No matching Start Menu apps. Click <strong>Browse...</strong> to pick any executable.
+              No matching {isMacOS() ? 'applications' : 'Start Menu apps'}. Click <strong>Browse...</strong> to choose an app.
             </div>
           ) : (
             filtered.map((app, idx) => (

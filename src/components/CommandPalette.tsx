@@ -1,3 +1,4 @@
+import { formatPlatformHint } from '../platform.ts';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
@@ -128,7 +129,7 @@ const CommandPaletteInner: React.FC = () => {
         id: 'act-zen',
         group: 'Actions',
         label: zenMode ? 'Exit Zen Mode' : 'Enter Zen Mode',
-        hint: 'Ctrl+\\',
+        hint: formatPlatformHint('Ctrl+\\'),
         icon: <Maximize2 size={14} />,
         run: () => {
           close();
@@ -149,7 +150,7 @@ const CommandPaletteInner: React.FC = () => {
         id: 'act-settings',
         group: 'Actions',
         label: 'Open Settings',
-        hint: 'Ctrl+,',
+        hint: formatPlatformHint('Ctrl+,'),
         icon: <Settings size={14} />,
         run: () => {
           close();

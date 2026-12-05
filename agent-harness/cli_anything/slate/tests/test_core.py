@@ -201,3 +201,44 @@ def test_svg_and_png_export(tmp_path: Path) -> None:
     assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n"
     with Image.open(png_res["output"]) as im:
         assert im.size[0] > 200 and im.size[1] > 100
+
+
+def test_launch_macos_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+    from cli_anything.slate.utils import slate_backend as backend
+
+    bundle = tmp_path / "Applications" / "Slate.app"
+    binary = bundle / "Contents" / "MacOS" / "slate"
+    binary.parent.mkdir(parents=True)
+    binary.touch(mode=0o755)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(backend.sys, "platform", "darwin")
+    # Isolate this test from another installed system-wide copy.
+    monkeypatch.setattr(Path, "is_file", lambda path: path == binary)
+    popen = Mock(return_value=Mock(pid=42))
+    monkeypatch.setattr(backend.subprocess, "Popen", popen)
+    assert backend.launch_slate()["pid"] == 42
+    assert popen.call_args.args == (["open", "-a", str(bundle)],)
+
+
+def test_posix_session_save_locks_and_reopens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import os
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from cli_anything.slate.core import session
+
+    # Use native flock on POSIX. Exercise its call boundary on Windows.
+    lock = None
+    if os.name == "nt":
+        lock = Mock()
+        monkeypatch.setitem(sys.modules, "fcntl", SimpleNamespace(flock=lock, LOCK_EX=2))
+        monkeypatch.setattr(session, "os", SimpleNamespace(name="posix"))
+    path = tmp_path / "session.json"
+    session._locked_save_json(path, {"active_board": "first board"})
+    session._locked_save_json(path, {"active_board": "next"})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"active_board": "next"}
+    assert session.SessionManager(path).active_board == "next"
+    if lock is not None:
+        assert lock.call_count == 2

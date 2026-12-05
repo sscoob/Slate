@@ -1,3 +1,4 @@
+import { formatPlatformHint } from '../platform.ts';
 import React, { useEffect, useRef, useState } from 'react';
 import { RotateCw } from 'lucide-react';
 import {
@@ -9,6 +10,7 @@ import {
   localToWorld,
   measureTightTextHeight,
   snapRotationAngle,
+  normalizeRotation,
   type AlignmentGuide,
   type DimensionMatchGuide,
   type Point,
@@ -258,14 +260,14 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
           const dy = nc.y - cy;
           const newCx = cx + dx * cos - dy * sin;
           const newCy = cy + dx * sin + dy * cos;
-          const nextRot = (n.rotation || 0) + deltaDeg;
+          const nextRot = normalizeRotation((n.rotation || 0) + deltaDeg);
           const r2 = (nextRot * Math.PI) / 180;
           const nx = newCx - ((n.width / 2) * Math.cos(r2) - (n.height / 2) * Math.sin(r2));
           const ny = newCy - ((n.width / 2) * Math.sin(r2) + (n.height / 2) * Math.cos(r2));
           nodesPatch.set(n.id, {
             x: Number(nx.toFixed(2)),
             y: Number(ny.toFixed(2)),
-            rotation: Number(nextRot.toFixed(1)),
+            rotation: nextRot,
           });
         }
         for (const st of sess.groupStrokes) {
@@ -276,14 +278,14 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
           const dy = sc.y - cy;
           const newCx = cx + dx * cos - dy * sin;
           const newCy = cy + dx * sin + dy * cos;
-          const nextRot = (st.rotation || 0) + deltaDeg;
+          const nextRot = normalizeRotation((st.rotation || 0) + deltaDeg);
           const r2 = (nextRot * Math.PI) / 180;
           const nx = newCx - ((sw / 2) * Math.cos(r2) - (sh / 2) * Math.sin(r2));
           const ny = newCy - ((sw / 2) * Math.sin(r2) + (sh / 2) * Math.cos(r2));
           strokesPatch.set(st.id, {
             x: Number(nx.toFixed(2)),
             y: Number(ny.toFixed(2)),
-            rotation: Number(nextRot.toFixed(1)),
+            rotation: nextRot,
           });
         }
         onRotationFeedback({ deg: deltaDeg, x: ev.clientX + 16, y: ev.clientY - 26 });
@@ -563,7 +565,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       clientY: e.clientY,
       shiftKey: e.shiftKey,
       altKey: e.altKey,
-      ctrlKey: e.ctrlKey,
+      ctrlKey: e.ctrlKey || e.metaKey,
     };
     if (rafRef.current === null) {
       rafRef.current = requestAnimationFrame(processFrame);
@@ -720,7 +722,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       {/* Single Clean Circular Rotate Handle Below Bottom Edge */}
       <div
         className="transform-handle rotate-handle"
-        title="Drag to rotate (Shift: 15° snap, Alt: free)"
+        title={formatPlatformHint('Drag to rotate (Shift: 15° snap, Alt: free)')}
         style={{
           left: rotatePos.x,
           top: rotatePos.y,

@@ -1,0 +1,227 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag matching package.json (e.g. v11.1.0). Leave empty to use v<package.json version>."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve-tag:
+    name: Resolve Release Tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine tag and verify versions & tag commit match
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG_VER=$(node -p "require('./package.json').version")
+          LOCK_VER=$(node -p "require('./package-lock.json').version")
+          LOCK_ROOT_VER=$(node -p "require('./package-lock.json').packages[''].version")
+          TAURI_VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          CARGO_VER=$(grep -m1 '^version = ' src-tauri/Cargo.toml | sed -E 's/version = "(.*)"/\1/')
+          echo "package.json=$PKG_VER package-lock=$LOCK_VER/$LOCK_ROOT_VER tauri.conf.json=$TAURI_VER Cargo.toml=$CARGO_VER"
+          if [ "$PKG_VER" != "$LOCK_VER" ] || [ "$PKG_VER" != "$LOCK_ROOT_VER" ] || [ "$PKG_VER" != "$TAURI_VER" ] || [ "$PKG_VER" != "$CARGO_VER" ]; then
+            echo "::error::Version mismatch across manifests (package.json=$PKG_VER, package-lock=$LOCK_VER/$LOCK_ROOT_VER, tauri.conf.json=$TAURI_VER, Cargo.toml=$CARGO_VER)"
+            exit 1
+          fi
+
+          EXPECTED_TAG="v$PKG_VER"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="${EXPECTED_TAG}"
+          fi
+
+          if [ "$TAG" != "$EXPECTED_TAG" ]; then
+            echo "::error::Release tag '$TAG' must match package version '$EXPECTED_TAG'"
+            exit 1
+          fi
+
+          git fetch --tags --force origin
+          if ! TAG_COMMIT=$(git rev-parse --verify "refs/tags/${TAG}^{commit}" 2>/dev/null); then
+            echo "::error::Tag '${TAG}' does not exist on origin. Create and push the tag before dispatching."
+            exit 1
+          fi
+          HEAD_COMMIT=$(git rev-parse HEAD)
+          if [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
+            echo "::error::Tag '${TAG}' points to ${TAG_COMMIT}, but workflow checked out ${HEAD_COMMIT}"
+            exit 1
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$PKG_VER" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.label }})
+    needs: resolve-tag
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64
+            os: windows-latest
+            artifact_name: slate-windows
+            targets: "x86_64-pc-windows-msvc"
+          - label: macOS Universal
+            os: macos-latest
+            artifact_name: slate-macos
+            targets: "aarch64-apple-darwin,x86_64-apple-darwin"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+          components: clippy
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Typecheck frontend
+        run: npm run typecheck
+
+      - name: Run frontend unit tests
+        run: node --test tests/geometry.test.ts tests/board-persistence.test.ts
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Run Rust Clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        run: npm run tauri -- build
+
+      - name: Build macOS Universal app & DMG
+        if: runner.os == 'macOS'
+        run: npm run tauri -- build --target universal-apple-darwin --bundles app,dmg
+
+      - name: Collect Windows artifacts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $files = Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe"
+          if (-not $files) { throw "No Windows NSIS installer found!" }
+          Copy-Item $files.FullName -Destination release-assets/
+          Get-ChildItem release-assets
+
+      - name: Collect macOS artifacts
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          shopt -s nullglob
+          DMGS=(src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg)
+          if [ ${#DMGS[@]} -eq 0 ]; then
+            echo "::error::No macOS universal DMG found!"
+            ls -la src-tauri/target/universal-apple-darwin/release/bundle/ || true
+            exit 1
+          fi
+          cp "${DMGS[@]}" release-assets/
+          ls -lh release-assets
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish Synced Release
+    needs: [resolve-tag, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: slate-windows
+          path: dist-release
+
+      - name: Download macOS artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: slate-macos
+          path: dist-release
+
+      - name: Verify both Windows and macOS installers exist
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh dist-release
+          ls dist-release/*.exe >/dev/null
+          ls dist-release/*.dmg >/dev/null
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin
+          TAG_COMMIT=$(git rev-parse --verify "refs/tags/${TAG}^{commit}")
+          HEAD_COMMIT=$(git rev-parse HEAD)
+          if [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
+            echo "::error::Tag '${TAG}' (${TAG_COMMIT}) no longer matches checkout (${HEAD_COMMIT})"
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG exists; syncing Windows and macOS assets..."
+            gh release upload "$TAG" dist-release/* --clobber
+          else
+            echo "Creating release $TAG with Windows and macOS assets..."
+            gh release create "$TAG" --verify-tag dist-release/* \
+              --title "Slate $TAG" \
+              --generate-notes
+          fi

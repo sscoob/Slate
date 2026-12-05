@@ -5,11 +5,12 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 
 def get_storage_dir(override: str | Path | None = None) -> Path:
-    """Resolve the Slate storage directory (%USERPROFILE%\\Documents\\Slate)."""
+    """Resolve the Slate storage directory (Documents/Slate by default)."""
     if override:
         base = Path(override).expanduser()
     elif os.environ.get("SLATE_STORAGE_DIR"):
@@ -23,24 +24,24 @@ def get_storage_dir(override: str | Path | None = None) -> Path:
 
 
 def find_slate_executable() -> Path | None:
-    """Locate the installed Slate.exe on Windows (or PATH)."""
+    """Find an installed app, PATH executable, or local release build."""
     candidates: list[Path] = []
-    local_app = os.environ.get("LOCALAPPDATA")
-    if local_app:
-        candidates.append(Path(local_app) / "Slate" / "slate.exe")
-        candidates.append(Path(local_app) / "Programs" / "Slate" / "slate.exe")
-    which_hit = shutil.which("slate") or shutil.which("slate.exe")
-    if which_hit:
+    if sys.platform == "darwin":
+        for root in (Path("/Applications"), Path.home() / "Applications"):
+            bundle = root / "Slate.app" / "Contents" / "MacOS"
+            candidates.extend([bundle / "Slate", bundle / "slate"])
+    if sys.platform == "win32" and (local_app := os.environ.get("LOCALAPPDATA")):
+        candidates.extend([
+            Path(local_app) / "Slate" / "slate.exe",
+            Path(local_app) / "Programs" / "Slate" / "slate.exe",
+        ])
+    if which_hit := shutil.which("slate"):
         candidates.append(Path(which_hit))
-    # Dev workspace fallback
-    repo_release = (
-        Path(__file__).resolve().parents[4] / "src-tauri" / "target" / "release" / "slate.exe"
-    )
-    candidates.append(repo_release)
-
-    for c in candidates:
-        if c.is_file():
-            return c
+    binary = "slate.exe" if sys.platform == "win32" else "slate"
+    candidates.append(Path(__file__).resolve().parents[4] / "src-tauri" / "target" / "release" / binary)
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
     return None
 
 
@@ -49,10 +50,13 @@ def launch_slate() -> dict:
     exe = find_slate_executable()
     if not exe:
         raise RuntimeError(
-            "Slate executable not found. Install Slate via Slate_*_x64-setup.exe first."
+            "Slate executable not found. Install Slate in Applications on macOS or run the Windows installer."
         )
+    command = [str(exe)]
+    if sys.platform == "darwin" and exe.parent.parent.parent.suffix == ".app":
+        command = ["open", "-a", str(exe.parent.parent.parent)]
     proc = subprocess.Popen(
-        [str(exe)],
+        command,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),

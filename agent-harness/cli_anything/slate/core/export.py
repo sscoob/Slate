@@ -302,6 +302,13 @@ def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageF
         if bold
         else ["C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf"]
     )
+    if bold:
+        candidates.append("/System/Library/Fonts/Supplemental/Arial Bold.ttf")
+    candidates.extend([
+        "/System/Library/Fonts/SFNS.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+    ])
     for c in candidates:
         if Path(c).is_file():
             try:

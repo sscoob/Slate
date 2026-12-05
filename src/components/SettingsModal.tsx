@@ -1,3 +1,4 @@
+import { isMacOS } from '../platform.ts';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   FolderOpen,
@@ -287,7 +288,7 @@ export const SettingsModal: React.FC = () => {
                     <div className="setting-row">
                       <div className="setting-meta">
                         <span>Storage folder</span>
-                        <small>{storageDir || 'Documents\\Slate'}</small>
+                        <small>{storageDir || (isMacOS() ? '~/Documents/Slate' : 'Documents\\Slate')}</small>
                       </div>
                       <button
                         className="btn-secondary sm"
@@ -371,7 +372,7 @@ export const SettingsModal: React.FC = () => {
                     <div className="setting-row">
                       <div className="setting-meta">
                         <span>Interface motion</span>
-                        <small>Spring transitions, pan momentum &amp; object pop-ins (overrides Windows animation setting)</small>
+                        <small>Spring transitions, pan momentum &amp; object pop-ins (overrides {isMacOS() ? 'the macOS Reduce Motion setting' : 'the Windows animation setting'})</small>
                       </div>
                       <div className="swatch-row">
                         <button
