@@ -419,3 +419,12 @@ test('V10 polish: smooth diagonal corner scaling has zero discontinuity & keepRa
   assert.equal(snapped.box.width, 400);
   assert.equal(snapped.box.height, 200);
 });
+
+test('normalizeRotation wraps group rotation into (-180, 180]', async () => {
+  const { normalizeRotation } = await import('../src/geometry.ts');
+  assert.equal(normalizeRotation(350 + 30), 20);
+  assert.equal(normalizeRotation(-190), 170);
+  assert.equal(normalizeRotation(-180), 180);
+  assert.equal(normalizeRotation(12.345), 12.3);
+});
+

@@ -2420,3 +2420,10 @@ export function normalizeHexColor(raw: string): string | null {
   }
   return null;
 }
+
+/** Wrap to (-180, 180] and round to 0.1 deg so stored rotation matches the math that placed the shape. */
+export function normalizeRotation(deg: number): number {
+  let norm = ((deg + 180) % 360 + 360) % 360 - 180;
+  if (norm === -180) norm = 180;
+  return Number(norm.toFixed(1));
+}
