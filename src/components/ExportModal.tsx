@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Download, X } from 'lucide-react';
-import { buildSvgExport } from '../geometry';
+import { buildSvgExport, edgesWithinSelection } from '../geometry';
 import { ipc } from '../ipc';
 import { exportStageToPngDataUrl, useSlateStore } from '../store';
 
@@ -44,12 +44,27 @@ export const ExportModal: React.FC = () => {
             : s.nodes;
         const edges =
           effectiveScope === 'selection'
-            ? s.edges.filter((e) => selSet.has(e.id))
+            ? edgesWithinSelection(s.edges, selSet)
             : s.edges;
         const strokes =
           effectiveScope === 'selection'
             ? s.strokes.filter((st) => selSet.has(st.id))
             : s.strokes;
+        const imageData = new Map<string, string>();
+        const imagePaths = new Set(
+          nodes
+            .map((n) => (n.type === 'image' ? n.file : n.type === 'app' ? n.iconFile : undefined))
+            .filter((p): p is string => Boolean(p)),
+        );
+        await Promise.all(
+          [...imagePaths].map(async (path) => {
+            try {
+              imageData.set(path, await ipc.readImageDataUrl(path));
+            } catch {
+              // Broken asset: SVG falls back to a placeholder tile.
+            }
+          }),
+        );
         const svg = buildSvgExport(
           nodes,
           edges,
@@ -57,6 +72,7 @@ export const ExportModal: React.FC = () => {
           nodeMap,
           transparentBg,
           s.settings.canvasBg,
+          imageData,
         );
         const saved = await ipc.saveExportFile(baseName, 'svg', svg, false);
         if (saved) showToast(`Exported SVG to ${saved}`);

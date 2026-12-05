@@ -578,9 +578,25 @@ def duplicate_items(
 
     doc["nodes"].extend(new_nodes)
     doc["edges"].extend(new_edges)
+
+    new_strokes = []
+    for st in doc["slate"].get("strokes", []):
+        if st["id"] in id_set:
+            c = copy.deepcopy(st)
+            c["id"] = make_id(st.get("tool", "stroke"))
+            if "x" in c:
+                c["x"] = round(c["x"] + dx)
+            if "y" in c:
+                c["y"] = round(c["y"] + dy)
+            c["locked"] = False
+            if c.get("groupId"):
+                c["groupId"] = _remap_grp(c["groupId"])
+            new_strokes.append(c)
+    doc["slate"].setdefault("strokes", []).extend(new_strokes)
     return {
         "newNodeIds": [n["id"] for n in new_nodes],
         "newEdgeIds": [e["id"] for e in new_edges],
+        "newStrokeIds": [s["id"] for s in new_strokes],
     }
 
 
@@ -599,8 +615,12 @@ def copy_to_board(
     res = duplicate_items(temp_doc, ids, dx=0, dy=0)
     new_node_ids = set(res["newNodeIds"])
     new_edge_ids = set(res["newEdgeIds"])
+    new_stroke_ids = set(res.get("newStrokeIds", []))
     target_doc["nodes"].extend([n for n in temp_doc["nodes"] if n["id"] in new_node_ids])
     target_doc["edges"].extend([e for e in temp_doc["edges"] if e["id"] in new_edge_ids])
+    target_doc["slate"].setdefault("strokes", []).extend(
+        [s for s in temp_doc["slate"].get("strokes", []) if s["id"] in new_stroke_ids]
+    )
     save_board(target_board_id, target_doc, storage_dir)
     return {"targetBoard": target_board_id, **res}
 

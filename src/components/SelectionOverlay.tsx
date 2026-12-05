@@ -1,7 +1,7 @@
 import { formatPlatformHint } from '../platform.ts';
 import React, { useEffect, useRef, useState } from 'react';
 import { Copy, Lock, MoreHorizontal, Paintbrush, Trash2, Unlock } from 'lucide-react';
-import { computeBoundsForItems } from '../geometry';
+import { computeBoundsForItems, composeCropRect } from '../geometry';
 import { useSlateStore } from '../store';
 
 interface SelectionOverlayProps {
@@ -42,14 +42,28 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
 
   useEffect(() => {
     if (croppingNode) {
-      setCropRect({
-        x: croppingNode.cropX ?? 0,
-        y: croppingNode.cropY ?? 0,
-        w: croppingNode.cropWidth ?? 1,
-        h: croppingNode.cropHeight ?? 1,
-      });
+      // The frame already shows the stored crop, so a new window starts over the visible image.
+      setCropRect({ x: 0, y: 0, w: 1, h: 1 });
     }
   }, [croppingNodeId]);
+
+  const cropPatch = (rect: typeof cropRect) => {
+    const next = composeCropRect(
+      {
+        x: croppingNode?.cropX,
+        y: croppingNode?.cropY,
+        width: croppingNode?.cropWidth,
+        height: croppingNode?.cropHeight,
+      },
+      rect,
+    );
+    return {
+      cropX: Number(next.x.toFixed(4)),
+      cropY: Number(next.y.toFixed(4)),
+      cropWidth: Number(next.w.toFixed(4)),
+      cropHeight: Number(next.h.toFixed(4)),
+    };
+  };
 
   useEffect(() => {
     if (!croppingNode) return;
@@ -58,12 +72,7 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
         e.preventDefault();
         updateNode(
           croppingNode.id,
-          {
-            cropX: Number(cropRect.x.toFixed(4)),
-            cropY: Number(cropRect.y.toFixed(4)),
-            cropWidth: Number(cropRect.w.toFixed(4)),
-            cropHeight: Number(cropRect.h.toFixed(4)),
-          },
+          cropPatch(cropRect),
           true,
         );
         setCroppingNodeId(null);
@@ -237,12 +246,7 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
           onMouseDown={() => {
             updateNode(
               croppingNode.id,
-              {
-                cropX: Number(cropRect.x.toFixed(4)),
-                cropY: Number(cropRect.y.toFixed(4)),
-                cropWidth: Number(cropRect.w.toFixed(4)),
-                cropHeight: Number(cropRect.h.toFixed(4)),
-              },
+              cropPatch(cropRect),
               true,
             );
             setCroppingNodeId(null);
@@ -290,12 +294,7 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
                 onClick={() => {
                   updateNode(
                     croppingNode.id,
-                    {
-                      cropX: Number(cropRect.x.toFixed(4)),
-                      cropY: Number(cropRect.y.toFixed(4)),
-                      cropWidth: Number(cropRect.w.toFixed(4)),
-                      cropHeight: Number(cropRect.h.toFixed(4)),
-                    },
+                    cropPatch(cropRect),
                     true,
                   );
                   setCroppingNodeId(null);

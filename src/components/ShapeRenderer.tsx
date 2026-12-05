@@ -1,40 +1,7 @@
 import React from 'react';
 import { Ellipse, Line, Rect, Text } from 'react-konva';
-import { applyTextCase } from '../geometry';
+import { applyTextCase, calloutPolygonPoints, starPolygonPoints } from '../geometry';
 import { FONT_FAMILIES, type CanvasNode } from '../types';
-
-function makeStarPoints(w: number, h: number): number[] {
-  const cx = w / 2;
-  const cy = h / 2;
-  const rxOuter = w / 2;
-  const ryOuter = h / 2;
-  const rxInner = w * 0.21;
-  const ryInner = h * 0.21;
-  const pts: number[] = [];
-  for (let i = 0; i < 10; i++) {
-    const angle = -Math.PI / 2 + (i * Math.PI) / 5;
-    const rx = i % 2 === 0 ? rxOuter : rxInner;
-    const ry = i % 2 === 0 ? ryOuter : ryInner;
-    pts.push(cx + Math.cos(angle) * rx, cy + Math.sin(angle) * ry);
-  }
-  return pts;
-}
-
-function makeCalloutPoints(w: number, h: number): number[] {
-  const bodyH = Math.max(20, h * 0.78);
-  const tailX1 = Math.min(w * 0.22, 34);
-  const tailX2 = Math.min(w * 0.38, 60);
-  const tailTipX = Math.min(w * 0.14, 20);
-  return [
-    0, 0,
-    w, 0,
-    w, bodyH,
-    tailX2, bodyH,
-    tailTipX, h,
-    tailX1, bodyH,
-    0, bodyH,
-  ];
-}
 
 interface ShapeRendererProps {
   node: CanvasNode;
@@ -146,7 +113,7 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
       case 'star':
         return (
           <Line
-            points={makeStarPoints(w, h)}
+            points={starPolygonPoints(w, h)}
             closed
             fill={fill}
             stroke={stroke}
@@ -159,7 +126,7 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
       case 'callout':
         return (
           <Line
-            points={makeCalloutPoints(w, h)}
+            points={calloutPolygonPoints(w, h)}
             closed
             fill={fill}
             stroke={stroke}

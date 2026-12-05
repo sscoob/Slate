@@ -50,7 +50,7 @@ def normalize_doc(doc: dict[str, Any]) -> dict[str, Any]:
 
 def board_path(board_id: str, storage_dir: Path | None = None) -> Path:
     base = get_storage_dir(storage_dir)
-    if ".." in board_id:
+    if "/" in board_id or "\\" in board_id or board_id.strip() in (".", ".."):
         raise ValueError(f"Invalid board name: {board_id}")
     safe = sanitize_board_name(board_id)
     return base / f"{safe}.canvas"
