@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Copy, Lock, MoreHorizontal, Paintbrush, Trash2, Unlock } from 'lucide-react';
 import { computeBoundsForItems } from '../geometry';
 import { useSlateStore } from '../store';
@@ -75,6 +75,10 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [croppingNode, cropRect, updateNode, setCroppingNodeId]);
 
+  // Ends an in-flight crop drag if crop mode exits (Esc/Enter) or the overlay unmounts mid-drag.
+  const cropDragCleanup = useRef<(() => void) | null>(null);
+  useEffect(() => () => cropDragCleanup.current?.(), [croppingNodeId]);
+
   const startCropDrag = (
     edge: 'left' | 'right' | 'top' | 'bottom',
     e: React.MouseEvent,
@@ -112,7 +116,10 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      if (cropDragCleanup.current === onUp) cropDragCleanup.current = null;
     };
+    cropDragCleanup.current?.();
+    cropDragCleanup.current = onUp;
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
   };
