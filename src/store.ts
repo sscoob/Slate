@@ -239,6 +239,10 @@ let pulseTimer: ReturnType<typeof setTimeout> | null = null;
 let viewportAnimFrame: number | null = null;
 let lastNudgeTime = 0;
 
+function isSaveConflict(err: unknown): boolean {
+  return /\bCONFLICT\b/.test(String(err));
+}
+
 export function makeId(prefix = 'id'): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -573,6 +577,54 @@ export const useSlateStore = create<SlateState>((set, get) => {
       if (get().activeBoardId === boardId && !await get().flushSaveNow()) return;
       try {
         const renamed = await ipc.renameBoard(boardId, newName.trim());
+        const idChanged = renamed.id !== boardId;
+        let activeLinksPatched = false;
+        let otherLinksPatched = false;
+
+        if (idChanged) {
+          const activeNodes = get().activeBoardId === boardId ? get().nodes : [];
+          if (activeNodes.some((n) => n.boardTarget === boardId)) {
+            activeLinksPatched = true;
+          }
+          if (get().activeBoardId === boardId) {
+            set({
+              activeBoardId: renamed.id,
+              pendingExternalReload: false,
+              ...(activeLinksPatched
+                ? {
+                    nodes: activeNodes.map((n) =>
+                      n.boardTarget === boardId ? { ...n, boardTarget: renamed.id } : n,
+                    ),
+                  }
+                : {}),
+            });
+          }
+          if (activeLinksPatched) scheduleSave();
+
+          // Board links live inside every board file, not just the active one.
+          for (const b of get().boards) {
+            if (b.id === boardId || b.id === renamed.id) continue;
+            try {
+              const raw = await ipc.loadBoard(b.id);
+              const parsed = JSON.parse(raw) as { nodes?: Array<{ boardTarget?: string }> };
+              if (!Array.isArray(parsed.nodes)) continue;
+              let changed = false;
+              for (const n of parsed.nodes) {
+                if (n && n.boardTarget === boardId) {
+                  n.boardTarget = renamed.id;
+                  changed = true;
+                }
+              }
+              if (changed) {
+                await ipc.saveBoard(b.id, JSON.stringify(parsed));
+                otherLinksPatched = true;
+              }
+            } catch {
+              // A broken/foreign board file must not block the rename.
+            }
+          }
+        }
+
         if (get().activeBoardId === boardId) {
           set({ activeBoardId: renamed.id, pendingExternalReload: false });
         }
@@ -585,6 +637,9 @@ export const useSlateStore = create<SlateState>((set, get) => {
         }
         const boards = await ipc.listBoards();
         set({ boards });
+        if (activeLinksPatched || otherLinksPatched) {
+          get().showToast(`Board links updated to "${renamed.name}"`);
+        }
       } catch (err) {
         get().showToast(`Rename failed: ${String(err)}`);
       }
@@ -1736,6 +1791,33 @@ export const useSlateStore = create<SlateState>((set, get) => {
             await ipc.saveBoard(s.activeBoardId, serializeBoard(s));
           } catch (err) {
             if (get().activeBoardId !== s.activeBoardId) continue;
+            if (isSaveConflict(err)) {
+              try {
+                // Another writer won: load its version and keep the local edits in undo history.
+                const raw = await ipc.loadBoard(s.activeBoardId);
+                const data = parseBoard(raw);
+                if (get().activeBoardId !== s.activeBoardId) continue;
+                const local = cloneSnapshot(get());
+                set({
+                  ...data,
+                  saveStatus: 'saved',
+                  past: [...get().past.slice(-(MAX_HISTORY - 1)), local],
+                  future: [],
+                  pendingExternalReload: false,
+                  editingNodeId: null,
+                  editingEdgeId: null,
+                  croppingNodeId: null,
+                  selectedIds: [],
+                });
+                void get().checkBoardPaths();
+                get().showToast(
+                  'Board changed on disk. Loaded the newer file — undo restores your edits.',
+                );
+                return false;
+              } catch {
+                // Reload failed too; surface the save error below.
+              }
+            }
             set({ saveStatus: 'error' });
             get().showToast(`Save failed: ${String(err)}`);
             return false;

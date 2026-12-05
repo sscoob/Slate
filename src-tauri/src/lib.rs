@@ -701,8 +701,16 @@ fn create_board(name: String) -> Result<BoardMeta, String> {
 }
 
 #[tauri::command]
-fn load_board(board_id: String) -> Result<String, String> {
-    load_board_in(&default_storage_dir()?, &board_id)
+fn load_board(
+    state: tauri::State<'_, OwnWriteTracker>,
+    board_id: String,
+) -> Result<String, String> {
+    let base = default_storage_dir()?;
+    let raw = load_board_in(&base, &board_id)?;
+    if let Ok(mut map) = state.0.lock() {
+        map.insert(sanitize_board_name(&board_id), hash_str(&raw));
+    }
+    Ok(raw)
 }
 
 #[tauri::command]
@@ -716,10 +724,23 @@ fn save_board(
         serde_json::from_str(&json_content).map_err(|e| format!("Invalid canvas JSON: {e}"))?;
     let pretty =
         serde_json::to_string_pretty(&parsed).map_err(|e| format!("Failed to format JSON: {e}"))?;
-    if let Ok(mut map) = state.0.lock() {
-        map.insert(sanitize_board_name(&board_id), hash_str(&pretty));
+    let key = sanitize_board_name(&board_id);
+    let path = board_file_path(&base, &board_id)?;
+
+    // Optimistic lock: refuse to clobber a file another writer changed since we last saw it.
+    let on_disk = fs::read_to_string(&path).ok().map(|c| hash_str(&c));
+    let known = state.0.lock().ok().and_then(|m| m.get(&key).copied());
+    if let (Some(known), Some(on_disk)) = (known, on_disk) {
+        if known != on_disk {
+            return Err("CONFLICT: board changed on disk".to_string());
+        }
     }
-    save_board_in(&base, &board_id, &pretty)
+
+    save_board_in(&base, &board_id, &pretty)?;
+    if let Ok(mut map) = state.0.lock() {
+        map.insert(key, hash_str(&pretty));
+    }
+    Ok(())
 }
 
 #[tauri::command]

@@ -29,10 +29,12 @@ import {
   computeViewportWorldBox,
   constrainStraightLinePoint,
   extractFirstUrl,
+  edgesWithinSelection,
   filterVisibleBoardItems,
   findInBoardItems,
   findMagneticAnchor,
   getNodeAnchors,
+  getRotatedAABB,
   getSectionChildren,
   getStrokeBounds,
   getStrokeWorldPoints,
@@ -40,6 +42,7 @@ import {
   measureTightTextHeight,
   rectsIntersect,
   shouldAllowEmptyCanvasDblClick,
+  worldToLocal,
   type AlignmentGuide,
   type SpacingGuide,
 } from '../geometry';
@@ -611,7 +614,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         ? state.nodes.filter((n) => selSet.has(n.id))
         : state.nodes;
       const tEdges = selectionOnly
-        ? state.edges.filter((e) => selSet.has(e.id))
+        ? edgesWithinSelection(state.edges, selSet)
         : state.edges;
       const tStrokes = selectionOnly
         ? state.strokes.filter((s) => selSet.has(s.id))
@@ -1172,7 +1175,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     }
   };
 
-  const handleMouseUp = (e: Konva.KonvaEventObject<MouseEvent>) => {
+  const endPointerGesture = (evt: MouseEvent) => {
+    const e = { evt };
     if (quickFlowDragRef.current) {
       const { nodeId, side } = quickFlowDragRef.current;
       quickFlowDragRef.current = null;
@@ -1298,8 +1302,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     }
     if (marquee) {
       const dragDist = Math.hypot(
-        e.evt.clientX - marquee.startClientX,
-        e.evt.clientY - marquee.startClientY,
+        evt.clientX - marquee.startClientX,
+        evt.clientY - marquee.startClientY,
       );
       if (marquee.fromRightClick && dragDist <= 4) {
         setContextMenu({
@@ -1319,7 +1323,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         };
         const hitIds: string[] = [];
         for (const n of nodes) {
-          if (!n.locked && rectsIntersect(box, n)) hitIds.push(n.id);
+          if (!n.locked && rectsIntersect(box, getRotatedAABB(n))) hitIds.push(n.id);
         }
         for (const st of strokes) {
           if (!st.locked && rectsIntersect(box, getStrokeBounds(st))) hitIds.push(st.id);
@@ -1348,6 +1352,44 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       setMarquee(null);
     }
   };
+
+  const handleMouseUp = (e: Konva.KonvaEventObject<MouseEvent>) => {
+    endPointerGesture(e.evt);
+  };
+
+  // Releasing over the sidebar, toolbar, or outside the window never reaches Konva's
+  // container listeners, so finish the gesture at window level instead of leaving it stuck.
+  const endPointerGestureRef = useRef(endPointerGesture);
+  endPointerGestureRef.current = endPointerGesture;
+
+  useEffect(() => {
+    const onWindowMouseUp = (evt: MouseEvent) => {
+      const container = stageRef.current?.container();
+      if (container && evt.target instanceof Node && container.contains(evt.target)) return;
+      endPointerGestureRef.current(evt);
+    };
+    const onWindowBlur = () => {
+      if (panningRef.current.active) {
+        panningRef.current.active = false;
+        setIsPanning(false);
+      }
+      erasingRef.current = false;
+      quickFlowDragRef.current = null;
+      clickIntentRef.current.isDown = false;
+      setDraftStroke(null);
+      setDraftShape(null);
+      setDraftArrow(null);
+      setMarquee(null);
+      setDraggingEndpoint(null);
+      setActiveSnapAnchor(null);
+    };
+    window.addEventListener('mouseup', onWindowMouseUp);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('mouseup', onWindowMouseUp);
+      window.removeEventListener('blur', onWindowBlur);
+    };
+  }, []);
 
   const handleStageDblClick = (e: Konva.KonvaEventObject<MouseEvent>) => {
     const stage = stageRef.current;
@@ -1412,9 +1454,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       const [wx, wy] = toWorld(clientX, clientY);
       const hitsTopDown = [...nodes]
         .reverse()
-        .filter(
-          (n) => wx >= n.x && wx <= n.x + n.width && wy >= n.y && wy <= n.y + n.height,
-        );
+        .filter((n) => {
+          const local = worldToLocal(n.x, n.y, n.rotation || 0, wx, wy);
+          return local.x >= 0 && local.x <= n.width && local.y >= 0 && local.y <= n.height;
+        });
       if (hitsTopDown.length > 1) {
         const curIdx = hitsTopDown.findIndex((n) => selectedIds.includes(n.id));
         const next = hitsTopDown[(curIdx + 1) % hitsTopDown.length];

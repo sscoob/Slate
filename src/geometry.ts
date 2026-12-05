@@ -922,6 +922,78 @@ export function distributeNodes(
   return out;
 }
 
+export function starPolygonPoints(w: number, h: number): number[] {
+  const cx = w / 2;
+  const cy = h / 2;
+  const rxOuter = w / 2;
+  const ryOuter = h / 2;
+  const rxInner = w * 0.21;
+  const ryInner = h * 0.21;
+  const pts: number[] = [];
+  for (let i = 0; i < 10; i++) {
+    const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+    const rx = i % 2 === 0 ? rxOuter : rxInner;
+    const ry = i % 2 === 0 ? ryOuter : ryInner;
+    pts.push(cx + Math.cos(angle) * rx, cy + Math.sin(angle) * ry);
+  }
+  return pts;
+}
+
+export function calloutPolygonPoints(w: number, h: number): number[] {
+  const bodyH = Math.max(20, h * 0.78);
+  const tailX1 = Math.min(w * 0.22, 34);
+  const tailX2 = Math.min(w * 0.38, 60);
+  const tailTipX = Math.min(w * 0.14, 20);
+  return [
+    0, 0,
+    w, 0,
+    w, bodyH,
+    tailX2, bodyH,
+    tailTipX, h,
+    tailX1, bodyH,
+    0, bodyH,
+  ];
+}
+
+function polygonPointsAttr(points: number[], offsetX: number, offsetY: number): string {
+  const out: string[] = [];
+  for (let i = 0; i < points.length; i += 2) {
+    out.push(`${points[i] + offsetX},${points[i + 1] + offsetY}`);
+  }
+  return out.join(' ');
+}
+
+/** Maps a crop window drawn over the currently visible (already cropped) image back to source-image fractions. */
+export function composeCropRect(
+  base: { x?: number; y?: number; width?: number; height?: number } | undefined,
+  sub: { x: number; y: number; w: number; h: number },
+): { x: number; y: number; w: number; h: number } {
+  const bx = base?.x ?? 0;
+  const by = base?.y ?? 0;
+  const bw = base?.width ?? 1;
+  const bh = base?.height ?? 1;
+  return {
+    x: bx + sub.x * bw,
+    y: by + sub.y * bh,
+    w: sub.w * bw,
+    h: sub.h * bh,
+  };
+}
+
+/** Keeps only selected edges whose attached endpoints are selected too, so exports never point at hidden nodes. */
+export function edgesWithinSelection(
+  edges: CanvasEdge[],
+  selectedIds: Iterable<string>,
+): CanvasEdge[] {
+  const sel = new Set(selectedIds);
+  return edges.filter(
+    (e) =>
+      sel.has(e.id) &&
+      (!e.fromNode || sel.has(e.fromNode)) &&
+      (!e.toNode || sel.has(e.toNode)),
+  );
+}
+
 function escapeXml(s: string): string {
   return s
     .replace(/&/g, '&amp;')
@@ -937,6 +1009,7 @@ export function buildSvgExport(
   nodeMap: Map<string, CanvasNode>,
   transparentBg: boolean,
   bgColor: string,
+  imageData?: Map<string, string>,
 ): string {
   const bounds = computeBoundsForItems(nodes, edges, strokes, nodeMap) || {
     x: 0,
@@ -1003,6 +1076,78 @@ export function buildSvgExport(
       parts.push(
         `<polygon points="${n.x + n.width / 2},${n.y} ${n.x + n.width},${n.y + n.height / 2} ${n.x + n.width / 2},${n.y + n.height} ${n.x},${n.y + n.height / 2}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`,
       );
+    } else if (n.type === 'star') {
+      parts.push(
+        `<polygon points="${polygonPointsAttr(starPolygonPoints(n.width, n.height), n.x, n.y)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`,
+      );
+    } else if (n.type === 'callout') {
+      parts.push(
+        `<polygon points="${polygonPointsAttr(calloutPolygonPoints(n.width, n.height), n.x, n.y)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`,
+      );
+    } else if (n.type === 'section') {
+      const title = n.text || 'Section';
+      const pillW = Math.min(n.width - 20, Math.max(76, title.length * 8 + 24));
+      parts.push(
+        `<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="14" fill="${n.color && n.color !== 'transparent' ? escapeXml(n.color) : 'rgba(30, 41, 59, 0.24)'}" stroke="${stroke}" stroke-width="${sw}"${dash} />`,
+      );
+      parts.push(
+        `<rect x="${n.x + 10}" y="${n.y - 13}" width="${pillW}" height="26" rx="8" fill="#161a22" stroke="${stroke}" stroke-width="1.2" />`,
+      );
+      parts.push(
+        `<text x="${n.x + 18}" y="${n.y}" fill="${escapeXml(n.textColor || '#e2e8f0')}" font-size="12.5" font-family="Segoe UI, sans-serif" font-weight="bold" dominant-baseline="middle">${escapeXml(title)}</text>`,
+      );
+    } else if (n.type === 'image') {
+      const rad = n.cornerRadius ?? 8;
+      const clipId = `img-clip-${n.id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+      parts.push(
+        `<defs><clipPath id="${clipId}"><rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="${rad}" /></clipPath></defs>`,
+      );
+      const href = n.file ? imageData?.get(n.file) : undefined;
+      if (href) {
+        const cropX = n.cropX ?? 0;
+        const cropY = n.cropY ?? 0;
+        const cropW = n.cropWidth ?? 1;
+        const cropH = n.cropHeight ?? 1;
+        const hasCrop = cropX !== 0 || cropY !== 0 || cropW !== 1 || cropH !== 1;
+        parts.push(`<g clip-path="url(#${clipId})">`);
+        if (hasCrop) {
+          parts.push(
+            `<svg x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" viewBox="${cropX} ${cropY} ${cropW} ${cropH}" preserveAspectRatio="none">`,
+          );
+          parts.push(
+            `<image href="${escapeXml(href)}" x="0" y="0" width="1" height="1" preserveAspectRatio="none" />`,
+          );
+          parts.push(`</svg>`);
+        } else {
+          parts.push(
+            `<image href="${escapeXml(href)}" x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" preserveAspectRatio="none" />`,
+          );
+        }
+        parts.push(`</g>`);
+      } else {
+        parts.push(
+          `<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="${rad}" fill="#161922" stroke="#2d3342" stroke-width="1" />`,
+        );
+        parts.push(
+          `<text x="${n.x + n.width / 2}" y="${n.y + n.height / 2}" fill="#94a3b8" font-size="12" font-family="Segoe UI, sans-serif" text-anchor="middle" dominant-baseline="middle">${escapeXml(n.label || 'Image')}</text>`,
+        );
+      }
+    } else if (n.type === 'app') {
+      const L = computeAppTileLayout(n.width, n.height);
+      parts.push(
+        `<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="${L.cornerRadius}" fill="rgba(22, 26, 34, 0.52)" stroke="rgba(148, 163, 184, 0.14)" stroke-width="${Math.max(1, L.scale)}" />`,
+      );
+      const iconHref = n.iconFile ? imageData?.get(n.iconFile) : undefined;
+      if (iconHref) {
+        const iconClip = `app-icon-${n.id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+        parts.push(
+          `<defs><clipPath id="${iconClip}"><rect x="${n.x + L.iconX}" y="${n.y + L.iconY}" width="${L.iconSize}" height="${L.iconSize}" rx="${L.iconRadius}" /></clipPath></defs>`,
+          `<g clip-path="url(#${iconClip})"><image href="${escapeXml(iconHref)}" x="${n.x + L.iconX}" y="${n.y + L.iconY}" width="${L.iconSize}" height="${L.iconSize}" preserveAspectRatio="xMidYMid meet" /></g>`,
+        );
+      }
+      parts.push(
+        `<text x="${n.x + L.labelX + L.labelW / 2}" y="${n.y + L.labelY + L.labelH / 2}" width="${L.labelW}" fill="#f1f5f9" font-size="${L.labelFontSize}" font-family="Segoe UI, sans-serif" font-weight="bold" text-anchor="middle" dominant-baseline="middle">${escapeXml(n.label || 'App')}</text>`,
+      );
     } else if (n.type === 'line') {
       parts.push(
         `<line x1="${n.x}" y1="${n.y + n.height / 2}" x2="${n.x + n.width}" y2="${n.y + n.height / 2}" stroke="${stroke}" stroke-width="${sw}"${dash} stroke-linecap="round" />`,
@@ -1019,7 +1164,7 @@ export function buildSvgExport(
         `<text x="${n.x + 14}" y="${n.y + 32}" fill="#f1f5f9" font-size="14" font-family="Segoe UI, sans-serif" font-weight="bold">${escapeXml(n.label || n.file || n.url || '')}</text>`,
       );
     }
-    if (n.text) {
+    if (n.text && n.type !== 'section') {
       const fs = n.fontSize || 16;
       const col = escapeXml(n.textColor || '#f1f5f9');
       const lines = n.text.split('\n');
