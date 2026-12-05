@@ -1,3 +1,4 @@
+import { revealFileLabel } from '../platform.ts';
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignCenter,
@@ -1581,7 +1582,7 @@ export const Toolbar: React.FC = () => {
             <div className="divider" />
             <button
               className="mini-pill-btn"
-              title="Open File Location"
+              title={revealFileLabel()}
               onClick={() => {
                 if (primaryNode.appPath) {
                   ipc.revealInExplorer(primaryNode.appPath).catch((err) => showToast(String(err)));

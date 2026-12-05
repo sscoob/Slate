@@ -1,14 +1,14 @@
 ---
 name: "cli-anything-slate"
 description: >-
-  Operate the Slate Windows desktop digital whiteboard via CLI. Create, inspect,
+  Operate the Slate Windows and macOS desktop digital whiteboard via CLI. Create, inspect,
   edit, arrange, annotate, and export local .canvas boards with 100% Slate V3
   schema fidelity and live auto-reload in the running Slate app.
 ---
 
 # cli-anything-slate
 
-`cli-anything-slate` lets AI agents create and edit **Slate** digital whiteboard `.canvas` files in `%USERPROFILE%\Documents\Slate\` with full schema fidelity. Changes appear live in the running Slate window within ~250ms.
+`cli-anything-slate` lets AI agents create and edit **Slate** digital whiteboard `.canvas` files in the user's Documents/Slate folder with full schema fidelity. Changes appear live in the running Slate window within ~250ms.
 
 ## Core Rules for AI Agents
 
@@ -30,7 +30,7 @@ description: >-
 ### `board` — Manage Boards
 | Command | Purpose |
 |---------|---------|
-| `board list` | List all `.canvas` boards in `%USERPROFILE%\Documents\Slate\` |
+| `board list` | List all `.canvas` boards in the user's Documents/Slate folder |
 | `board create <name>` | Create a new board and set it active |
 | `board use <name>` | Switch active board in session |
 | `board info [name]` | Structured summary: bounds, counts, nodes, arrows, groups |

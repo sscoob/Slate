@@ -1,3 +1,4 @@
+import { clipboardPath, isMacOS, modKeyLabel } from './platform.ts';
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -52,7 +53,7 @@ async function placeLocalPathsAt(
   if (paths.length === 0) return;
   const state = useSlateStore.getState();
   const positions = computeFanOutPositions(paths.length, { x: wx, y: wy }, 280, 140, 26);
-  const appExts = new Set(['exe', 'lnk', 'bat', 'cmd', 'url']);
+  const appExts = new Set(['exe', 'lnk', 'bat', 'cmd', 'url', 'app']);
 
   for (let i = 0; i < paths.length; i++) {
     if (!isCurrentBoard()) return;
@@ -79,7 +80,7 @@ async function placeLocalPathsAt(
         });
         if (i === 0) state.pulseNode(id);
       } else if (!info.isDir && appExts.has(info.extension.toLowerCase())) {
-        const cleanName = info.name.replace(/\.(exe|lnk|bat|cmd|url)$/i, '');
+        const cleanName = info.name.replace(/\.(exe|lnk|bat|cmd|url|app)$/i, '');
         await spawnAppNodeAt(cleanName || info.name, info.path, pos.x + 54, pos.y + 62);
       } else {
         const id = makeId('file');
@@ -695,6 +696,11 @@ export const App: React.FC = () => {
       const entries = Object.entries(state.settings.keybindings) as [ActionId, string][];
       for (const [action, bound] of entries) {
         if (bound && bound === combo) {
+          if (action === 'copy' || action === 'cut') {
+            if (window.getSelection()?.toString()) return;
+            // Let standard shortcuts dispatch one native clipboard event.
+            if (isMacOS() && combo === (action === 'copy' ? 'ctrl+c' : 'ctrl+x')) return;
+          }
           e.preventDefault();
           void runAction(action).catch((err) => state.showToast(`Action failed: ${String(err)}`));
           return;
@@ -714,6 +720,60 @@ export const App: React.FC = () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  useEffect(() => {
+    const modalOpen = () => {
+      const s = useSlateStore.getState();
+      return s.settingsOpen || s.linkModalOpen || s.appPickerOpen || s.exportModalOpen ||
+        s.commandPaletteOpen || s.shortcutsOpen || !!s.croppingNodeId;
+    };
+    const onClipboard = (event: ClipboardEvent) => {
+      if (event.defaultPrevented || isTypingTarget(event.target) || modalOpen() ||
+          window.getSelection()?.toString() || !event.clipboardData) return;
+      const state = useSlateStore.getState();
+      const copied = event.type === 'cut' ? state.cutSelection() : state.copySelection();
+      if (copied) {
+        event.preventDefault();
+        event.clipboardData.setData('text/plain', '__SLATE_V3__');
+        state.showToast(event.type === 'cut' ? 'Cut to Slate clipboard' : 'Copied to Slate clipboard');
+      }
+    };
+    window.addEventListener('copy', onClipboard);
+    window.addEventListener('cut', onClipboard);
+    const preventPageZoom = (event: Event) => event.preventDefault();
+    if (isMacOS()) {
+      window.addEventListener('gesturestart', preventPageZoom, { passive: false });
+      window.addEventListener('gesturechange', preventPageZoom, { passive: false });
+    }
+    let disposed = false;
+    const menu = isTauri() ? listen<'undo' | 'redo' | 'selectAll' | 'openSettings'>(
+      'slate:menu-action', ({ payload }) => {
+        if (disposed) return;
+        const active = document.activeElement;
+        if (isTypingTarget(active) && payload !== 'openSettings') {
+          if (payload === 'selectAll' &&
+              (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement)) active.select();
+          else document.execCommand(payload);
+          return;
+        }
+        if (modalOpen()) return;
+        const state = useSlateStore.getState();
+        if (payload === 'openSettings') state.setSettingsOpen(true);
+        else if (payload === 'selectAll') state.selectAllUnlocked();
+        else if (payload === 'undo' || payload === 'redo') state[payload]();
+      },
+    ).catch(err => {
+      if (!disposed) useSlateStore.getState().showToast('Menu shortcuts unavailable: ' + String(err));
+    }) : undefined;
+    return () => {
+      disposed = true;
+      void menu?.then(unlisten => unlisten?.());
+      window.removeEventListener('copy', onClipboard);
+      window.removeEventListener('cut', onClipboard);
+      window.removeEventListener('gesturestart', preventPageZoom);
+      window.removeEventListener('gesturechange', preventPageZoom);
     };
   }, []);
 
@@ -758,6 +818,7 @@ export const App: React.FC = () => {
       }
       const rawText = cd?.getData('text/plain') || '';
       const text = rawText.trim();
+      const localPath = clipboardPath(rawText);
 
       e.preventDefault();
 
@@ -854,9 +915,13 @@ export const App: React.FC = () => {
           url: text,
           label: text.replace(/^https?:\/\//, ''),
         });
-      } else if (/^"?([A-Za-z]:\\|\\\\[^\\]+\\)/.test(text)) {
-        const cleaned = text.replace(/^"+|"+$/g, '');
+      } else if (localPath) {
         try {
+          let cleaned = localPath;
+          if (cleaned.startsWith('~/')) {
+            const { homeDir, join } = await import('@tauri-apps/api/path');
+            cleaned = await join(await homeDir(), cleaned.slice(2));
+          }
           await ipc.inspectLocalPath(cleaned);
           await placeLocalPathsAt([cleaned], cx, cy, isCurrentBoard);
         } catch {
@@ -867,9 +932,9 @@ export const App: React.FC = () => {
             type: 'text',
             x: Math.round(cx - 140),
             y: Math.round(cy - 22),
-            width: Math.min(480, Math.max(180, cleaned.length * 9 + 24)),
+            width: Math.min(480, Math.max(180, localPath.length * 9 + 24)),
             height: 44,
-            text: cleaned,
+            text: localPath,
             hasBackground: false,
             fontSize: 16,
             fontFamily: 'sans',
@@ -931,7 +996,8 @@ export const App: React.FC = () => {
 
           const state = useSlateStore.getState();
           const vp = state.viewport;
-          const dpr = window.devicePixelRatio || 1;
+          // Wry on macOS reports drag-drop positions in logical AppKit points; Windows reports physical pixels.
+          const dpr = isMacOS() ? 1 : window.devicePixelRatio || 1;
           const dropX = event.payload.position.x / dpr;
           const dropY = event.payload.position.y / dpr;
           const wx = (dropX - vp.x) / vp.scale;
@@ -977,10 +1043,10 @@ export const App: React.FC = () => {
         <div className="zen-reveal-zone">
           <button
             className="zen-reveal-pill"
-            title="Exit Zen Mode (Ctrl+\ or Esc)"
+            title={'Exit Zen Mode (' + modKeyLabel() + '+\\ or Esc)'}
             onClick={() => setZenMode(false)}
           >
-            Exit Zen Mode · Ctrl+\
+            Exit Zen Mode · {modKeyLabel()}+\
           </button>
         </div>
       )}

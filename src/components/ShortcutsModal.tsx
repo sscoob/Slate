@@ -1,3 +1,4 @@
+import { formatPlatformHint, isMacOS } from '../platform.ts';
 import React from 'react';
 import { X } from 'lucide-react';
 import { formatKeybinding } from '../geometry';
@@ -24,7 +25,7 @@ const GROUPS: { title: string; items: { label: string; action?: ActionId; static
       { label: 'Copy as PNG', action: 'copyAsPng' },
       { label: 'Duplicate / Alt+Drag', action: 'duplicate' },
       { label: 'Select All', action: 'selectAll' },
-      { label: 'Undo / Redo', staticKey: 'Ctrl+Z / Ctrl+Y' },
+      { label: 'Undo / Redo', staticKey: isMacOS() ? 'Cmd+Z / Cmd+Shift+Z' : 'Ctrl+Z / Ctrl+Y' },
       { label: 'Commit Text / Plain Paste', staticKey: 'Ctrl+Enter / Ctrl+Shift+V' },
       { label: 'Indent / Outdent List', staticKey: 'Tab / Shift+Tab' },
       { label: 'Edit Selected / Rename Card', staticKey: 'Enter / F2' },
@@ -87,9 +88,9 @@ export const ShortcutsModal: React.FC = () => {
               <div className="shortcut-group-title">{g.title}</div>
               {g.items.map((it) => (
                 <div key={it.label} className="shortcut-row">
-                  <span>{it.label}</span>
+                  <span>{formatPlatformHint(it.label)}</span>
                   <kbd>
-                    {it.action ? formatKeybinding(kb[it.action]) : it.staticKey}
+                    {it.action ? formatKeybinding(kb[it.action]) : formatPlatformHint(it.staticKey || '')}
                   </kbd>
                 </div>
               ))}

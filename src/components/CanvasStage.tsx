@@ -1,3 +1,4 @@
+import { revealFileLabel, isMacOS } from '../platform.ts';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Konva from 'konva';
 import { useCanvasMotion, skipSpawnFx, suppressSpawnFx } from '../canvasMotion';
@@ -470,6 +471,14 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
   );
 });
 
+function zoomAtPoint(x: number, y: number, factor: number) {
+  const { viewport, settings, setViewport } = useSlateStore.getState();
+  const speed = settings.zoomSpeed * (settings.invertZoom ? -1 : 1);
+  const scale = Math.min(5, Math.max(0.1, viewport.scale * Math.pow(factor, speed)));
+  const ratio = scale / viewport.scale;
+  setViewport({ x: x - (x - viewport.x) * ratio, y: y - (y - viewport.y) * ratio, scale });
+}
+
 interface CanvasStageProps {
   spacePressed: boolean;
 }
@@ -796,31 +805,41 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     return Math.round(v / g) * g;
   };
 
+  const gestureScale = useRef<number | null>(null);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || !isMacOS()) return;
+    const container = stage.container();
+    const start = () => { gestureScale.current = 1; };
+    const change = (event: Event) => {
+      const gesture = event as MouseEvent & { scale: number };
+      const previous = gestureScale.current;
+      if (previous === null || !Number.isFinite(gesture.scale) || gesture.scale <= 0) return;
+      gestureScale.current = gesture.scale;
+      const bounds = container.getBoundingClientRect();
+      zoomAtPoint(gesture.clientX - bounds.left, gesture.clientY - bounds.top, gesture.scale / previous);
+    };
+    const end = () => { gestureScale.current = null; };
+    container.addEventListener('gesturestart', start);
+    container.addEventListener('gesturechange', change);
+    window.addEventListener('gestureend', end);
+    return () => {
+      container.removeEventListener('gesturestart', start);
+      container.removeEventListener('gesturechange', change);
+      window.removeEventListener('gestureend', end);
+      end();
+    };
+  }, []);
+
   const handleWheel = (e: Konva.KonvaEventObject<WheelEvent>) => {
     e.evt.preventDefault();
-    if (Math.abs(e.evt.deltaY) < 0.01) return;
-    const stage = stageRef.current;
-    if (!stage) return;
-    const pointer = stage.getPointerPosition();
+    if (gestureScale.current !== null || Math.abs(e.evt.deltaY) < 0.01) return;
+    const pointer = stageRef.current?.getPointerPosition();
     if (!pointer) return;
-
-    const oldScale = viewport.scale;
-    // Continuous exponential zoom: silky on smooth trackpads, crisp on notched mouse wheels
-    const clampedDelta = Math.max(-180, Math.min(180, e.evt.deltaY));
-    const signed = clampedDelta * (settings.invertZoom ? -1 : 1);
-    const factor = Math.pow(1.001, -signed * settings.zoomSpeed);
-    const newScale = Math.min(5, Math.max(0.1, oldScale * factor));
-
-    const mousePointTo = {
-      x: (pointer.x - viewport.x) / oldScale,
-      y: (pointer.y - viewport.y) / oldScale,
-    };
-
-    setViewport({
-      scale: newScale,
-      x: pointer.x - mousePointTo.x * newScale,
-      y: pointer.y - mousePointTo.y * newScale,
-    });
+    const pinchGain = isMacOS() && e.evt.ctrlKey ? 10 : 1;
+    const delta = Math.max(-180, Math.min(180, e.evt.deltaY * pinchGain));
+    zoomAtPoint(pointer.x, pointer.y, Math.pow(1.001, -delta));
   };
 
   const handleMouseDown = (e: Konva.KonvaEventObject<MouseEvent>) => {
@@ -2098,7 +2117,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                         <Text
                           width={revW}
                           height={btnH}
-                          text="Show in Folder"
+                          text={revealFileLabel()}
                           fill="#cbd5e1"
                           fontSize={11 * sc}
                           align="center"

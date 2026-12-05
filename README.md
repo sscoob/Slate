@@ -5,19 +5,19 @@
 <h1 align="center">Slate</h1>
 
 <p align="center">
-  <b>A calm, fast whiteboard for Windows.</b><br/>
+  <b>A calm, fast whiteboard for Windows &amp; macOS.</b><br/>
   Infinite canvas. Local files. Zero clutter.
 </p>
 
 <p align="center">
   <a href="https://github.com/sscoob/Slate/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/sscoob/Slate?style=flat-square&color=38bdf8&label=release" /></a>
   <img alt="Windows" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0f1115?style=flat-square&logo=windows" />
-  <img alt="Size" src="https://img.shields.io/badge/installer-~2%20MB-0f1115?style=flat-square" />
+  <img alt="macOS" src="https://img.shields.io/badge/macOS-11%2B%20Universal-0f1115?style=flat-square&logo=apple" />
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-0f1115?style=flat-square" /></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/sscoob/Slate/releases/latest"><b>⬇ Download for Windows</b></a>
+  <a href="https://github.com/sscoob/Slate/releases/latest"><b>⬇ Download for Windows &amp; macOS</b></a>
 </p>
 
 <p align="center">
@@ -32,10 +32,10 @@
 | :-- | :-- |
 | **Feels smooth** | Spring animations, pan momentum, camera glides, objects that pop in and fade out. |
 | **Stays out of the way** | One slim toolbar. Formatting shows up only when you select something. |
-| **Your files, your disk** | Boards are plain `.canvas` JSON in `Documents\Slate`. No account, no cloud. |
+| **Your files, your disk** | Boards are plain `.canvas` JSON in `Documents\Slate` (Windows) or `~/Documents/Slate` (macOS). No account, no cloud. |
 | **Fast with big boards** | Only what's on screen is drawn. Moving and zooming never wait on the disk. |
-| **Drop anything in** | Images, files, folders, links, other boards, and app launchers with real icons. |
-| **Agent-ready** | A Python CLI (`cli-anything-slate`) lets AI agents build boards live. |
+| **Drop anything in** | Images, files, folders, links, other boards, and Windows or macOS app launchers with real icons. |
+| **Agent-ready** | A Python CLI (`cli-anything-slate`) lets AI agents build boards live on Windows and macOS. |
 
 <table>
   <tr>
@@ -48,21 +48,27 @@
   </tr>
 </table>
 
-## What's new in v11 — Motion
+## What's new in v11.1 — Native macOS Support & Synced Releases
 
-- Objects **pop in** when created and **fade out** when deleted.
-- **Pan momentum**: flick the canvas and it glides to a stop.
-- **Camera glides** on zoom buttons, Fit, and find/jump, with a ripple on the target.
-- Menus, modals, sidebar and toasts **animate out** instead of vanishing.
-- **Springy buttons**, animated **toggle switches**, and **fast tooltips** with shortcut chips.
-- Fixed: Windows "Animation effects: off" no longer silently disables all of Slate's motion. Pick **Full** or **Reduced** in *Settings → Workspace*.
-- Fixed: the toolbar no longer wraps into two rows on wide windows. `Esc` now closes Settings.
+- **macOS Universal app** (Apple Silicon + Intel) shipped as `Slate_<version>_universal.dmg` alongside the Windows installer on every release.
+- **Native macOS integration:** `Cmd` shortcuts, native menu bar, Dark titlebar, Reveal in Finder, Finder file paste (`NSPasteboard`), installed `/Applications` launcher & real `.app` icon extraction.
+- **Synced updates:** GitHub Actions CI & Release workflows test and build both Windows and macOS automatically on every push and `v*` tag.
 
 ## Get started
 
+### Windows
 1. Download `Slate_<version>_x64-setup.exe` from [Releases](https://github.com/sscoob/Slate/releases/latest).
 2. Run it. Updates install over the old version. Your boards are kept.
-3. Double-click the canvas to type. Drag files in. Press <kbd>?</kbd> for all shortcuts.
+
+### macOS (Apple Silicon & Intel)
+1. Download `Slate_<version>_universal.dmg` from [Releases](https://github.com/sscoob/Slate/releases/latest).
+2. Open the DMG and drag **Slate.app** into **Applications**.
+3. First launch (unsigned build): if macOS Gatekeeper warns that Slate is from an unidentified developer, open **System Settings → Privacy & Security → Open Anyway**, or run:
+   ```bash
+   xattr -cr /Applications/Slate.app
+   ```
+
+Once open, double-click the canvas to type, drag files in, and press <kbd>?</kbd> for all shortcuts (<kbd>Cmd</kbd> on macOS, <kbd>Ctrl</kbd> on Windows).
 
 <details>
 <summary><b>Keyboard shortcuts</b></summary>
@@ -91,7 +97,7 @@ All shortcuts can be changed in *Settings → Keybindings*.
 - **Text:** rich inline editing, presets, lists, case cycling, spacing controls, optional background pill.
 - **Shapes & arrows:** 10 shapes, sections with *Fit to contents*, straight/curved/elbow arrows glued to edges, Quick Flow `+` handles.
 - **Transform:** zero-jitter resize and rotate with angle snaps (<kbd>Shift</kbd> = 15°, <kbd>Alt</kbd> = free), smart guides, size-match hints.
-- **Media & cards:** paste screenshots, drop images/files/folders, link cards, board links, Windows app launchers.
+- **Media & cards:** paste screenshots, drop images/files/folders, link cards, board links, Windows & macOS app launchers.
 - **Organize:** groups, align/distribute/tidy, lock, layers, find on board, pinned boards.
 - **Safety:** autosave, 3 rolling backups per board, trash with undo, missing-file relink, clean unused assets.
 - **Personalize:** accent color, 85–150% UI scale, custom keybindings, Full/Reduced motion.
@@ -100,13 +106,15 @@ All shortcuts can be changed in *Settings → Keybindings*.
 <details>
 <summary><b>Build from source</b></summary>
 
-Needs [Node.js](https://nodejs.org/) 20+, [Rust](https://rustup.rs/) (MSVC), and Visual Studio 2022 Build Tools (*Desktop development with C++*).
+Needs [Node.js](https://nodejs.org/) 20+, [Rust](https://rustup.rs/), and platform build tools (Visual Studio 2022 Build Tools with *Desktop development with C++* on Windows, or Xcode Command Line Tools on macOS).
 
 ```powershell
 npm install
 npm run tauri dev      # run in development
-npm run tauri build    # release build + NSIS installer
+npm run tauri build    # Windows: NSIS installer | macOS: .app + .dmg
 ```
+
+Automated synced releases (Windows + macOS): bump versions in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`, then push a matching `vX.Y.Z` tag. GitHub Actions tests and publishes both installers to the release automatically.
 
 Tests:
 

@@ -1,3 +1,4 @@
+import { revealFileLabel } from '../platform.ts';
 import React from 'react';
 import {
   AppWindow,
@@ -192,7 +193,7 @@ export const ContextMenu: React.FC = () => {
                   }
                 }}
               >
-                <FolderOpen size={14} /> Show File Location
+                <FolderOpen size={14} /> {revealFileLabel()}
               </button>
               <div className="menu-sep" />
             </>
@@ -236,7 +237,7 @@ export const ContextMenu: React.FC = () => {
                   }
                 }}
               >
-                <FolderOpen size={14} /> Open File Location
+                <FolderOpen size={14} /> {revealFileLabel()}
               </button>
               <button
                 onClick={() => {

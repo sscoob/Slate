@@ -5,6 +5,7 @@ use std::collections::{hash_map::DefaultHasher, HashMap};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
@@ -634,9 +635,18 @@ pub fn validate_local_path(path: &str) -> Result<PathBuf, String> {
     Ok(p)
 }
 
+pub fn is_app_bundle(path: &Path) -> bool {
+    path.is_dir()
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+}
+
 pub fn inspect_path_impl(path: &str) -> Result<LocalPathInfo, String> {
     let p = validate_local_path(path)?;
-    let is_dir = p.is_dir();
+    let app_bundle = is_app_bundle(&p);
+    let is_dir = p.is_dir() && !app_bundle;
     let name = p
         .file_name()
         .and_then(|n| n.to_str())
@@ -729,6 +739,7 @@ fn load_settings() -> Result<String, String> {
 
 #[tauri::command]
 fn save_settings(
+    app: tauri::AppHandle,
     state: tauri::State<'_, OwnWriteTracker>,
     json_content: String,
 ) -> Result<(), String> {
@@ -740,7 +751,12 @@ fn save_settings(
     if let Ok(mut map) = state.0.lock() {
         map.insert("__settings__".to_string(), hash_str(&pretty));
     }
-    save_settings_in(&base, &pretty)
+    save_settings_in(&base, &pretty)?;
+    #[cfg(target_os = "macos")]
+    sync_macos_menu_accelerators(&app, &parsed);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+    Ok(())
 }
 
 #[tauri::command]
@@ -865,10 +881,19 @@ fn reveal_in_explorer(path: String) -> Result<(), String> {
             .map_err(|e| format!("Failed to launch Explorer: {e}"))?;
         Ok(())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg("-R")
+            .arg(&validated)
+            .spawn()
+            .map_err(|e| format!("Failed to reveal in Finder: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = validated;
-        Err("Reveal in Explorer is only supported on Windows".to_string())
+        Err("Reveal in file manager is only supported on Windows and macOS".to_string())
     }
 }
 
@@ -919,6 +944,7 @@ fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
         .map_err(|e| format!("Failed to open URL: {e}"))
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn is_ignored_shortcut_name(lower: &str) -> bool {
     lower.contains("uninstall")
         || lower.contains("readme")
@@ -930,6 +956,7 @@ fn is_ignored_shortcut_name(lower: &str) -> bool {
         || lower.ends_with(" help")
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn collect_lnk_recursive(dir: &Path, out: &mut Vec<InstalledAppInfo>, depth: u8) {
     if depth > 4 {
         return;
@@ -961,6 +988,7 @@ fn collect_lnk_recursive(dir: &Path, out: &mut Vec<InstalledAppInfo>, depth: u8)
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn scan_start_menu_apps_in(roots: &[PathBuf]) -> Vec<InstalledAppInfo> {
     let mut raw = Vec::new();
     for root in roots {
@@ -980,33 +1008,120 @@ fn scan_start_menu_apps_in(roots: &[PathBuf]) -> Vec<InstalledAppInfo> {
     deduped
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn collect_macos_apps_recursive(dir: &Path, out: &mut Vec<InstalledAppInfo>, depth: u8) {
+    if depth > 2 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_hidden = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with('.'));
+        if is_hidden {
+            continue;
+        }
+        if is_app_bundle(&path) {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                let trimmed = stem.trim();
+                if !trimmed.is_empty() {
+                    out.push(InstalledAppInfo {
+                        name: trimmed.to_string(),
+                        path: path.to_string_lossy().to_string(),
+                    });
+                }
+            }
+            continue;
+        }
+        if path.is_dir() && !path.is_symlink() {
+            collect_macos_apps_recursive(&path, out, depth + 1);
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn scan_macos_apps_in(roots: &[PathBuf]) -> Vec<InstalledAppInfo> {
+    let mut raw = Vec::new();
+    for root in roots {
+        if root.is_dir() {
+            collect_macos_apps_recursive(root, &mut raw, 0);
+        }
+    }
+    let mut seen = std::collections::HashSet::<String>::new();
+    let mut deduped = Vec::new();
+    for item in raw {
+        let key = item.name.to_lowercase();
+        if seen.insert(key) {
+            deduped.push(item);
+        }
+    }
+    deduped.sort_by_key(|a| a.name.to_lowercase());
+    deduped
+}
+
 #[tauri::command]
 fn list_installed_apps() -> Vec<InstalledAppInfo> {
-    let mut roots = Vec::new();
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        roots.push(
-            PathBuf::from(appdata)
-                .join("Microsoft")
-                .join("Windows")
-                .join("Start Menu")
-                .join("Programs"),
-        );
+    #[cfg(target_os = "windows")]
+    {
+        let mut roots = Vec::new();
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            roots.push(
+                PathBuf::from(appdata)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Start Menu")
+                    .join("Programs"),
+            );
+        }
+        if let Ok(progdata) = std::env::var("ProgramData") {
+            roots.push(
+                PathBuf::from(progdata)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Start Menu")
+                    .join("Programs"),
+            );
+        }
+        scan_start_menu_apps_in(&roots)
     }
-    if let Ok(progdata) = std::env::var("ProgramData") {
-        roots.push(
-            PathBuf::from(progdata)
-                .join("Microsoft")
-                .join("Windows")
-                .join("Start Menu")
-                .join("Programs"),
-        );
+    #[cfg(target_os = "macos")]
+    {
+        let mut roots = vec![
+            PathBuf::from("/Applications"),
+            PathBuf::from("/System/Applications"),
+            PathBuf::from("/System/Applications/Utilities"),
+        ];
+        if let Ok(home) = std::env::var("HOME") {
+            roots.push(PathBuf::from(home).join("Applications"));
+        }
+        scan_macos_apps_in(&roots)
     }
-    scan_start_menu_apps_in(&roots)
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        Vec::new()
+    }
 }
 
 #[tauri::command]
 async fn pick_app_file(app: tauri::AppHandle) -> Result<Option<LocalPathInfo>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        let picked = {
+            let mut dialog = app
+                .dialog()
+                .file()
+                .set_title("Select Application")
+                .add_filter("Applications", &["app"]);
+            if Path::new("/Applications").is_dir() {
+                dialog = dialog.set_directory("/Applications");
+            }
+            dialog.blocking_pick_file()
+        };
+        #[cfg(not(target_os = "macos"))]
         let picked = app
             .dialog()
             .file()
@@ -1348,6 +1463,139 @@ mod win_icon {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn resolve_icns_from_plist_json(resources_dir: &Path, plist_json: &Value) -> Option<PathBuf> {
+    for key in ["CFBundleIconFile", "CFBundleIconName"] {
+        if let Some(raw) = plist_json.get(key).and_then(|v| v.as_str()) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let direct = resources_dir.join(trimmed);
+            if direct.is_file() {
+                return Some(direct);
+            }
+            if !trimmed.to_lowercase().ends_with(".icns") {
+                let with_ext = resources_dir.join(format!("{trimmed}.icns"));
+                if with_ext.is_file() {
+                    return Some(with_ext);
+                }
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(resources_dir) {
+        let mut fallback: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("icns"))
+            })
+            .collect();
+        fallback.sort();
+        if let Some(first) = fallback.into_iter().next() {
+            return Some(first);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+mod mac_icon {
+    use super::{is_app_bundle, resolve_icns_from_plist_json};
+    use serde_json::Value;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    fn find_bundle_icns(bundle_path: &Path) -> Option<PathBuf> {
+        if !is_app_bundle(bundle_path) {
+            return None;
+        }
+        let resources_dir = bundle_path.join("Contents").join("Resources");
+        if !resources_dir.is_dir() {
+            return None;
+        }
+        let plist_path = bundle_path.join("Contents").join("Info.plist");
+        let plist_json = if plist_path.is_file() {
+            Command::new("/usr/bin/plutil")
+                .args(["-convert", "json", "-o", "-"])
+                .arg(&plist_path)
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+                .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
+        resolve_icns_from_plist_json(&resources_dir, &plist_json)
+    }
+
+    fn convert_icns_with_sips(icns: &Path, dest: &Path) -> bool {
+        let ok = Command::new("/usr/bin/sips")
+            .args(["-s", "format", "png", "-z", "256", "256"])
+            .arg(icns)
+            .arg("--out")
+            .arg(dest)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        ok && fs::metadata(dest).map(|m| m.len() > 8).unwrap_or(false)
+    }
+
+    fn extract_via_nsworkspace(target: &Path, dest: &Path) -> bool {
+        const JXA_SCRIPT: &str = r#"
+ObjC.import('AppKit');
+function run(argv) {
+  var src = argv[0];
+  var dst = argv[1];
+  var img = $.NSWorkspace.sharedWorkspace.iconForFile(src);
+  if (!img) return 'err';
+  var rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(
+    null, 256, 256, 8, 4, true, false, $.NSCalibratedRGBColorSpace, 0, 0
+  );
+  if (!rep) return 'err';
+  rep.setSize($.NSMakeSize(256, 256));
+  $.NSGraphicsContext.saveGraphicsState;
+  var ctx = $.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep);
+  $.NSGraphicsContext.setCurrentContext(ctx);
+  img.drawInRectFromRectOperationFraction(
+    $.NSMakeRect(0, 0, 256, 256),
+    $.NSZeroRect,
+    $.NSCompositingOperationCopy,
+    1.0
+  );
+  $.NSGraphicsContext.restoreGraphicsState;
+  var pngData = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $());
+  if (!pngData) return 'err';
+  pngData.writeToFileAtomically(dst, true);
+  return 'ok';
+}
+"#;
+        let ok = Command::new("/usr/bin/osascript")
+            .args(["-l", "JavaScript", "-e", JXA_SCRIPT])
+            .arg(target)
+            .arg(dest)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        ok && fs::metadata(dest).map(|m| m.len() > 8).unwrap_or(false)
+    }
+
+    pub fn extract_icon_png(target: &Path, dest: &Path) -> bool {
+        if let Some(icns) = find_bundle_icns(target) {
+            if convert_icns_with_sips(&icns, dest) {
+                return true;
+            }
+        }
+        extract_via_nsworkspace(target, dest)
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn write_rgba_png(dest: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), String> {
     let file = fs::File::create(dest).map_err(|e| format!("Failed to create icon PNG: {e}"))?;
     let writer = std::io::BufWriter::new(file);
@@ -1387,6 +1635,18 @@ fn extract_app_icon(path: String) -> Result<Option<SavedAsset>, String> {
     {
         if let Some((w, h, rgba)) = win_icon::extract_icon_rgba(&target) {
             write_rgba_png(&dest, w, h, &rgba)?;
+            return Ok(Some(SavedAsset {
+                relative_path: rel,
+                absolute_path: dest.to_string_lossy().to_string(),
+                name: file_name,
+                source_path: None,
+            }));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if mac_icon::extract_icon_png(&target, &dest) {
             return Ok(Some(SavedAsset {
                 relative_path: rel,
                 absolute_path: dest.to_string_lossy().to_string(),
@@ -1610,16 +1870,262 @@ fn read_windows_cf_hdrop() -> Vec<String> {
     out
 }
 
+#[cfg(target_os = "macos")]
+fn read_macos_clipboard_file_paths() -> Vec<String> {
+    const JXA_SCRIPT: &str = r#"
+ObjC.import('AppKit');
+function run() {
+  var pb = $.NSPasteboard.generalPasteboard;
+  var items = pb.pasteboardItems;
+  var out = [];
+  if (items) {
+    var n = Math.min(items.count, 64);
+    for (var i = 0; i < n; i++) {
+      var s = items.objectAtIndex(i).stringForType($.NSPasteboardTypeFileURL);
+      if (s && s.js) {
+        var u = $.NSURL.URLWithString(s);
+        if (u) {
+          var fp = u.filePathURL;
+          var p = fp ? fp.path : u.path;
+          if (p && p.js) out.push(p.js);
+        }
+      }
+    }
+  }
+  return JSON.stringify(out);
+}
+"#;
+    let Ok(output) = Command::new("/usr/bin/osascript")
+        .args(["-l", "JavaScript", "-e", JXA_SCRIPT])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    serde_json::from_str::<Vec<String>>(raw.trim()).unwrap_or_default()
+}
+
 #[tauri::command]
 fn read_clipboard_file_paths() -> Vec<String> {
     #[cfg(target_os = "windows")]
     {
         read_windows_cf_hdrop()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        read_macos_clipboard_file_paths()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         Vec::new()
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MacMenuAccelerators {
+    undo: Option<String>,
+    redo: Option<String>,
+    select_all: Option<String>,
+    open_settings: Option<String>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn combo_to_macos_accelerator(combo: &str) -> Option<String> {
+    let trimmed = combo.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed
+        .split('+')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    let (&raw_key, raw_mods) = parts.split_last()?;
+    let mut mods = Vec::new();
+    for &m in raw_mods {
+        match m.to_lowercase().as_str() {
+            "ctrl" | "cmd" | "meta" | "cmdorctrl" | "super" => {
+                if !mods.contains(&"CmdOrCtrl") {
+                    mods.push("CmdOrCtrl");
+                }
+            }
+            "alt" | "option" => {
+                if !mods.contains(&"Alt") {
+                    mods.push("Alt");
+                }
+            }
+            "shift" => {
+                if !mods.contains(&"Shift") {
+                    mods.push("Shift");
+                }
+            }
+            _ => return None,
+        }
+    }
+    let key_lower = raw_key.to_lowercase();
+    let key = match key_lower.as_str() {
+        "space" => "Space".to_string(),
+        "enter" | "return" => "Enter".to_string(),
+        "backspace" => "Backspace".to_string(),
+        "delete" => "Delete".to_string(),
+        "escape" | "esc" => "Escape".to_string(),
+        "tab" => "Tab".to_string(),
+        "arrowup" | "up" => "Up".to_string(),
+        "arrowdown" | "down" => "Down".to_string(),
+        "arrowleft" | "left" => "Left".to_string(),
+        "arrowright" | "right" => "Right".to_string(),
+        "=" | "-" | "," | "." | "/" | "\\" | "[" | "]" | ";" | "'" | "`" => key_lower,
+        s if s.len() == 1 && s.chars().all(|c| c.is_ascii_alphanumeric()) => s.to_uppercase(),
+        s if s.starts_with('f')
+            && s.len() >= 2
+            && s[1..].parse::<u8>().is_ok_and(|n| (1..=24).contains(&n)) =>
+        {
+            s.to_uppercase()
+        }
+        _ => return None,
+    };
+    if mods.is_empty() {
+        Some(key)
+    } else {
+        Some(format!("{}+{}", mods.join("+"), key))
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_menu_accelerators_from_settings(settings_json: &Value) -> MacMenuAccelerators {
+    let kb = settings_json.get("keybindings").and_then(|v| v.as_object());
+    let resolve = |action: &str, default_accel: &str| -> Option<String> {
+        match kb.and_then(|m| m.get(action)).and_then(|v| v.as_str()) {
+            None => Some(default_accel.to_string()),
+            Some(s) if s.trim().is_empty() => None,
+            Some(s) => combo_to_macos_accelerator(s),
+        }
+    };
+    let redo = match kb.and_then(|m| m.get("redo")).and_then(|v| v.as_str()) {
+        None => Some("CmdOrCtrl+Shift+Z".to_string()),
+        Some(s) if s.trim().is_empty() => None,
+        Some(s) if s.trim().eq_ignore_ascii_case("ctrl+y") => Some("CmdOrCtrl+Shift+Z".to_string()),
+        Some(s) => combo_to_macos_accelerator(s),
+    };
+    MacMenuAccelerators {
+        undo: resolve("undo", "CmdOrCtrl+Z"),
+        redo,
+        select_all: resolve("selectAll", "CmdOrCtrl+A"),
+        open_settings: resolve("openSettings", "CmdOrCtrl+,"),
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct MacMenuHandles {
+    undo: tauri::menu::MenuItem<tauri::Wry>,
+    redo: tauri::menu::MenuItem<tauri::Wry>,
+    select_all: tauri::menu::MenuItem<tauri::Wry>,
+    open_settings: tauri::menu::MenuItem<tauri::Wry>,
+}
+
+#[cfg(target_os = "macos")]
+fn sync_macos_menu_accelerators(app: &tauri::AppHandle, settings_json: &Value) {
+    let accels = macos_menu_accelerators_from_settings(settings_json);
+    if let Some(handles) = app.try_state::<MacMenuHandles>() {
+        let _ = handles.undo.set_accelerator(accels.undo.as_deref());
+        let _ = handles.redo.set_accelerator(accels.redo.as_deref());
+        let _ = handles
+            .select_all
+            .set_accelerator(accels.select_all.as_deref());
+        let _ = handles
+            .open_settings
+            .set_accelerator(accels.open_settings.as_deref());
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn install_macos_menu(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+
+    let settings_json = default_storage_dir()
+        .ok()
+        .and_then(|dir| load_settings_in(&dir).ok())
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .unwrap_or(Value::Null);
+    let accels = macos_menu_accelerators_from_settings(&settings_json);
+
+    let app_name = app.package_info().name.clone();
+    let settings_item = MenuItem::with_id(
+        app,
+        "app-settings",
+        "Settings...",
+        true,
+        accels.open_settings.as_deref(),
+    )?;
+    let app_submenu = Submenu::with_items(
+        app,
+        app_name,
+        true,
+        &[
+            &PredefinedMenuItem::about(app, None, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &settings_item,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::show_all(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::quit(app, None)?,
+        ],
+    )?;
+
+    let undo_item = MenuItem::with_id(app, "edit-undo", "Undo", true, accels.undo.as_deref())?;
+    let redo_item = MenuItem::with_id(app, "edit-redo", "Redo", true, accels.redo.as_deref())?;
+    let select_all_item = MenuItem::with_id(
+        app,
+        "edit-select-all",
+        "Select All",
+        true,
+        accels.select_all.as_deref(),
+    )?;
+    let edit_submenu = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &undo_item,
+            &redo_item,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &select_all_item,
+        ],
+    )?;
+
+    let window_submenu = Submenu::with_items(
+        app,
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, None)?,
+            &PredefinedMenuItem::maximize(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::close_window(app, None)?,
+        ],
+    )?;
+
+    let menu = Menu::with_items(app, &[&app_submenu, &edit_submenu, &window_submenu])?;
+    app.set_menu(menu)?;
+    app.manage(MacMenuHandles {
+        undo: undo_item,
+        redo: redo_item,
+        select_all: select_all_item,
+        open_settings: settings_item,
+    });
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -1652,6 +2158,8 @@ fn apply_dark_titlebar(window: &tauri::WebviewWindow) {
 fn reveal_main_window(window: tauri::WebviewWindow) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     apply_dark_titlebar(&window);
+    #[cfg(target_os = "macos")]
+    let _ = window.set_theme(Some(tauri::Theme::Dark));
     window
         .show()
         .map_err(|e| format!("Failed to show window: {e}"))?;
@@ -1666,10 +2174,26 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(OwnWriteTracker(tracker))
+        .on_menu_event(|app, event| {
+            let action = match event.id().as_ref() {
+                "edit-undo" => Some("undo"),
+                "edit-redo" => Some("redo"),
+                "edit-select-all" => Some("selectAll"),
+                "app-settings" => Some("openSettings"),
+                _ => None,
+            };
+            if let Some(action) = action {
+                let _ = app.emit("slate:menu-action", action);
+            }
+        })
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            install_macos_menu(app)?;
             if let Some(main_win) = app.get_webview_window("main") {
                 #[cfg(target_os = "windows")]
                 apply_dark_titlebar(&main_win);
+                #[cfg(target_os = "macos")]
+                let _ = main_win.set_theme(Some(tauri::Theme::Dark));
                 let fallback_win = main_win.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(450));
@@ -1710,6 +2234,12 @@ pub fn run() {
                         let _ = handle.emit("slate:board-external-change", board_id);
                     }
                     if diff.settings_changed {
+                        #[cfg(target_os = "macos")]
+                        if let Ok(raw) = load_settings_in(&base) {
+                            if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
+                                sync_macos_menu_accelerators(&handle, &parsed);
+                            }
+                        }
                         let _ = handle.emit("slate:settings-external-change", ());
                     }
                     prev_boards = next_boards;
@@ -2050,6 +2580,158 @@ mod tests {
             dir.join("assets").join("orphan.png").to_string_lossy().to_string(),
         ]);
         assert_eq!(missing.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_macos_app_bundle_inspection_and_scanning() {
+        let dir = temp_test_dir("macos_apps");
+        let safari = dir.join("Safari.app");
+        let nested_helper = safari.join("Contents").join("MacOS").join("Helper.app");
+        fs::create_dir_all(&nested_helper).unwrap();
+        let sub = dir.join("Utilities");
+        let term = sub.join("Terminal.app");
+        fs::create_dir_all(&term).unwrap();
+        let dup_safari = sub.join("safari.app");
+        fs::create_dir_all(&dup_safari).unwrap();
+        let hidden = dir.join(".Hidden.app");
+        fs::create_dir_all(&hidden).unwrap();
+
+        let info = inspect_path_impl(&safari.to_string_lossy()).unwrap();
+        assert!(!info.is_dir);
+        assert_eq!(info.extension, "app");
+        assert!(!info.is_image);
+        assert_eq!(info.name, "Safari.app");
+
+        let apps = scan_macos_apps_in(std::slice::from_ref(&dir));
+        assert_eq!(apps.len(), 2);
+        assert!(apps[0].name.eq_ignore_ascii_case("Safari"));
+        assert_eq!(apps[1].name, "Terminal");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_macos_plist_icns_resolution() {
+        let dir = temp_test_dir("macos_icns");
+        let res = dir.join("Resources");
+        fs::create_dir_all(&res).unwrap();
+        fs::write(res.join("AppIcon.icns"), b"icns").unwrap();
+        fs::write(res.join("Other.icns"), b"icns").unwrap();
+
+        let plist_no_ext = serde_json::json!({ "CFBundleIconFile": "AppIcon" });
+        assert_eq!(
+            resolve_icns_from_plist_json(&res, &plist_no_ext).unwrap(),
+            res.join("AppIcon.icns")
+        );
+
+        let plist_name = serde_json::json!({ "CFBundleIconName": "Other.icns" });
+        assert_eq!(
+            resolve_icns_from_plist_json(&res, &plist_name).unwrap(),
+            res.join("Other.icns")
+        );
+
+        let plist_empty = serde_json::json!({});
+        assert_eq!(
+            resolve_icns_from_plist_json(&res, &plist_empty).unwrap(),
+            res.join("AppIcon.icns")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_macos_menu_accelerators_follow_keybindings() {
+        assert_eq!(
+            combo_to_macos_accelerator("ctrl+z").as_deref(),
+            Some("CmdOrCtrl+Z")
+        );
+        assert_eq!(
+            combo_to_macos_accelerator("ctrl+shift+z").as_deref(),
+            Some("CmdOrCtrl+Shift+Z")
+        );
+        assert_eq!(
+            combo_to_macos_accelerator("ctrl+alt+,").as_deref(),
+            Some("CmdOrCtrl+Alt+,")
+        );
+        assert_eq!(combo_to_macos_accelerator(""), None);
+
+        let defaults = macos_menu_accelerators_from_settings(&serde_json::json!({}));
+        assert_eq!(defaults.undo.as_deref(), Some("CmdOrCtrl+Z"));
+        assert_eq!(defaults.redo.as_deref(), Some("CmdOrCtrl+Shift+Z"));
+        assert_eq!(defaults.select_all.as_deref(), Some("CmdOrCtrl+A"));
+        assert_eq!(defaults.open_settings.as_deref(), Some("CmdOrCtrl+,"));
+
+        let custom = macos_menu_accelerators_from_settings(&serde_json::json!({
+            "keybindings": {
+                "undo": "ctrl+u",
+                "redo": "",
+                "selectAll": "ctrl+shift+a",
+                "openSettings": ""
+            }
+        }));
+        assert_eq!(custom.undo.as_deref(), Some("CmdOrCtrl+U"));
+        assert_eq!(custom.redo, None);
+        assert_eq!(custom.select_all.as_deref(), Some("CmdOrCtrl+Shift+A"));
+        assert_eq!(custom.open_settings, None);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn test_macos_real_system_integration() {
+        let apps = list_installed_apps();
+        assert!(
+            !apps.is_empty(),
+            "Expected macOS system apps in /Applications or /System/Applications"
+        );
+        let dir = temp_test_dir("macos_real_icon");
+        let dest = dir.join("icon.png");
+        let sample_app = [
+            "/System/Applications/Calculator.app",
+            "/System/Applications/TextEdit.app",
+            "/System/Applications/Utilities/Terminal.app",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_dir())
+        .or_else(|| apps.first().map(|a| PathBuf::from(&a.path)))
+        .expect("Expected at least one macOS .app bundle");
+        assert!(
+            mac_icon::extract_icon_png(&sample_app, &dest),
+            "Failed to extract icon from {}",
+            sample_app.display()
+        );
+        let bytes = fs::read(&dest).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // Verify NSPasteboard file URL roundtrip via read_clipboard_file_paths
+        let probe = dir.join("clipboard_probe.txt");
+        fs::write(&probe, "probe").unwrap();
+        let canonical_probe = fs::canonicalize(&probe).unwrap_or(probe.clone());
+        let set_script = r#"
+ObjC.import('AppKit');
+function run(argv) {
+  var pb = $.NSPasteboard.generalPasteboard;
+  pb.clearContents;
+  var url = $.NSURL.fileURLWithPath(argv[0]);
+  pb.writeObjects($([url]));
+  return 'ok';
+}
+"#;
+        let status = Command::new("/usr/bin/osascript")
+            .args(["-l", "JavaScript", "-e", set_script])
+            .arg(&canonical_probe)
+            .status()
+            .expect("osascript should run on macOS");
+        assert!(status.success(), "Failed to populate NSPasteboard in test");
+        let pasted = read_clipboard_file_paths();
+        let expected = canonical_probe.to_string_lossy().to_string();
+        assert!(
+            pasted.iter().any(|p| p == &expected),
+            "Expected clipboard paths {:?} to contain {}",
+            pasted,
+            expected
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

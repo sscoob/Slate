@@ -92,7 +92,7 @@ function installTooltips() {
     const label = document.createElement('span');
     label.textContent = m ? m[1] : text;
     tip.appendChild(label);
-    if (m && /ctrl|shift|alt|esc|del|enter|tab|^[a-z0-9?\\/,.+\-=]{1,3}$/i.test(m[2])) {
+    if (m && /cmd|option|ctrl|shift|alt|esc|del|enter|tab|^[a-z0-9?\\/,.+\-=]{1,3}$/i.test(m[2])) {
       const kbd = document.createElement('kbd');
       kbd.textContent = m[2];
       tip.appendChild(kbd);
