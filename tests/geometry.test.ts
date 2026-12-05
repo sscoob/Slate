@@ -1,4 +1,4 @@
-import { clipboardPath, fileManagerName, formatPlatformHint, revealFileLabel } from '../src/platform.ts';
+import { effectiveMouseButton, clipboardPath, fileManagerName, formatPlatformHint, revealFileLabel } from '../src/platform.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -30,6 +30,7 @@ import {
   getStrokeWorldPoints,
   localToWorld,
   matchNodesSize,
+  normalizeKeyEvent,
   normalizeHexColor,
   normalizeStroke,
   swapEdgeEndpoints,
@@ -447,4 +448,17 @@ test('normalizeRotation wraps group rotation into (-180, 180]', async () => {
   assert.equal(normalizeRotation(-190), 170);
   assert.equal(normalizeRotation(-180), 180);
   assert.equal(normalizeRotation(12.345), 12.3);
+});
+
+test('Mac Control-click opens the secondary action and Cmd-click stays primary', () => {
+  const click = { button: 0, ctrlKey: true, metaKey: false };
+  assert.equal(effectiveMouseButton(click, true), 2);
+  assert.equal(effectiveMouseButton(click, false), 0);
+  assert.equal(effectiveMouseButton({ ...click, ctrlKey: false, metaKey: true }, true), 0);
+});
+
+test('Mac Option shortcuts match their base key for symbols and dead keys', () => {
+  const modifiers = { ctrlKey: false, metaKey: true, altKey: true, shiftKey: false };
+  assert.equal(normalizeKeyEvent({ ...modifiers, key: 'ç', code: 'KeyC' }, true), 'ctrl+alt+c');
+  assert.equal(normalizeKeyEvent({ ...modifiers, key: 'Dead', code: 'KeyE' }, true), 'ctrl+alt+e');
 });

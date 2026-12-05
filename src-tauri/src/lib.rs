@@ -1063,7 +1063,9 @@ fn scan_macos_apps_in(roots: &[PathBuf]) -> Vec<InstalledAppInfo> {
     deduped
 }
 
-#[tauri::command]
+// Sync Tauri commands run on the main thread; the macOS scan/osascript paths must not freeze the UI.
+#[cfg_attr(target_os = "macos", tauri::command(async))]
+#[cfg_attr(not(target_os = "macos"), tauri::command)]
 fn list_installed_apps() -> Vec<InstalledAppInfo> {
     #[cfg(target_os = "windows")]
     {
@@ -1610,7 +1612,8 @@ fn write_rgba_png(dest: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), String
         .map_err(|e| format!("PNG write failed: {e}"))
 }
 
-#[tauri::command]
+#[cfg_attr(target_os = "macos", tauri::command(async))]
+#[cfg_attr(not(target_os = "macos"), tauri::command)]
 fn extract_app_icon(path: String) -> Result<Option<SavedAsset>, String> {
     let target = validate_local_path(&path)?;
     let dir = default_storage_dir()?;
@@ -1646,7 +1649,11 @@ fn extract_app_icon(path: String) -> Result<Option<SavedAsset>, String> {
 
     #[cfg(target_os = "macos")]
     {
-        if mac_icon::extract_icon_png(&target, &dest) {
+        // sips/osascript can take seconds; write to a unique temp file and rename so a
+        // concurrent call never returns a half-written PNG through the cache check above.
+        let tmp = icons_dir.join(format!("{file_name}.{}.tmp.png", uuid::Uuid::new_v4()));
+        let extracted = mac_icon::extract_icon_png(&target, &tmp);
+        if extracted && fs::rename(&tmp, &dest).is_ok() {
             return Ok(Some(SavedAsset {
                 relative_path: rel,
                 absolute_path: dest.to_string_lossy().to_string(),
@@ -1654,6 +1661,7 @@ fn extract_app_icon(path: String) -> Result<Option<SavedAsset>, String> {
                 source_path: None,
             }));
         }
+        let _ = fs::remove_file(&tmp);
     }
 
     Ok(None)
@@ -1908,7 +1916,8 @@ function run() {
     serde_json::from_str::<Vec<String>>(raw.trim()).unwrap_or_default()
 }
 
-#[tauri::command]
+#[cfg_attr(target_os = "macos", tauri::command(async))]
+#[cfg_attr(not(target_os = "macos"), tauri::command)]
 fn read_clipboard_file_paths() -> Vec<String> {
     #[cfg(target_os = "windows")]
     {

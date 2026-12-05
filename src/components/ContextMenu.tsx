@@ -1,3 +1,4 @@
+import { dataUrlToBlob } from '../imageData';
 import { revealFileLabel } from '../platform.ts';
 import React from 'react';
 import {
@@ -27,10 +28,12 @@ import { exportStageToPngDataUrl, makeId, useSlateStore } from '../store';
 import { measureDataUrl } from './Toolbar';
 
 export async function copyPngToSystemClipboard(selectionOnly: boolean): Promise<boolean> {
-  const dataUrl = exportStageToPngDataUrl({ selectionOnly, transparentBg: false });
-  if (!dataUrl) return false;
-  const res = await fetch(dataUrl);
-  const blob = await res.blob();
+  const state = useSlateStore.getState();
+  if (!(selectionOnly ? state.selectedIds.length : state.nodes.length + state.edges.length + state.strokes.length)) return false;
+  const blob = exportStageToPngDataUrl({ selectionOnly, transparentBg: false }).then((url) => {
+    if (!url) throw new Error('Nothing to copy');
+    return dataUrlToBlob(url);
+  });
   await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
   return true;
 }

@@ -156,6 +156,42 @@ test('malformed board JSON leaves the current board open', async () => {
   assert.match(useSlateStore.getState().toast ?? '', /Could not open board/);
 });
 
+test('wrong collection types cannot be opened as an empty board', async () => {
+  for (const raw of ['{"nodes":{}}', '{"edges":null}', '{"slate":{"strokes":"broken"}}']) {
+    ipc.loadBoard = async () => raw;
+    await useSlateStore.getState().selectBoard('B');
+    assert.equal(useSlateStore.getState().activeBoardId, 'A');
+    assert.match(useSlateStore.getState().toast ?? '', /Invalid board item list/);
+  }
+});
+
+test('invalid saved zoom or position opens with a usable viewport', async () => {
+  for (const viewport of [{ x: 0, y: 0, scale: 0 }, { scale: 1 }]) {
+    useSlateStore.setState({ activeBoardId: 'A', settings: { ...useSlateStore.getState().settings, lastBoardId: 'B' } });
+    ipc.loadBoard = async () => JSON.stringify({ slate: { viewport } });
+    await useSlateStore.getState().selectBoard('B');
+    assert.equal(useSlateStore.getState().activeBoardId, 'B');
+    assert.deepEqual(useSlateStore.getState().viewport, { x: 0, y: 0, scale: 1 });
+  }
+});
+
+test('renaming a board persists its new ID for pinning and next launch', async (t) => {
+  const meta = { id: 'new', name: 'new', path: 'new.canvas', updatedAt: 0 };
+  ipc.renameBoard = async () => meta;
+  ipc.listBoards = async () => [meta];
+  let saved = '';
+  ipc.saveSettings = async (raw) => { saved = raw; };
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    documentElement: { style: { setProperty() {} }, setAttribute() {} },
+  } });
+  t.after(() => Reflect.deleteProperty(globalThis, 'document'));
+  useSlateStore.setState({ settings: { ...useSlateStore.getState().settings, pinnedBoards: ['Z', 'A'], lastBoardId: 'A' } });
+  await useSlateStore.getState().renameActiveBoard('A', 'new');
+  assert.equal(useSlateStore.getState().activeBoardId, meta.id);
+  assert.equal(JSON.parse(saved).lastBoardId, meta.id);
+  assert.deepEqual(JSON.parse(saved).pinnedBoards, ['Z', meta.id]);
+});
+
 test('cleanup protects current, undo, redo and copied assets', async () => {
   const snapshot = (file: string) => ({
     nodes: [{ id: file, type: 'image' as const, x: 0, y: 0, width: 10, height: 10, file }],

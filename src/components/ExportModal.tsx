@@ -25,7 +25,7 @@ export const ExportModal: React.FC = () => {
     const baseName = `${activeBoardId || 'slate'}.${format}`;
     try {
       if (format === 'png') {
-        const dataUrl = exportStageToPngDataUrl({
+        const dataUrl = await exportStageToPngDataUrl({
           selectionOnly: effectiveScope === 'selection',
           transparentBg,
         });
