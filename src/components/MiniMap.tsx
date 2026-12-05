@@ -1,3 +1,4 @@
+import { effectiveMouseButton } from '../platform';
 import React, { useRef } from 'react';
 import { computeBoundsForItems } from '../geometry';
 import { useSlateStore } from '../store';
@@ -69,7 +70,7 @@ const MiniMapInner: React.FC = () => {
         width={MAP_W}
         height={MAP_H}
         onMouseDown={(e) => {
-          if (e.button !== 0) return;
+          if (effectiveMouseButton(e) !== 0) return;
           dragMapping.current = mapping;
           navigateFromClient(e);
         }}

@@ -344,7 +344,7 @@ export const Toolbar: React.FC = () => {
       if (node.type === 'app') {
         const info = await ipc.pickAppFile();
         if (!info) return;
-        const cleanName = info.name.replace(/\.(exe|lnk|bat|cmd|url)$/i, '');
+        const cleanName = info.name.replace(/\.(exe|lnk|bat|cmd|url|app)$/i, '');
         const icon = await ipc.extractAppIcon(info.path).catch(() => null);
         if (!isCurrentBoard()) return;
         updateNode(

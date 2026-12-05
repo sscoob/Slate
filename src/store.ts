@@ -53,16 +53,16 @@ export interface ContextMenuState {
 export type StagePngExporter = (opts: {
   selectionOnly: boolean;
   transparentBg: boolean;
-}) => string | null;
+}) => Promise<string | null>;
 
 let registeredStageExporter: StagePngExporter | null = null;
 export function registerStageExporter(fn: StagePngExporter | null) {
   registeredStageExporter = fn;
 }
-export function exportStageToPngDataUrl(opts: {
+export async function exportStageToPngDataUrl(opts: {
   selectionOnly: boolean;
   transparentBg: boolean;
-}): string | null {
+}): Promise<string | null> {
   return registeredStageExporter ? registeredStageExporter(opts) : null;
 }
 
@@ -276,6 +276,12 @@ function parseBoard(raw: string): {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Invalid board document');
   }
+  for (const items of [parsed.nodes, parsed.edges, parsed.slate?.strokes]) {
+    if (items !== undefined && !Array.isArray(items)) {
+      throw new Error('Invalid board item list');
+    }
+  }
+  const viewport = parsed.slate?.viewport;
   return {
     nodes: Array.isArray(parsed.nodes) ? parsed.nodes : [],
     edges: Array.isArray(parsed.edges) ? parsed.edges : [],
@@ -283,8 +289,9 @@ function parseBoard(raw: string): {
       ? parsed.slate.strokes.map(normalizeStroke)
       : [],
     viewport:
-      parsed.slate?.viewport && typeof parsed.slate.viewport.scale === 'number'
-        ? parsed.slate.viewport
+      viewport && Number.isFinite(viewport.x) && Number.isFinite(viewport.y) &&
+      Number.isFinite(viewport.scale) && viewport.scale > 0
+        ? viewport
         : { x: 0, y: 0, scale: 1 },
   };
 }
@@ -568,6 +575,13 @@ export const useSlateStore = create<SlateState>((set, get) => {
         const renamed = await ipc.renameBoard(boardId, newName.trim());
         if (get().activeBoardId === boardId) {
           set({ activeBoardId: renamed.id, pendingExternalReload: false });
+        }
+        const { pinnedBoards, lastBoardId } = get().settings;
+        if (renamed.id !== boardId && (pinnedBoards?.includes(boardId) || lastBoardId === boardId)) {
+          get().updateSettings({
+            pinnedBoards: pinnedBoards?.map((id) => id === boardId ? renamed.id : id),
+            lastBoardId: lastBoardId === boardId ? renamed.id : lastBoardId,
+          });
         }
         const boards = await ipc.listBoards();
         set({ boards });

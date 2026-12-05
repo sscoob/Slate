@@ -1,4 +1,6 @@
-import { revealFileLabel, isMacOS } from '../platform.ts';
+import { flushSync } from 'react-dom';
+import { dataUrlToBlob } from '../imageData';
+import { revealFileLabel, isMacOS, effectiveMouseButton } from '../platform.ts';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Konva from 'konva';
 import { useCanvasMotion, skipSpawnFx, suppressSpawnFx } from '../canvasMotion';
@@ -70,17 +72,14 @@ function touchImageCache(key: string, img: HTMLImageElement) {
   while (loadedImageCache.size > MAX_IMAGE_CACHE) {
     const oldestKey = loadedImageCache.keys().next().value;
     if (!oldestKey) break;
-    const oldImg = loadedImageCache.get(oldestKey);
     loadedImageCache.delete(oldestKey);
-    if (oldImg) oldImg.src = '';
   }
 }
 
 export function evictUnusedBoardImages(activePaths: Set<string>) {
-  for (const [key, img] of Array.from(loadedImageCache.entries())) {
+  for (const key of loadedImageCache.keys()) {
     if (!activePaths.has(key)) {
       loadedImageCache.delete(key);
-      img.src = '';
     }
   }
 }
@@ -90,80 +89,40 @@ export function getLastCursorWorld(): { x: number; y: number } | null {
   return fastCursorWorld;
 }
 
-function dataUrlToBlob(dataUrl: string): Blob {
-  const comma = dataUrl.indexOf(',');
-  const header = comma >= 0 ? dataUrl.slice(0, comma) : '';
-  const b64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
-  const mimeMatch = header.match(/data:([^;]+)/);
-  const mime = mimeMatch ? mimeMatch[1] : 'image/png';
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new Blob([bytes], { type: mime });
+async function loadBoardImage(path: string): Promise<HTMLImageElement> {
+  const cached = loadedImageCache.get(path);
+  if (cached) return cached;
+  const url = URL.createObjectURL(dataUrlToBlob(await ipc.readImageDataUrl(path)));
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    touchImageCache(path, img);
+    return img;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
-function useBoardImage(relativePath?: string): { img: HTMLImageElement | null; failed: boolean } {
-  const [img, setImg] = useState<HTMLImageElement | null>(() =>
-    relativePath ? loadedImageCache.get(relativePath) || null : null,
-  );
-  const [failed, setFailed] = useState(false);
+type ExportImages = Map<string, HTMLImageElement | null>;
 
+function useBoardImage(path?: string, exportImages?: ExportImages | null) {
+  const [loaded, setLoaded] = useState<{ path: string; img: HTMLImageElement | null } | null>(null);
   useEffect(() => {
-    if (!relativePath) return;
-    const cached = loadedImageCache.get(relativePath);
-    if (cached) {
-      touchImageCache(relativePath, cached);
-      setImg(cached);
-      setFailed(false);
-      return;
-    }
-
-    let cancelled = false;
-    let objUrl: string | null = null;
-    setFailed(false);
-
-    ipc
-      .readImageDataUrl(relativePath)
-      .then((dataUrl) => {
-        if (cancelled) return;
-        const blob = dataUrlToBlob(dataUrl);
-        objUrl = URL.createObjectURL(blob);
-        const el = new window.Image();
-        el.decoding = 'async';
-        el.onload = () => {
-          if (objUrl) {
-            URL.revokeObjectURL(objUrl);
-            objUrl = null;
-          }
-          touchImageCache(relativePath, el);
-          if (!cancelled) {
-            setImg(el);
-            setFailed(false);
-          }
-        };
-        el.onerror = () => {
-          if (objUrl) {
-            URL.revokeObjectURL(objUrl);
-            objUrl = null;
-          }
-          if (!cancelled) setFailed(true);
-        };
-        el.src = objUrl;
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
-      });
-
-    return () => {
-      cancelled = true;
-      if (objUrl) {
-        URL.revokeObjectURL(objUrl);
-        objUrl = null;
-      }
-    };
-  }, [relativePath]);
-
-  return { img, failed };
+    if (!path || exportImages?.has(path)) return;
+    let current = true;
+    loadBoardImage(path).then(
+      (img) => { if (current) setLoaded({ path, img }); },
+      () => { if (current) setLoaded({ path, img: null }); },
+    );
+    return () => { current = false; };
+  }, [path, exportImages]);
+  if (path && exportImages?.has(path)) {
+    const img = exportImages.get(path);
+    return { img, failed: !img };
+  }
+  const result = loaded && loaded.path === path ? loaded : null;
+  return { img: result?.img || (path && loadedImageCache.get(path)) || null, failed: result?.img === null };
 }
 
 function fileBadge(node: CanvasNode): { tag: string; accent: string } {
@@ -192,12 +151,12 @@ function pointNearStroke(px: number, py: number, stroke: Stroke, radius: number)
   return false;
 }
 
-const ImageNodeView: React.FC<{ node: CanvasNode; isSelected: boolean; accentColor: string }> = ({
+const ImageNodeView: React.FC<{ node: CanvasNode; isSelected: boolean; accentColor: string; exportImages: ExportImages | null }> = ({
   node,
   isSelected,
-  accentColor,
+  accentColor, exportImages,
 }) => {
-  const { img, failed } = useBoardImage(node.file);
+  const { img, failed } = useBoardImage(node.file, exportImages);
   const rad = node.cornerRadius ?? 8;
   const crop =
     img &&
@@ -247,6 +206,7 @@ const ImageNodeView: React.FC<{ node: CanvasNode; isSelected: boolean; accentCol
 };
 
 interface AppNodeViewProps {
+  exportImages: ExportImages | null;
   node: CanvasNode;
   isSelected: boolean;
   isHovered: boolean;
@@ -263,9 +223,9 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
   isEditing,
   accentColor,
   onLaunch,
-  onReveal,
+  onReveal, exportImages,
 }) => {
-  const { img } = useBoardImage(node.iconFile);
+  const { img } = useBoardImage(node.iconFile, exportImages);
   const isCard = node.appStyle === 'card';
   const label = node.label || 'Application';
 
@@ -533,6 +493,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   const selectBoard = useSlateStore((s) => s.selectBoard);
   const showToast = useSlateStore((s) => s.showToast);
 
+  const [exportImages, setExportImages] = useState<ExportImages | null>(null);
   const [stageSize, setStageSize] = useState({
     width: window.innerWidth,
     height: window.innerHeight,
@@ -640,7 +601,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   });
 
   useEffect(() => {
-    registerStageExporter(({ selectionOnly, transparentBg }) => {
+    registerStageExporter(async ({ selectionOnly, transparentBg }) => {
       const stage = stageRef.current;
       if (!stage) return null;
       const state = useSlateStore.getState();
@@ -658,12 +619,26 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       const bounds = computeBoundsForItems(tNodes, tEdges, tStrokes, nMap);
       if (!bounds) return null;
 
+      const paths = new Set(tNodes.map((n) => n.type === 'image' ? n.file : n.iconFile).filter((p): p is string => !!p));
+      const images: ExportImages = new Map();
+      for (const path of paths) {
+        images.set(path, await loadBoardImage(path).catch(() => null));
+      }
+      const latest = useSlateStore.getState();
+      if (stageRef.current !== stage || latest.activeBoardId !== state.activeBoardId ||
+          latest.nodes !== state.nodes || latest.edges !== state.edges || latest.strokes !== state.strokes) {
+        throw new Error('Board changed during export. Try again.');
+      }
+      flushSync(() => setExportImages(images));
       const prevPos = stage.position();
       const prevScale = stage.scale();
       const layer = stage.getLayers()[0];
+      const hidden = layer.getChildren().filter((item) =>
+        item.visible() && (!item.id() || (selectionOnly && !selSet.has(item.id()))));
       let bgRect: Konva.Rect | null = null;
 
       try {
+        for (const item of hidden) item.hide();
         const pad = 28;
         if (!transparentBg && layer) {
           bgRect = new Konva.Rect({
@@ -688,9 +663,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
           height: Math.ceil(bounds.height + pad * 2),
         });
       } finally {
+        for (const item of hidden) item.show();
         if (bgRect) bgRect.destroy();
         stage.position(prevPos);
         stage.scale(prevScale);
+        flushSync(() => setExportImages(null));
         stage.batchDraw();
       }
     });
@@ -849,8 +826,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
 
     setContextMenu(null);
     useSlateStore.getState().stopViewportMotion();
+    const button = effectiveMouseButton(evt);
 
-    if (evt.button === 0) {
+    if (button === 0) {
       clickIntentRef.current.downX = evt.clientX;
       clickIntentRef.current.downY = evt.clientY;
       clickIntentRef.current.maxTravel = 0;
@@ -862,7 +840,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     const [wx, wy] = toWorld(pointer.x, pointer.y);
 
     // Universal pan fallbacks: Middle mouse or Space+drag
-    if (evt.button === 1 || spacePressed) {
+    if (button === 1 || spacePressed) {
       evt.preventDefault();
       panningRef.current = {
         active: true,
@@ -877,7 +855,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     }
 
     // Right-click on empty canvas: starts right-click marquee (or opens context menu on release if no drag)
-    if (evt.button === 2) {
+    // (macOS Control-click counts as right-click.)
+    if (button === 2) {
       evt.preventDefault();
       if (e.target === stage) {
         setEditingNodeId(null);
@@ -897,7 +876,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       return;
     }
 
-    if (evt.button !== 0) return;
+    if (button !== 0) return;
 
     if (tool === 'pen' || tool === 'highlighter') {
       setEditingNodeId(null);
@@ -1747,13 +1726,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
 
   // V9 Spatial Viewport Culling (always keeps selected/editing items & edges with >=1 visible endpoint)
   const visibleItems = useMemo(() => {
+    if (exportImages) return { nodes, edges, strokes };
     const viewBox = computeViewportWorldBox(viewport, stageSize.width, stageSize.height, 220);
     const always = new Set<string>(selectedIds);
     if (editingNodeId) always.add(editingNodeId);
     if (editingEdgeId) always.add(editingEdgeId);
     if (pulseNodeId) always.add(pulseNodeId);
     return filterVisibleBoardItems(nodes, edges, strokes, nodeMap, viewBox, always);
-  }, [nodes, edges, strokes, nodeMap, viewport, stageSize.width, stageSize.height, selectedIds, editingNodeId, editingEdgeId, pulseNodeId]);
+  }, [exportImages, nodes, edges, strokes, nodeMap, viewport, stageSize.width, stageSize.height, selectedIds, editingNodeId, editingEdgeId, pulseNodeId]);
 
   const findMatchIds = useMemo(() => {
     if (!findOpen || !findQuery.trim()) return new Set<string>();
@@ -1792,7 +1772,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         <Layer>
           {/* Highlighter strokes behind cards/text so text stays crisp */}
           {visibleHighlighterStrokes.map((st) => {
-            const isSelected = selectedIds.includes(st.id);
+            const isSelected = !exportImages && selectedIds.includes(st.id);
             const isHovered = hoveredStrokeId === st.id && tool === 'select';
             const hitW = Math.max(st.strokeWidth + 14, 18) / viewport.scale;
             return (
@@ -1810,10 +1790,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                   setHoveredStrokeId((prev) => (prev === st.id ? null : prev))
                 }
                 onClick={(e) => {
+                  if (effectiveMouseButton(e.evt) !== 0) return;
                   if (tool === 'eraser' && !st.locked) {
                     e.cancelBubble = true;
                     removeStroke(st.id);
-                  } else if (tool === 'select' && e.evt.button === 0) {
+                  } else if (tool === 'select') {
                     e.cancelBubble = true;
                     handleItemSelect(st.id, e.evt.shiftKey);
                   }
@@ -1851,7 +1832,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
 
           {/* Nodes (viewport-culled) */}
           {visibleItems.nodes.map((node) => {
-            const isSelected = selectedIds.includes(node.id);
+            const isSelected = !exportImages && selectedIds.includes(node.id);
             const isEditing = editingNodeId === node.id;
             const draggable =
               tool === 'select' && !spacePressed && !isEditing && !node.locked;
@@ -1871,7 +1852,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                   setHoveredNodeId((prev) => (prev === node.id ? null : prev))
                 }
                 onClick={(e) => {
-                  if (e.evt.button !== 0) return;
+                  if (effectiveMouseButton(e.evt) !== 0) return;
                   e.cancelBubble = true;
                   handleItemSelect(
                     node.id,
@@ -1996,6 +1977,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                 {/* Image */}
                 {node.type === 'image' && (
                   <ImageNodeView
+                    exportImages={exportImages}
                     node={node}
                     isSelected={isSelected}
                     accentColor={settings.accentColor}
@@ -2315,6 +2297,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                 {/* App Launcher Node (Native Icon Tile / Card) */}
                 {node.type === 'app' && (
                   <AppNodeView
+                    exportImages={exportImages}
                     node={node}
                     isSelected={isSelected}
                     isHovered={hoveredNodeId === node.id && tool === 'select'}
@@ -2413,14 +2396,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
           {visibleItems.edges.map((edge) => {
             const geom = computeEdgeGeometry(edge, nodeMap);
             if (!geom) return null;
-            const isSelected = selectedIds.includes(edge.id);
+            const isSelected = !exportImages && selectedIds.includes(edge.id);
             const col = isSelected ? settings.accentColor : edge.color || '#94a3b8';
             const sw = edge.strokeWidth ?? 2.5;
             const dash = edge.strokeStyle === 'dashed' ? [8, 6] : undefined;
             const headMode = edge.arrowHead || 'end';
 
             return (
-              <Group key={edge.id}>
+              <Group key={edge.id} id={edge.id}>
                 {headMode === 'none' ? (
                   <Line
                     points={geom.points}
@@ -2431,7 +2414,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                     lineJoin="round"
                     hitStrokeWidth={18}
                     onClick={(e) => {
-                      if (e.evt.button !== 0) return;
+                      if (effectiveMouseButton(e.evt) !== 0) return;
                       e.cancelBubble = true;
                       handleItemSelect(edge.id, e.evt.shiftKey);
                     }}
@@ -2456,7 +2439,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                     lineJoin="round"
                     hitStrokeWidth={18}
                     onClick={(e) => {
-                      if (e.evt.button !== 0) return;
+                      if (effectiveMouseButton(e.evt) !== 0) return;
                       e.cancelBubble = true;
                       handleItemSelect(edge.id, e.evt.shiftKey);
                     }}
@@ -2615,7 +2598,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
 
           {/* Freehand Pen Strokes (Viewport-Culled + Normalized Group + Generous Hitbox) */}
           {visiblePenStrokes.map((st) => {
-            const isSelected = selectedIds.includes(st.id);
+            const isSelected = !exportImages && selectedIds.includes(st.id);
             const isHovered = hoveredStrokeId === st.id && tool === 'select';
             const hitW = Math.max(st.strokeWidth + 14, 18) / viewport.scale;
             return (
@@ -2633,10 +2616,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                   setHoveredStrokeId((prev) => (prev === st.id ? null : prev))
                 }
                 onClick={(e) => {
+                  if (effectiveMouseButton(e.evt) !== 0) return;
                   if (tool === 'eraser' && !st.locked) {
                     e.cancelBubble = true;
                     removeStroke(st.id);
-                  } else if (tool === 'select' && e.evt.button === 0) {
+                  } else if (tool === 'select') {
                     e.cancelBubble = true;
                     handleItemSelect(st.id, e.evt.shiftKey);
                   }

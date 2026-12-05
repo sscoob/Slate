@@ -527,7 +527,15 @@ export function computeAlignmentGuides(
   return { x: snappedX, y: snappedY, guides };
 }
 
-export function normalizeKeyEvent(e: KeyboardEvent): string {
+const PHYSICAL_PUNCTUATION: Record<string, string> = {
+  Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\',
+  Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', Backquote: '`',
+};
+
+export function normalizeKeyEvent(
+  e: Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>,
+  isMac = isMacOS(),
+): string {
   const parts: string[] = [];
   if (e.ctrlKey || e.metaKey) parts.push('ctrl');
   if (e.altKey) parts.push('alt');
@@ -540,6 +548,13 @@ export function normalizeKeyEvent(e: KeyboardEvent): string {
   else if (key === '{') key = '[';
   else if (key === '}') key = ']';
   else if (e.code && /^Digit[0-9]$/.test(e.code)) key = e.code.slice(5);
+  else if (isMac && e.altKey && e.code && (key === 'dead' || (key.length === 1 && key > '~'))) {
+    // macOS Option turns keys into symbols or dead keys (Option+C = "ç", Option+E = Dead).
+    // Fall back to the physical key so Ctrl/Cmd+Alt bindings still match.
+    const letter = /^Key([A-Z])$/.exec(e.code);
+    if (letter) key = letter[1].toLowerCase();
+    else if (PHYSICAL_PUNCTUATION[e.code]) key = PHYSICAL_PUNCTUATION[e.code];
+  }
 
   if (['control', 'shift', 'alt', 'meta'].includes(key)) return '';
   parts.push(key);
