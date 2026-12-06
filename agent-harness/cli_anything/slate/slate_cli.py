@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import shlex
 import sys
 from pathlib import Path
@@ -129,12 +130,18 @@ def repl(sctx: SlateContext) -> None:
             skin.help(commands_help)
             continue
         try:
-            args = shlex.split(trimmed)
+            args = shlex.split(trimmed, posix=(os.name != "nt"))
+            prefix: list[str] = []
             if sctx.as_json and "--json" not in args:
-                args = ["--json", *args]
-            cli.main(args=args, prog_name="cli-anything-slate", standalone_mode=False)
+                prefix.append("--json")
+            if sctx.storage_dir and "--storage-dir" not in args:
+                prefix.extend(["--storage-dir", str(sctx.storage_dir)])
+            if sctx._board_override and "--board" not in args and "-b" not in args:
+                prefix.extend(["--board", sctx._board_override])
+            cli.main(args=[*prefix, *args], prog_name="cli-anything-slate", standalone_mode=False)
+            sctx.session = SessionManager(storage_dir=sctx.storage_dir)
         except SystemExit:
-            pass
+            sctx.session = SessionManager(storage_dir=sctx.storage_dir)
         except Exception as exc:
             skin.error(str(exc))
 
@@ -195,8 +202,7 @@ def board_info_cmd(sctx: SlateContext, name: str | None) -> None:
 @click.pass_obj
 def board_rename_cmd(sctx: SlateContext, old_name: str, new_name: str) -> None:
     res = board_mod.rename_board(old_name, new_name, sctx.storage_dir)
-    if sctx.session.active_board == old_name:
-        sctx.session.set_active_board(res["id"])
+    sctx.session.remap_board(old_name, res["id"])
     sctx.emit(res, f"Renamed '{old_name}' -> '{res['id']}'")
 
 
@@ -353,7 +359,9 @@ def node_duplicate_cmd(sctx: SlateContext, ids: tuple[str, ...], dx: int, dy: in
 def node_copy_to_cmd(sctx: SlateContext, target_board: str, ids: tuple[str, ...]) -> None:
     bid = sctx.resolve_board()
     src_doc = board_mod.load_board(bid, sctx.storage_dir)
+    before_target = board_mod.load_board(target_board, sctx.storage_dir)
     res = ops_mod.copy_to_board(src_doc, _parse_ids(ids), target_board, sctx.storage_dir)
+    sctx.session.record_mutation(target_board, before_target, f"copy {len(res['newNodeIds'])} item(s) from '{bid}'")
     sctx.emit(res, f"Copied {len(res['newNodeIds'])} node(s) to '{target_board}'")
 
 
@@ -600,7 +608,9 @@ def media_image_cmd(sctx: SlateContext, path: str, **kw: Any) -> None:
 @click.option("--gap", type=int, default=64)
 @click.pass_obj
 def media_file_cmd(sctx: SlateContext, path: str, **kw: Any) -> None:
-    node = sctx.mutate(None, f"add file card {Path(path).name}", lambda d: ops_mod.add_local_card(d, path, is_dir=False, **kw))
+    resolved = Path(path).expanduser()
+    actual_is_dir = resolved.is_dir() if resolved.exists() else False
+    node = sctx.mutate(None, f"add file card {resolved.name}", lambda d: ops_mod.add_local_card(d, path, is_dir=actual_is_dir, **kw))
     sctx.emit(node, f"Inserted file card {node['id']} -> {node['file']}")
 
 
@@ -615,7 +625,9 @@ def media_file_cmd(sctx: SlateContext, path: str, **kw: Any) -> None:
 @click.option("--gap", type=int, default=64)
 @click.pass_obj
 def media_folder_cmd(sctx: SlateContext, path: str, **kw: Any) -> None:
-    node = sctx.mutate(None, f"add folder card {Path(path).name}", lambda d: ops_mod.add_local_card(d, path, is_dir=True, **kw))
+    resolved = Path(path).expanduser()
+    actual_is_dir = resolved.is_dir() if resolved.exists() else True
+    node = sctx.mutate(None, f"add folder card {resolved.name}", lambda d: ops_mod.add_local_card(d, path, is_dir=actual_is_dir, **kw))
     sctx.emit(node, f"Inserted folder card {node['id']} -> {node['file']}")
 
 

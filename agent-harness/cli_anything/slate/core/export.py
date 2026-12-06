@@ -15,12 +15,44 @@ from cli_anything.slate.utils.slate_backend import get_storage_dir
 def _hex_to_rgba(color: str | None, alpha: float = 1.0) -> tuple[int, int, int, int]:
     if not color or color == "transparent" or color == "none":
         return (0, 0, 0, 0)
-    c = color.lstrip("#")
+    c = color.strip().lstrip("#")
     if len(c) == 3:
         c = "".join(ch * 2 for ch in c)
+    if len(c) == 8:
+        try:
+            a_hex = int(c[6:8], 16) / 255.0
+            return (
+                int(c[0:2], 16),
+                int(c[2:4], 16),
+                int(c[4:6], 16),
+                max(0, min(255, int(255 * alpha * a_hex))),
+            )
+        except ValueError:
+            return (241, 245, 249, max(0, min(255, int(255 * alpha))))
     if len(c) != 6:
-        return (241, 245, 249, int(255 * alpha))
-    return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16), max(0, min(255, int(255 * alpha))))
+        return (241, 245, 249, max(0, min(255, int(255 * alpha))))
+    try:
+        return (
+            int(c[0:2], 16),
+            int(c[2:4], 16),
+            int(c[4:6], 16),
+            max(0, min(255, int(255 * alpha))),
+        )
+    except ValueError:
+        return (241, 245, 249, max(0, min(255, int(255 * alpha))))
+
+
+def _resolve_safe_asset(base_dir: Path, rel_file: str) -> Path | None:
+    rel = Path(rel_file)
+    if rel.is_absolute() or ".." in rel.parts:
+        return None
+    assets_root = (base_dir / "assets").resolve()
+    candidate = (base_dir / rel).resolve()
+    try:
+        candidate.relative_to(assets_root)
+    except ValueError:
+        return None
+    return candidate if candidate.is_file() else None
 
 
 def _escape_xml(s: str) -> str:
@@ -193,7 +225,7 @@ def export_svg(
 
     out = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{vw}" height="{vh}" viewBox="{vx} {vy} {vw} {vh}">',
-        '<defs><marker id="slate-arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="context-stroke" /></marker></defs>',
+        '<defs><marker id="slate-arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto-start-reverse"><path d="M0,0 L8,3 L0,6 Z" fill="context-stroke" /></marker></defs>',
     ]
     if not transparent:
         out.append(f'<rect x="{vx}" y="{vy}" width="{vw}" height="{vh}" fill="{_escape_xml(bg_color)}" />')
@@ -216,9 +248,10 @@ def export_svg(
         dash = ' stroke-dasharray="8 6"' if n.get("strokeStyle") == "dashed" else ""
         op = n.get("opacity", 1)
         out.append(f'<g opacity="{op}">')
-        if t in ("rect", "rounded-rect", "pill"):
-            rx = min(w, h) / 2 if t == "pill" else (14 if t == "rounded-rect" else 2)
-            out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{rx}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash} />')
+        if t in ("rect", "rounded-rect", "pill", "section"):
+            rx = min(w, h) / 2 if t == "pill" else (16 if t == "section" else (14 if t == "rounded-rect" else 2))
+            sec_dash = ' stroke-dasharray="8 6"' if t == "section" and not dash else dash
+            out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{rx}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{sec_dash} />')
         elif t == "circle":
             out.append(f'<ellipse cx="{x + w/2}" cy="{y + h/2}" rx="{w/2}" ry="{h/2}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash} />')
         elif t == "triangle":
@@ -236,11 +269,11 @@ def export_svg(
         elif t == "text" and n.get("hasBackground"):
             out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="10" fill="{fill}" stroke="#2e3545" stroke-width="1" />')
         elif t == "image" and n.get("file"):
-            img_p = base_dir / n["file"]
-            if img_p.is_file():
+            img_p = _resolve_safe_asset(base_dir, n["file"])
+            if img_p is not None:
                 b64 = base64.b64encode(img_p.read_bytes()).decode("ascii")
                 ext = img_p.suffix.lstrip(".").lower() or "png"
-                mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
+                mime = "image/jpeg" if ext in ("jpg", "jpeg") else ("image/svg+xml" if ext == "svg" else f"image/{ext}")
                 out.append(f'<image x="{x}" y="{y}" width="{w}" height="{h}" href="data:{mime};base64,{b64}" preserveAspectRatio="none" />')
         elif t in ("file", "link", "board", "app"):
             tag = "APP" if t == "app" else ("FOLDER" if n.get("isDir") else (n.get("extension") or t).upper()[:6])
@@ -272,8 +305,10 @@ def export_svg(
         col = _escape_xml(e.get("color") or "#94a3b8")
         sw = e.get("strokeWidth", 2.5)
         dash = ' stroke-dasharray="8 6"' if e.get("strokeStyle") == "dashed" else ""
-        mend = ' marker-end="url(#slate-arrow)"' if e.get("arrowHead", "end") != "none" else ""
-        out.append(f'<polyline points="{pstr}" fill="none" stroke="{col}" stroke-width="{sw}"{dash}{mend} stroke-linecap="round" stroke-linejoin="round" />')
+        arrow_head = e.get("arrowHead", "end")
+        mstart = ' marker-start="url(#slate-arrow)"' if arrow_head == "both" else ""
+        mend = ' marker-end="url(#slate-arrow)"' if arrow_head != "none" else ""
+        out.append(f'<polyline points="{pstr}" fill="none" stroke="{col}" stroke-width="{sw}"{dash}{mstart}{mend} stroke-linecap="round" stroke-linejoin="round" />')
         if e.get("label"):
             lbl = e["label"]
             lw = len(lbl) * 7 + 16
@@ -369,6 +404,8 @@ def export_png(
             draw.rounded_rectangle([x1, y1, x2, y2], radius=2 * s, fill=fill, outline=stroke, width=sw)
         elif t == "rounded-rect":
             draw.rounded_rectangle([x1, y1, x2, y2], radius=14 * s, fill=fill, outline=stroke, width=sw)
+        elif t == "section":
+            draw.rounded_rectangle([x1, y1, x2, y2], radius=16 * s, fill=fill, outline=stroke, width=sw)
         elif t == "pill":
             draw.rounded_rectangle([x1, y1, x2, y2], radius=min(w, h) * s / 2, fill=fill, outline=stroke, width=sw)
         elif t == "circle":
@@ -390,8 +427,8 @@ def export_png(
         elif t == "text" and n.get("hasBackground"):
             draw.rounded_rectangle([x1, y1, x2, y2], radius=10 * s, fill=fill, outline=_hex_to_rgba("#2e3545"), width=s)
         elif t == "image" and n.get("file"):
-            img_p = base_dir / n["file"]
-            if img_p.is_file():
+            img_p = _resolve_safe_asset(base_dir, n["file"])
+            if img_p is not None:
                 try:
                     with Image.open(img_p) as im:
                         im_rgba = im.convert("RGBA").resize((max(1, int(w * s)), max(1, int(h * s))), Image.Resampling.LANCZOS)

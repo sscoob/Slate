@@ -5,6 +5,7 @@ import { listen } from '@tauri-apps/api/event';
 import { PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { availableMonitors, getCurrentWindow } from '@tauri-apps/api/window';
+import { ask } from '@tauri-apps/plugin-dialog';
 import { AppPickerModal, spawnAppNodeAt } from './components/AppPickerModal';
 import { CanvasStage, getLastCursorWorld } from './components/CanvasStage';
 import { CommandPalette } from './components/CommandPalette';
@@ -280,7 +281,15 @@ export const App: React.FC = () => {
       if (disposed || closing) return;
       closing = true;
       try {
-        if (await useSlateStore.getState().flushSaveNow()) await win.destroy();
+        const state = useSlateStore.getState();
+        if (await state.flushSaveNow()) {
+          await win.destroy();
+        } else if (useSlateStore.getState().saveStatus === 'error' && await ask(
+          'Slate could not save this board. Close and discard the unsaved changes?',
+          { title: 'Close Slate', kind: 'warning', okLabel: 'Discard and close', cancelLabel: 'Keep editing' },
+        )) {
+          await win.destroy();
+        }
       } catch (err) {
         useSlateStore.getState().showToast(`Close failed: ${String(err)}`);
       } finally {

@@ -14,7 +14,10 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
 
-struct OwnWriteTracker(Arc<Mutex<HashMap<String, u64>>>);
+struct OwnWriteTracker {
+    known: Arc<Mutex<HashMap<String, u64>>>,
+    watcher_own: Arc<Mutex<HashMap<String, u64>>>,
+}
 
 fn hash_str(s: &str) -> u64 {
     let mut h = DefaultHasher::new();
@@ -44,7 +47,12 @@ fn scan_storage_hashes_cached(
     if let Ok(entries) = fs::read_dir(base) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("canvas") {
+            if path.is_file()
+                && path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("canvas"))
+            {
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
                     let key = stem.to_string();
                     live_keys.insert(key.clone());
@@ -203,6 +211,36 @@ fn ensure_storage_dirs(base: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 pub fn sanitize_board_name(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
@@ -212,20 +250,61 @@ pub fn sanitize_board_name(raw: &str) -> String {
             _ => c,
         })
         .collect();
-    let trimmed = cleaned.trim().trim_matches('.').trim();
+    let truncated: String = cleaned.trim().trim_matches('.').trim().chars().take(80).collect();
+    let trimmed = truncated.trim().trim_matches('.').trim();
     if trimmed.is_empty() {
         "Untitled".to_string()
+    } else if is_windows_reserved_name(trimmed) {
+        format!("{trimmed}_board")
     } else {
-        trimmed.chars().take(80).collect()
+        trimmed.to_string()
     }
 }
 
 fn board_file_path(base: &Path, board_id: &str) -> Result<PathBuf, String> {
-    let safe = sanitize_board_name(board_id);
-    if safe != board_id.trim() && board_id.contains("..") {
+    if board_id.contains("..") || board_id.contains('/') || board_id.contains('\\') {
         return Err("Invalid board id".to_string());
     }
+    let safe = sanitize_board_name(board_id);
     Ok(base.join(format!("{safe}.canvas")))
+}
+
+fn atomic_write_bytes(dest: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = dest
+        .parent()
+        .ok_or_else(|| "Invalid destination path".to_string())?;
+    let file_name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("slate");
+    let tmp_path = parent.join(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+    if let Err(e) = fs::write(&tmp_path, bytes) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed to write temp file: {e}"));
+    }
+    let mut last_err = None;
+    for attempt in 0..5u64 {
+        match fs::rename(&tmp_path, dest) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let retryable = e.kind() == std::io::ErrorKind::PermissionDenied
+                    || matches!(e.raw_os_error(), Some(5 | 32 | 33));
+                last_err = Some(e);
+                if retryable && attempt < 4 {
+                    std::thread::sleep(Duration::from_millis(15 * (attempt + 1)));
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+    let _ = fs::remove_file(&tmp_path);
+    Err(format!(
+        "Failed to commit file save: {}",
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "unknown error".to_string())
+    ))
 }
 
 fn empty_board_json() -> String {
@@ -349,21 +428,23 @@ fn write_rolling_backup(base: &Path, board_id: &str, existing_path: &Path, min_i
     }
 }
 
-fn save_board_in(base: &Path, board_id: &str, json_content: &str) -> Result<(), String> {
+fn save_board_pretty_in(base: &Path, board_id: &str, pretty: &str) -> Result<(), String> {
     ensure_storage_dirs(base)?;
-    let parsed: Value =
-        serde_json::from_str(json_content).map_err(|e| format!("Invalid canvas JSON: {e}"))?;
-    let pretty =
-        serde_json::to_string_pretty(&parsed).map_err(|e| format!("Failed to format JSON: {e}"))?;
     let path = board_file_path(base, board_id)?;
     if !path.is_file() {
         return Err(format!("Board '{board_id}' no longer exists"));
     }
     write_rolling_backup(base, board_id, &path, 60_000);
-    let tmp_path = base.join(format!(".{}.canvas.tmp", sanitize_board_name(board_id)));
-    fs::write(&tmp_path, pretty).map_err(|e| format!("Failed to write temp board: {e}"))?;
-    fs::rename(&tmp_path, &path).map_err(|e| format!("Failed to commit board save: {e}"))?;
-    Ok(())
+    atomic_write_bytes(&path, pretty.as_bytes())
+}
+
+#[cfg(test)]
+fn save_board_in(base: &Path, board_id: &str, json_content: &str) -> Result<(), String> {
+    let parsed: Value =
+        serde_json::from_str(json_content).map_err(|e| format!("Invalid canvas JSON: {e}"))?;
+    let pretty =
+        serde_json::to_string_pretty(&parsed).map_err(|e| format!("Failed to format JSON: {e}"))?;
+    save_board_pretty_in(base, board_id, &pretty)
 }
 
 fn rename_board_in(base: &Path, old_id: &str, new_name: &str) -> Result<BoardMeta, String> {
@@ -373,11 +454,27 @@ fn rename_board_in(base: &Path, old_id: &str, new_name: &str) -> Result<BoardMet
     }
     let safe_new = sanitize_board_name(new_name);
     let new_path = base.join(format!("{safe_new}.canvas"));
-    if new_path != old_path && new_path.exists() {
-        return Err(format!("A board named '{safe_new}' already exists"));
-    }
     if new_path != old_path {
-        fs::rename(&old_path, &new_path).map_err(|e| format!("Failed to rename board: {e}"))?;
+        if new_path.exists() {
+            let target_name = new_path.file_name().unwrap_or_default();
+            let mut entries = fs::read_dir(base).map_err(|e| format!("Failed to list boards: {e}"))?;
+            let target_has_own_entry = entries.try_fold(false, |found, entry| {
+                entry.map(|entry| found || entry.file_name() == target_name)
+            }).map_err(|e| format!("Failed to read board name: {e}"))?;
+            if !old_id.eq_ignore_ascii_case(&safe_new) || target_has_own_entry {
+                return Err(format!("A board named '{safe_new}' already exists"));
+            }
+            let tmp_path = base.join(format!(".rename-{}.canvas.tmp", uuid::Uuid::new_v4()));
+            fs::rename(&old_path, &tmp_path)
+                .map_err(|e| format!("Failed to rename board: {e}"))?;
+            if let Err(e) = fs::rename(&tmp_path, &new_path) {
+                let _ = fs::rename(&tmp_path, &old_path);
+                return Err(format!("Failed to rename board: {e}"));
+            }
+        } else {
+            fs::rename(&old_path, &new_path)
+                .map_err(|e| format!("Failed to rename board: {e}"))?;
+        }
     }
     Ok(BoardMeta {
         id: safe_new.clone(),
@@ -453,17 +550,19 @@ fn load_settings_in(base: &Path) -> Result<String, String> {
     fs::read_to_string(&path).map_err(|e| format!("Failed to read settings.json: {e}"))
 }
 
-fn save_settings_in(base: &Path, json_content: &str) -> Result<(), String> {
+fn save_settings_pretty_in(base: &Path, pretty: &str) -> Result<(), String> {
     ensure_storage_dirs(base)?;
+    let path = base.join("settings.json");
+    atomic_write_bytes(&path, pretty.as_bytes())
+}
+
+#[cfg(test)]
+fn save_settings_in(base: &Path, json_content: &str) -> Result<(), String> {
     let parsed: Value =
         serde_json::from_str(json_content).map_err(|e| format!("Invalid settings JSON: {e}"))?;
     let pretty =
         serde_json::to_string_pretty(&parsed).map_err(|e| format!("Failed to format JSON: {e}"))?;
-    let path = base.join("settings.json");
-    let tmp = base.join(".settings.json.tmp");
-    fs::write(&tmp, pretty).map_err(|e| format!("Failed to write temp settings: {e}"))?;
-    fs::rename(&tmp, &path).map_err(|e| format!("Failed to commit settings save: {e}"))?;
-    Ok(())
+    save_settings_pretty_in(base, &pretty)
 }
 
 fn search_boards_in(base: &Path, query: &str) -> Result<Vec<SearchHit>, String> {
@@ -609,7 +708,14 @@ fn resolve_asset_path_in(base: &Path, relative_path: &str) -> Result<PathBuf, St
     if !abs.exists() {
         return Err(format!("Asset not found: {relative_path}"));
     }
-    Ok(abs)
+    let assets_root = fs::canonicalize(base.join("assets"))
+        .map_err(|_| "Assets directory unavailable".to_string())?;
+    let canonical_abs = fs::canonicalize(&abs)
+        .map_err(|e| format!("Failed to resolve asset path: {e}"))?;
+    if !canonical_abs.starts_with(&assets_root) {
+        return Err("Invalid asset path".to_string());
+    }
+    Ok(canonical_abs)
 }
 
 fn read_image_data_url_in(base: &Path, relative_path: &str) -> Result<String, String> {
@@ -672,11 +778,22 @@ pub fn inspect_path_impl(path: &str) -> Result<LocalPathInfo, String> {
 
 pub fn validate_web_url(url: &str) -> Result<String, String> {
     let trimmed = url.trim();
-    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-        Ok(trimmed.to_string())
-    } else {
-        Err("Only http:// and https:// URLs are allowed".to_string())
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("URL contains invalid control characters".to_string());
     }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return Err("Only http:// and https:// URLs are allowed".to_string());
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() {
+        return Err("URL must include a host".to_string());
+    }
+    Ok(trimmed.to_string())
 }
 
 fn file_path_to_string(fp: FilePath) -> Option<String> {
@@ -696,8 +813,22 @@ fn list_boards() -> Result<Vec<BoardMeta>, String> {
 }
 
 #[tauri::command]
-fn create_board(name: String) -> Result<BoardMeta, String> {
-    create_board_in(&default_storage_dir()?, &name)
+fn create_board(
+    state: tauri::State<'_, OwnWriteTracker>,
+    name: String,
+) -> Result<BoardMeta, String> {
+    let base = default_storage_dir()?;
+    let meta = create_board_in(&base, &name)?;
+    if let Ok(raw) = load_board_in(&base, &meta.id) {
+        let h = hash_str(&raw);
+        if let Ok(mut map) = state.known.lock() {
+            map.insert(meta.id.clone(), h);
+        }
+        if let Ok(mut map) = state.watcher_own.lock() {
+            map.insert(meta.id.clone(), h);
+        }
+    }
+    Ok(meta)
 }
 
 #[tauri::command]
@@ -707,7 +838,7 @@ fn load_board(
 ) -> Result<String, String> {
     let base = default_storage_dir()?;
     let raw = load_board_in(&base, &board_id)?;
-    if let Ok(mut map) = state.0.lock() {
+    if let Ok(mut map) = state.known.lock() {
         map.insert(sanitize_board_name(&board_id), hash_str(&raw));
     }
     Ok(raw)
@@ -729,28 +860,78 @@ fn save_board(
 
     // Optimistic lock: refuse to clobber a file another writer changed since we last saw it.
     let on_disk = fs::read_to_string(&path).ok().map(|c| hash_str(&c));
-    let known = state.0.lock().ok().and_then(|m| m.get(&key).copied());
+    let known = state.known.lock().ok().and_then(|m| m.get(&key).copied());
     if let (Some(known), Some(on_disk)) = (known, on_disk) {
         if known != on_disk {
             return Err("CONFLICT: board changed on disk".to_string());
         }
     }
 
-    save_board_in(&base, &board_id, &pretty)?;
-    if let Ok(mut map) = state.0.lock() {
-        map.insert(key, hash_str(&pretty));
+    let next_hash = hash_str(&pretty);
+    let prev_watcher = state
+        .watcher_own
+        .lock()
+        .ok()
+        .and_then(|mut m| m.insert(key.clone(), next_hash));
+    if let Err(e) = save_board_pretty_in(&base, &board_id, &pretty) {
+        if let Ok(mut m) = state.watcher_own.lock() {
+            match prev_watcher {
+                Some(h) => {
+                    m.insert(key, h);
+                }
+                None => {
+                    m.remove(&key);
+                }
+            }
+        }
+        return Err(e);
+    }
+    if let Ok(mut map) = state.known.lock() {
+        map.insert(key, next_hash);
     }
     Ok(())
 }
 
 #[tauri::command]
-fn rename_board(old_id: String, new_name: String) -> Result<BoardMeta, String> {
-    rename_board_in(&default_storage_dir()?, &old_id, &new_name)
+fn rename_board(
+    state: tauri::State<'_, OwnWriteTracker>,
+    old_id: String,
+    new_name: String,
+) -> Result<BoardMeta, String> {
+    let base = default_storage_dir()?;
+    let meta = rename_board_in(&base, &old_id, &new_name)?;
+    let old_key = sanitize_board_name(&old_id);
+    let new_key = meta.id.clone();
+    if let Ok(mut map) = state.known.lock() {
+        if let Some(h) = map.remove(&old_key) {
+            map.insert(new_key.clone(), h);
+        } else if let Ok(raw) = load_board_in(&base, &new_key) {
+            map.insert(new_key.clone(), hash_str(&raw));
+        }
+    }
+    if let Ok(mut map) = state.watcher_own.lock() {
+        if let Some(h) = map.remove(&old_key) {
+            map.insert(new_key, h);
+        }
+    }
+    Ok(meta)
 }
 
 #[tauri::command]
-fn delete_board(board_id: String) -> Result<(), String> {
-    delete_board_in(&default_storage_dir()?, &board_id)
+fn delete_board(
+    state: tauri::State<'_, OwnWriteTracker>,
+    board_id: String,
+) -> Result<(), String> {
+    let base = default_storage_dir()?;
+    delete_board_in(&base, &board_id)?;
+    let key = sanitize_board_name(&board_id);
+    if let Ok(mut map) = state.known.lock() {
+        map.remove(&key);
+    }
+    if let Ok(mut map) = state.watcher_own.lock() {
+        map.remove(&key);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -769,10 +950,25 @@ fn save_settings(
         serde_json::from_str(&json_content).map_err(|e| format!("Invalid settings JSON: {e}"))?;
     let pretty =
         serde_json::to_string_pretty(&parsed).map_err(|e| format!("Failed to format JSON: {e}"))?;
-    if let Ok(mut map) = state.0.lock() {
-        map.insert("__settings__".to_string(), hash_str(&pretty));
+    let next_hash = hash_str(&pretty);
+    let prev_watcher = state
+        .watcher_own
+        .lock()
+        .ok()
+        .and_then(|mut m| m.insert("__settings__".to_string(), next_hash));
+    if let Err(e) = save_settings_pretty_in(&base, &pretty) {
+        if let Ok(mut m) = state.watcher_own.lock() {
+            match prev_watcher {
+                Some(h) => {
+                    m.insert("__settings__".to_string(), h);
+                }
+                None => {
+                    m.remove("__settings__");
+                }
+            }
+        }
+        return Err(e);
     }
-    save_settings_in(&base, &pretty)?;
     #[cfg(target_os = "macos")]
     sync_macos_menu_accelerators(&app, &parsed);
     #[cfg(not(target_os = "macos"))]
@@ -896,10 +1092,23 @@ fn reveal_in_explorer(path: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        Command::new("explorer.exe")
-            .raw_arg(format!("/select,\"{}\"", validated.to_string_lossy()))
-            .spawn()
-            .map_err(|e| format!("Failed to launch Explorer: {e}"))?;
+        let raw_str = validated.to_string_lossy().to_string();
+        if raw_str.contains('"') || raw_str.chars().any(|c| c.is_control()) {
+            return Err("Path contains unsupported characters".to_string());
+        }
+        let trimmed = raw_str.trim_end_matches(['\\', '/']);
+        let is_drive_root = trimmed.len() == 2 && trimmed.as_bytes()[1] == b':';
+        if is_drive_root {
+            Command::new("explorer.exe")
+                .arg(format!("{trimmed}\\"))
+                .spawn()
+                .map_err(|e| format!("Failed to launch Explorer: {e}"))?;
+        } else {
+            Command::new("explorer.exe")
+                .raw_arg(format!("/select,\"{trimmed}\""))
+                .spawn()
+                .map_err(|e| format!("Failed to launch Explorer: {e}"))?;
+        }
         Ok(())
     }
     #[cfg(target_os = "macos")]
@@ -1084,9 +1293,8 @@ fn scan_macos_apps_in(roots: &[PathBuf]) -> Vec<InstalledAppInfo> {
     deduped
 }
 
-// Sync Tauri commands run on the main thread; the macOS scan/osascript paths must not freeze the UI.
-#[cfg_attr(target_os = "macos", tauri::command(async))]
-#[cfg_attr(not(target_os = "macos"), tauri::command)]
+// Sync Tauri commands run on the main thread; scanning Start Menu / Applications must stay async.
+#[tauri::command(async)]
 fn list_installed_apps() -> Vec<InstalledAppInfo> {
     #[cfg(target_os = "windows")]
     {
@@ -1276,6 +1484,7 @@ mod win_icon {
     #[link(name = "ole32")]
     extern "system" {
         fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: u32) -> i32;
+        fn CoUninitialize();
     }
 
     unsafe fn hicon_to_rgba(h_icon: *mut c_void) -> Option<(u32, u32, Vec<u8>)> {
@@ -1426,63 +1635,69 @@ mod win_icon {
             .chain(std::iter::once(0))
             .collect();
         unsafe {
-            let _ = CoInitializeEx(std::ptr::null_mut(), 0x2);
-            let mut sfi = std::mem::zeroed::<ShFileInfoW>();
-            let ret = SHGetFileInfoW(
-                wide.as_ptr(),
-                0,
-                &mut sfi,
-                std::mem::size_of::<ShFileInfoW>() as u32,
-                SHGFI_SYSICONINDEX,
-            );
-            if ret != 0 {
-                for &shil in &[SHIL_JUMBO, SHIL_EXTRALARGE] {
-                    let mut list_ptr: *mut c_void = std::ptr::null_mut();
-                    if SHGetImageList(shil, &IID_IIMAGELIST, &mut list_ptr) == 0
-                        && !list_ptr.is_null()
-                    {
-                        let vtbl = *(list_ptr as *const *const *const c_void);
-                        let get_icon: unsafe extern "system" fn(
-                            *mut c_void,
-                            i32,
-                            u32,
-                            *mut *mut c_void,
-                        ) -> i32 = std::mem::transmute(*vtbl.add(10));
-                        let release: unsafe extern "system" fn(*mut c_void) -> u32 =
-                            std::mem::transmute(*vtbl.add(2));
-                        let mut h_icon: *mut c_void = std::ptr::null_mut();
-                        let hr = get_icon(list_ptr, sfi.i_icon, ILD_TRANSPARENT, &mut h_icon);
-                        release(list_ptr);
-                        if hr == 0 && !h_icon.is_null() {
-                            let rgba = hicon_to_rgba(h_icon);
-                            DestroyIcon(h_icon);
-                            if let Some((w, h, data)) = rgba {
-                                return Some(trim_transparent_padding(w, h, data));
+            let co_hr = CoInitializeEx(std::ptr::null_mut(), 0x2);
+            let result = (|| {
+                let mut sfi = std::mem::zeroed::<ShFileInfoW>();
+                let ret = SHGetFileInfoW(
+                    wide.as_ptr(),
+                    0,
+                    &mut sfi,
+                    std::mem::size_of::<ShFileInfoW>() as u32,
+                    SHGFI_SYSICONINDEX,
+                );
+                if ret != 0 {
+                    for &shil in &[SHIL_JUMBO, SHIL_EXTRALARGE] {
+                        let mut list_ptr: *mut c_void = std::ptr::null_mut();
+                        if SHGetImageList(shil, &IID_IIMAGELIST, &mut list_ptr) == 0
+                            && !list_ptr.is_null()
+                        {
+                            let vtbl = *(list_ptr as *const *const *const c_void);
+                            let get_icon: unsafe extern "system" fn(
+                                *mut c_void,
+                                i32,
+                                u32,
+                                *mut *mut c_void,
+                            ) -> i32 = std::mem::transmute(*vtbl.add(10));
+                            let release: unsafe extern "system" fn(*mut c_void) -> u32 =
+                                std::mem::transmute(*vtbl.add(2));
+                            let mut h_icon: *mut c_void = std::ptr::null_mut();
+                            let hr = get_icon(list_ptr, sfi.i_icon, ILD_TRANSPARENT, &mut h_icon);
+                            release(list_ptr);
+                            if hr == 0 && !h_icon.is_null() {
+                                let rgba = hicon_to_rgba(h_icon);
+                                DestroyIcon(h_icon);
+                                if let Some((w, h, data)) = rgba {
+                                    return Some(trim_transparent_padding(w, h, data));
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            // Fallback: standard SHGetFileInfoW large icon
-            let mut sfi2 = std::mem::zeroed::<ShFileInfoW>();
-            if SHGetFileInfoW(
-                wide.as_ptr(),
-                0,
-                &mut sfi2,
-                std::mem::size_of::<ShFileInfoW>() as u32,
-                SHGFI_ICON | SHGFI_LARGEICON,
-            ) != 0
-                && !sfi2.h_icon.is_null()
-            {
-                let rgba = hicon_to_rgba(sfi2.h_icon);
-                DestroyIcon(sfi2.h_icon);
-                if let Some((w, h, data)) = rgba {
-                    return Some(trim_transparent_padding(w, h, data));
+                // Fallback: standard SHGetFileInfoW large icon
+                let mut sfi2 = std::mem::zeroed::<ShFileInfoW>();
+                if SHGetFileInfoW(
+                    wide.as_ptr(),
+                    0,
+                    &mut sfi2,
+                    std::mem::size_of::<ShFileInfoW>() as u32,
+                    SHGFI_ICON | SHGFI_LARGEICON,
+                ) != 0
+                    && !sfi2.h_icon.is_null()
+                {
+                    let rgba = hicon_to_rgba(sfi2.h_icon);
+                    DestroyIcon(sfi2.h_icon);
+                    if let Some((w, h, data)) = rgba {
+                        return Some(trim_transparent_padding(w, h, data));
+                    }
                 }
+                None
+            })();
+            if co_hr >= 0 {
+                CoUninitialize();
             }
+            result
         }
-        None
     }
 }
 
@@ -1633,8 +1848,7 @@ fn write_rgba_png(dest: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), String
         .map_err(|e| format!("PNG write failed: {e}"))
 }
 
-#[cfg_attr(target_os = "macos", tauri::command(async))]
-#[cfg_attr(not(target_os = "macos"), tauri::command)]
+#[tauri::command(async)]
 fn extract_app_icon(path: String) -> Result<Option<SavedAsset>, String> {
     let target = validate_local_path(&path)?;
     let dir = default_storage_dir()?;
@@ -1658,7 +1872,17 @@ fn extract_app_icon(path: String) -> Result<Option<SavedAsset>, String> {
     #[cfg(target_os = "windows")]
     {
         if let Some((w, h, rgba)) = win_icon::extract_icon_rgba(&target) {
-            write_rgba_png(&dest, w, h, &rgba)?;
+            let tmp = icons_dir.join(format!("{file_name}.{}.tmp.png", uuid::Uuid::new_v4()));
+            if let Err(e) = write_rgba_png(&tmp, w, h, &rgba) {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
+            if let Err(e) = fs::rename(&tmp, &dest) {
+                let _ = fs::remove_file(&tmp);
+                if !dest.is_file() {
+                    return Err(format!("Failed to commit icon PNG: {e}"));
+                }
+            }
             return Ok(Some(SavedAsset {
                 relative_path: rel,
                 absolute_path: dest.to_string_lossy().to_string(),
@@ -1697,15 +1921,41 @@ fn launch_app(app: tauri::AppHandle, path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn restore_trashed_board(board_id: String) -> Result<BoardMeta, String> {
+fn restore_trashed_board(
+    state: tauri::State<'_, OwnWriteTracker>,
+    board_id: String,
+) -> Result<BoardMeta, String> {
     let dir = default_storage_dir()?;
-    restore_trashed_board_in(&dir, &board_id)
+    let meta = restore_trashed_board_in(&dir, &board_id)?;
+    if let Ok(raw) = load_board_in(&dir, &meta.id) {
+        let h = hash_str(&raw);
+        if let Ok(mut map) = state.known.lock() {
+            map.insert(meta.id.clone(), h);
+        }
+        if let Ok(mut map) = state.watcher_own.lock() {
+            map.insert(meta.id.clone(), h);
+        }
+    }
+    Ok(meta)
 }
 
 #[tauri::command]
-fn duplicate_board(board_id: String) -> Result<BoardMeta, String> {
+fn duplicate_board(
+    state: tauri::State<'_, OwnWriteTracker>,
+    board_id: String,
+) -> Result<BoardMeta, String> {
     let dir = default_storage_dir()?;
-    duplicate_board_in(&dir, &board_id)
+    let meta = duplicate_board_in(&dir, &board_id)?;
+    if let Ok(raw) = load_board_in(&dir, &meta.id) {
+        let h = hash_str(&raw);
+        if let Ok(mut map) = state.known.lock() {
+            map.insert(meta.id.clone(), h);
+        }
+        if let Ok(mut map) = state.watcher_own.lock() {
+            map.insert(meta.id.clone(), h);
+        }
+    }
+    Ok(meta)
 }
 
 #[tauri::command]
@@ -2199,11 +2449,15 @@ fn reveal_main_window(window: tauri::WebviewWindow) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let tracker = Arc::new(Mutex::new(HashMap::<String, u64>::new()));
-    let watcher_tracker = Arc::clone(&tracker);
+    let known_tracker = Arc::new(Mutex::new(HashMap::<String, u64>::new()));
+    let watcher_tracker = Arc::new(Mutex::new(HashMap::<String, u64>::new()));
+    let watcher_own_for_thread = Arc::clone(&watcher_tracker);
 
     tauri::Builder::default()
-        .manage(OwnWriteTracker(tracker))
+        .manage(OwnWriteTracker {
+            known: known_tracker,
+            watcher_own: watcher_tracker,
+        })
         .on_menu_event(|app, event| {
             let action = match event.id().as_ref() {
                 "edit-undo" => Some("undo"),
@@ -2217,6 +2471,9 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            if let Ok(storage_dir) = default_storage_dir() {
+                let _ = app.asset_protocol_scope().allow_directory(&storage_dir, true);
+            }
             #[cfg(target_os = "macos")]
             install_macos_menu(app)?;
             if let Some(main_win) = app.get_webview_window("main") {
@@ -2234,7 +2491,7 @@ pub fn run() {
                 });
             }
             let handle = app.handle().clone();
-            let own_writes = Arc::clone(&watcher_tracker);
+            let own_writes = Arc::clone(&watcher_own_for_thread);
             std::thread::spawn(move || {
                 let Ok(base) = default_storage_dir() else {
                     return;
@@ -2257,6 +2514,20 @@ pub fn run() {
                         next_settings,
                         &own_snapshot,
                     );
+                    if let Ok(mut map) = own_writes.lock() {
+                        for (id, &h) in &next_boards {
+                            if prev_boards.get(id) != Some(&h) && map.get(id) == Some(&h) {
+                                map.remove(id);
+                            }
+                        }
+                        if prev_settings != next_settings {
+                            if let Some(sh) = next_settings {
+                                if map.get("__settings__") == Some(&sh) {
+                                    map.remove("__settings__");
+                                }
+                            }
+                        }
+                    }
                     if diff.list_changed {
                         let _ = handle.emit("slate:boards-changed", ());
                     }
@@ -2393,7 +2664,7 @@ mod tests {
         assert!(Path::new(&saved.absolute_path).is_file());
 
         let resolved = resolve_asset_path_in(&dir, &saved.relative_path).unwrap();
-        assert_eq!(resolved.to_string_lossy(), saved.absolute_path);
+        assert_eq!(resolved, fs::canonicalize(saved.absolute_path).unwrap());
 
         let data_url = read_image_data_url_in(&dir, &saved.relative_path).unwrap();
         assert!(data_url.starts_with("data:image/png;base64,"));

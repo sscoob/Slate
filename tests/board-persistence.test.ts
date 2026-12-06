@@ -13,6 +13,7 @@ const hooks = registerHooks({
 });
 const { ipc } = await import('../src/ipc.ts');
 const { useSlateStore } = await import('../src/store.ts');
+const { cycleListFormat } = await import('../src/geometry.ts');
 hooks.deregister();
 
 const originalIpc = { ...ipc };
@@ -75,6 +76,23 @@ test('editing a connector no-op leaves history intact and a change is undoable',
   store.setEditingEdgeId(null);
   store.undo();
   assert.equal(useSlateStore.getState().edges[0].label, 'Before');
+  await store.flushSaveNow();
+});
+
+test('batch formatting retains distinct text and locked items and undoes together', async () => {
+  ipc.saveBoard = async () => {};
+  const geometry = { x: 0, y: 0, width: 120, height: 40 };
+  useSlateStore.setState({ nodes: [
+    { ...geometry, id: 'first', type: 'text', text: 'First' },
+    { ...geometry, id: 'second', type: 'text', text: 'Second' },
+    { ...geometry, id: 'locked', type: 'text', text: 'Locked', locked: true },
+  ] });
+  const store = useSlateStore.getState();
+  store.updateNodes(new Map(store.nodes.map((node) => [node.id, { text: cycleListFormat(node.text!) }])));
+  assert.deepEqual(useSlateStore.getState().nodes.map((node) => node.text), ['• First', '• Second', 'Locked']);
+  assert.equal(useSlateStore.getState().past.length, 1);
+  store.undo();
+  assert.deepEqual(useSlateStore.getState().nodes.map((node) => node.text), ['First', 'Second', 'Locked']);
   await store.flushSaveNow();
 });
 
@@ -165,6 +183,24 @@ test('wrong collection types cannot be opened as an empty board', async () => {
   }
 });
 
+test('saving preserves board fields written by other tools', async () => {
+  const node = { id: 'note', type: 'text', x: 0, y: 0, width: 120, height: 40, extra: 'node' };
+  ipc.loadBoard = async () => JSON.stringify({
+    nodes: [node], edges: [], extension: { revision: 3 }, slate: { extra: ['keep'] },
+  });
+  ipc.saveSettings = async () => {};
+  let saved = '';
+  ipc.saveBoard = async (_id, json) => { saved = json; };
+  const store = useSlateStore.getState();
+  await store.selectBoard('B');
+  store.updateNode('note', { text: 'Edited' });
+  await store.flushSaveNow();
+  const doc = JSON.parse(saved);
+  assert.deepEqual(doc.extension, { revision: 3 });
+  assert.deepEqual(doc.slate.extra, ['keep']);
+  assert.deepEqual(doc.nodes, [{ ...node, text: 'Edited' }]);
+});
+
 test('invalid saved zoom or position opens with a usable viewport', async () => {
   for (const viewport of [{ x: 0, y: 0, scale: 0 }, { scale: 1 }]) {
     useSlateStore.setState({ activeBoardId: 'A', settings: { ...useSlateStore.getState().settings, lastBoardId: 'B' } });
@@ -190,6 +226,28 @@ test('renaming a board persists its new ID for pinning and next launch', async (
   assert.equal(useSlateStore.getState().activeBoardId, meta.id);
   assert.equal(JSON.parse(saved).lastBoardId, meta.id);
   assert.deepEqual(JSON.parse(saved).pinnedBoards, ['Z', meta.id]);
+});
+
+test('renaming another board patches live links without replacing unsaved edits', async () => {
+  const boardA = { id: 'A', name: 'A', path: 'A.canvas', updatedAt: 0 };
+  const renamed = { id: 'Renamed', name: 'Renamed', path: 'Renamed.canvas', updatedAt: 0 };
+  const link = { id: 'link', type: 'board' as const, boardTarget: 'B', x: 0, y: 0, width: 120, height: 40 };
+  useSlateStore.setState({ boards: [boardA], nodes: [link] });
+  ipc.renameBoard = async () => renamed;
+  ipc.listBoards = async () => [boardA, renamed];
+  let loads = 0;
+  let saved = '';
+  ipc.loadBoard = async () => { loads += 1; return '{}'; };
+  ipc.saveBoard = async (_id, json) => { saved = json; };
+  const store = useSlateStore.getState();
+  store.updateNode('link', { x: 224 }, true);
+  await store.renameActiveBoard('B', 'Renamed');
+  assert.equal(loads, 0);
+  await store.flushSaveNow();
+  assert.deepEqual(JSON.parse(saved).nodes, [{ ...link, x: 224, boardTarget: 'Renamed' }]);
+  store.undo();
+  assert.deepEqual(useSlateStore.getState().nodes, [{ ...link, boardTarget: 'Renamed' }]);
+  await store.flushSaveNow();
 });
 
 test('cleanup protects current, undo, redo and copied assets', async () => {

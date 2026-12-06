@@ -221,24 +221,26 @@ def test_launch_macos_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert popen.call_args.args == (["open", "-a", str(bundle)],)
 
 
-def test_posix_session_save_locks_and_reopens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_session_save_retries_sharing_violation_and_reopens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import json
     import os
-    import sys
-    from types import SimpleNamespace
-    from unittest.mock import Mock
     from cli_anything.slate.core import session
 
-    # Use native flock on POSIX. Exercise its call boundary on Windows.
-    lock = None
-    if os.name == "nt":
-        lock = Mock()
-        monkeypatch.setitem(sys.modules, "fcntl", SimpleNamespace(flock=lock, LOCK_EX=2))
-        monkeypatch.setattr(session, "os", SimpleNamespace(name="posix"))
     path = tmp_path / "session.json"
     session._locked_save_json(path, {"active_board": "first board"})
+    replace = os.replace
+    attempts = 0
+
+    def retry_once(source, dest):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            assert session.SessionManager(path).active_board == "first board"
+            raise PermissionError("sharing violation")
+        replace(source, dest)
+
+    monkeypatch.setattr(session.os, "replace", retry_once)
     session._locked_save_json(path, {"active_board": "next"})
     assert json.loads(path.read_text(encoding="utf-8")) == {"active_board": "next"}
     assert session.SessionManager(path).active_board == "next"
-    if lock is not None:
-        assert lock.call_count == 2
+    assert attempts == 2

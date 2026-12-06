@@ -1,7 +1,7 @@
 import { formatPlatformHint } from '../platform.ts';
 import React, { useEffect, useRef, useState } from 'react';
 import { Copy, Lock, MoreHorizontal, Paintbrush, Trash2, Unlock } from 'lucide-react';
-import { computeBoundsForItems, composeCropRect } from '../geometry';
+import { computeBoundsForItems, composeCropRect, worldToLocal } from '../geometry';
 import { useSlateStore } from '../store';
 
 interface SelectionOverlayProps {
@@ -39,15 +39,18 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
 
   // Local non-destructive crop box (0..1 fractions) while cropping
   const [cropRect, setCropRect] = useState({ x: 0, y: 0, w: 1, h: 1 });
+  const [resetCrop, setResetCrop] = useState(false);
 
   useEffect(() => {
     if (croppingNode) {
       // The frame already shows the stored crop, so a new window starts over the visible image.
       setCropRect({ x: 0, y: 0, w: 1, h: 1 });
+      setResetCrop(false);
     }
   }, [croppingNodeId]);
 
   const cropPatch = (rect: typeof cropRect) => {
+    if (resetCrop) return { cropX: 0, cropY: 0, cropWidth: 1, cropHeight: 1 };
     const next = composeCropRect(
       {
         x: croppingNode?.cropX,
@@ -83,7 +86,7 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [croppingNode, cropRect, updateNode, setCroppingNodeId]);
+  }, [croppingNode, cropRect, resetCrop, updateNode, setCroppingNodeId]);
 
   // Ends an in-flight crop drag if crop mode exits (Esc/Enter) or the overlay unmounts mid-drag.
   const cropDragCleanup = useRef<(() => void) | null>(null);
@@ -96,6 +99,7 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
     e.stopPropagation();
     e.preventDefault();
     if (!croppingNode) return;
+    setResetCrop(false);
     const startX = e.clientX;
     const startY = e.clientY;
     const orig = { ...cropRect };
@@ -103,8 +107,9 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
     const screenH = croppingNode.height * viewport.scale;
 
     const onMove = (me: MouseEvent) => {
-      const dx = (me.clientX - startX) / Math.max(1, screenW);
-      const dy = (me.clientY - startY) / Math.max(1, screenH);
+      const local = worldToLocal(startX, startY, croppingNode.rotation || 0, me.clientX, me.clientY);
+      const dx = local.x / Math.max(1, screenW);
+      const dy = local.y / Math.max(1, screenH);
       setCropRect((prev) => {
         const next = { ...prev };
         if (edge === 'left') {
@@ -126,12 +131,14 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
       if (cropDragCleanup.current === onUp) cropDragCleanup.current = null;
     };
     cropDragCleanup.current?.();
     cropDragCleanup.current = onUp;
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
   };
 
   // Floating Micro-Action Pill above selection
@@ -260,6 +267,8 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
               top: croppingNode.y * viewport.scale + viewport.y,
               width: croppingNode.width * viewport.scale,
               height: croppingNode.height * viewport.scale,
+              transform: `rotate(${croppingNode.rotation || 0}deg)`,
+              transformOrigin: 'top left',
             }}
           >
             <div
@@ -279,7 +288,10 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
             <div className="crop-actions">
               <button
                 className="mini-pill-btn"
-                onClick={() => setCropRect({ x: 0, y: 0, w: 1, h: 1 })}
+                onClick={() => {
+                  setCropRect({ x: 0, y: 0, w: 1, h: 1 });
+                  setResetCrop(true);
+                }}
               >
                 Reset
               </button>

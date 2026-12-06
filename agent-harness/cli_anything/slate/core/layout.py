@@ -250,7 +250,7 @@ def auto_layout(
                 n["x"] = round(nx)
                 n["y"] = round(ny)
         for e in edges:
-            if e.get("fromNode") in target_map and e.get("toNode") in target_map:
+            if not e.get("locked") and e.get("fromNode") in target_map and e.get("toNode") in target_map:
                 e["fromSide"] = "auto"
                 e["toSide"] = "auto"
         return {"mode": mode, "arranged": len(targets)}
@@ -268,7 +268,7 @@ def auto_layout(
                 x_cursor += n["width"] + gap
             y_cursor += max_h + gap
         for e in edges:
-            if e.get("fromNode") in target_map and e.get("toNode") in target_map:
+            if not e.get("locked") and e.get("fromNode") in target_map and e.get("toNode") in target_map:
                 e["fromSide"] = "bottom"
                 e["toSide"] = "top"
         return {"mode": mode, "arranged": len(targets)}
@@ -286,7 +286,7 @@ def auto_layout(
             y_cursor += n["height"] + gap
         x_cursor += max_w + gap
     for e in edges:
-        if e.get("fromNode") in target_map and e.get("toNode") in target_map:
+        if not e.get("locked") and e.get("fromNode") in target_map and e.get("toNode") in target_map:
             e["fromSide"] = "right"
             e["toSide"] = "left"
     return {"mode": mode, "arranged": len(targets)}

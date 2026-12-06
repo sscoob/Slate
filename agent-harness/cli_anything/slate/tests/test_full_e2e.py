@@ -117,11 +117,19 @@ def test_e2e_copy_search_undo_redo_and_settings(tmp_path: Path) -> None:
 
     # Undo & Redo
     _run_cli(["session", "undo"], env)
+    target_after_undo = _run_cli(["board", "info", "Board Two"], env)
+    assert target_after_undo["counts"]["nodes"] == 0
+    assert target_after_undo["counts"]["edges"] == 0
+    _run_cli(["session", "undo"], env)
     info_after_undo = _run_cli(["board", "info", "Board One"], env)
     assert info_after_undo["counts"]["edges"] == 0
     _run_cli(["session", "redo"], env)
     info_after_redo = _run_cli(["board", "info", "Board One"], env)
     assert info_after_redo["counts"]["edges"] == 1
+    _run_cli(["session", "redo"], env)
+    target_after_redo = _run_cli(["board", "info", "Board Two"], env)
+    assert target_after_redo["counts"]["nodes"] == 2
+    assert target_after_redo["counts"]["edges"] == 1
 
     # Settings round-trip
     _run_cli(["settings", "set", "gridStyle", "lines"], env)

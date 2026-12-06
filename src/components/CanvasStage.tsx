@@ -939,6 +939,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     }
 
     if (tool === 'text') {
+      evt.preventDefault();
       const id = makeId('text');
       addNode({
         id,
@@ -955,8 +956,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         textAlign: 'left',
       });
       setSelectedIds([id]);
-      setEditingNodeId(id);
       if (!toolLocked) setTool('select');
+      setEditingNodeId(id);
       return;
     }
 

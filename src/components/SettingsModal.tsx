@@ -1,5 +1,5 @@
 import { isMacOS } from '../platform.ts';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   FolderOpen,
   Keyboard,
@@ -134,14 +134,27 @@ export const SettingsModal: React.FC = () => {
     assetCount: number;
     assetBytes: number;
   } | null>(null);
+  const [storageError, setStorageError] = useState(false);
   const [cleaning, setCleaning] = useState(false);
+  const contentRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, [tab, query]);
 
   useEffect(() => {
     if (!open) return;
+    let current = true;
+    setStorageError(false);
     ipc
       .getStorageStats()
-      .then(setStorageStats)
-      .catch(() => {});
+      .then((stats) => {
+        if (current) setStorageStats(stats);
+      })
+      .catch(() => {
+        if (current) setStorageError(true);
+      });
+    return () => { current = false; };
   }, [open]);
 
   useEffect(() => {
@@ -278,7 +291,7 @@ export const SettingsModal: React.FC = () => {
             ))}
           </nav>
 
-          <div className="settings-v7-content">
+          <div className="settings-v7-content" ref={contentRef}>
             {/* WORKSPACE TAB */}
             {tab === 'workspace' && (
               <div className="settings-sections">
@@ -334,7 +347,7 @@ export const SettingsModal: React.FC = () => {
                       <div className="setting-meta">
                         <span>Storage health</span>
                         <small>
-                          {storageStats
+                          {storageError ? 'Storage health unavailable' : storageStats
                             ? `${storageStats.boardCount} boards · ${storageStats.assetCount} assets (${(storageStats.assetBytes / (1024 * 1024)).toFixed(2)} MB)`
                             : 'Scanning workspace...'}
                         </small>
@@ -348,6 +361,7 @@ export const SettingsModal: React.FC = () => {
                             const res = await useSlateStore.getState().cleanUnusedAssets();
                             const stats = await ipc.getStorageStats();
                             setStorageStats(stats);
+                            setStorageError(false);
                             showToast(
                               res.removedCount > 0
                                 ? `Cleaned ${res.removedCount} unused asset${res.removedCount === 1 ? '' : 's'} (${(res.freedBytes / 1024).toFixed(1)} KB freed)`

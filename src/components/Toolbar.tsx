@@ -314,10 +314,9 @@ export const Toolbar: React.FC = () => {
   const deleteSelected = useSlateStore((s) => s.deleteSelected);
   const duplicateSelected = useSlateStore((s) => s.duplicateSelected);
   const updateNode = useSlateStore((s) => s.updateNode);
-  const updateSelectedNodes = useSlateStore((s) => s.updateSelectedNodes);
+  const updateNodes = useSlateStore((s) => s.updateNodes);
   const updateEdge = useSlateStore((s) => s.updateEdge);
   const updateSelectedStrokes = useSlateStore((s) => s.updateSelectedStrokes);
-  const pushHistory = useSlateStore((s) => s.pushHistory);
   const addNode = useSlateStore((s) => s.addNode);
   const showToast = useSlateStore((s) => s.showToast);
 
@@ -392,7 +391,7 @@ export const Toolbar: React.FC = () => {
   useLayoutEffect(() => {
     const computeNudge = () => {
       const scale = settings.uiScale || 1;
-      if (sidebarOpen) {
+      if (sidebarOpen || window.innerWidth <= 640) {
         if (toolbarNudgeRef.current !== 0) {
           toolbarNudgeRef.current = 0;
           setToolbarNudgeX(0);
@@ -577,12 +576,15 @@ export const Toolbar: React.FC = () => {
     [needDocColors, nodes, edges, strokes],
   );
 
-  const updateTextNode = (patch: Partial<CanvasNode>, recordHistory = true) => {
+  const updateTextNode = (
+    change: Partial<CanvasNode> | ((node: CanvasNode) => Partial<CanvasNode>),
+    recordHistory = true,
+  ) => {
     const targets = selectedTextTargets.length > 0 ? selectedTextTargets : primaryNode ? [primaryNode] : [];
     if (targets.length === 0) return;
-    if (recordHistory) pushHistory();
-    for (const t of targets) {
-      const nextNode = { ...t, ...patch };
+    const patches = new Map(targets.map((node) => {
+      const patch = typeof change === 'function' ? change(node) : change;
+      const nextNode = { ...node, ...patch };
       if (nextNode.type === 'text') {
         const fontCss = FONT_FAMILIES[nextNode.fontFamily || 'sans'].css;
         const nextH = measureTightTextHeight(
@@ -596,19 +598,15 @@ export const Toolbar: React.FC = () => {
           nextNode.fontWeight,
           nextNode.fontStyle,
         );
-        updateNode(t.id, { ...patch, height: nextH }, false);
-      } else {
-        updateNode(t.id, patch, false);
+        return [node.id, { ...patch, height: nextH }] as const;
       }
-    }
+      return [node.id, patch] as const;
+    }));
+    updateNodes(patches, recordHistory);
   };
 
   const updateShapeTargets = (patch: Partial<CanvasNode>, recordHistory = true) => {
-    if (selectedShapeTargets.length <= 1 && primaryNode) {
-      updateNode(primaryNode.id, patch, recordHistory);
-      return;
-    }
-    updateSelectedNodes(patch, recordHistory);
+    updateNodes(new Map(selectedShapeTargets.map((node) => [node.id, patch])), recordHistory);
   };
 
   const applyTextPreset = (preset: 'heading' | 'subheading' | 'body') => {
@@ -1114,7 +1112,7 @@ export const Toolbar: React.FC = () => {
               className="mini-icon-btn"
               title="Cycle List (Bullet / Numbered / Plain)"
               onClick={() =>
-                updateTextNode({ text: cycleListFormat(primaryNode.text || '') }, true)
+                updateTextNode((node) => ({ text: cycleListFormat(node.text || '') }))
               }
             >
               <List size={13} />

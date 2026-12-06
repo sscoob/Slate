@@ -5,18 +5,91 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
 from cli_anything.slate.utils.slate_backend import get_storage_dir
 
-ILLEGAL_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+ILLEGAL_CHARS_RE = re.compile(r'[<>:"/\\|?*]')
+CONTROL_CHARS_RE = re.compile(r'[\x00-\x1f]')
+WINDOWS_RESERVED_NAMES = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+})
 
 
 def sanitize_board_name(raw: str) -> str:
-    cleaned = ILLEGAL_CHARS_RE.sub("-", raw).strip().strip(".").strip()
-    return cleaned[:80] if cleaned else "Untitled"
+    cleaned = ILLEGAL_CHARS_RE.sub("-", raw)
+    cleaned = CONTROL_CHARS_RE.sub(" ", cleaned)
+    truncated = cleaned.strip().strip(".").strip()[:80]
+    trimmed = truncated.strip().strip(".").strip()
+    if not trimmed:
+        return "Untitled"
+    stem = trimmed.split(".", 1)[0].upper()
+    if stem in WINDOWS_RESERVED_NAMES:
+        return f"{trimmed}_board"
+    return trimmed
+
+
+def _atomic_write_text(dest: Path, payload: str) -> None:
+    tmp = dest.parent / f".{dest.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        last_err: OSError | None = None
+        for attempt in range(5):
+            try:
+                os.replace(tmp, dest)
+                return
+            except PermissionError as exc:
+                last_err = exc
+                if attempt < 4:
+                    time.sleep(0.015 * (attempt + 1))
+                    continue
+                raise
+        if last_err:
+            raise last_err
+    except Exception:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _write_rolling_backup(base: Path, board_id: str, src: Path, min_interval_sec: float = 60.0) -> None:
+    if not src.is_file():
+        return
+    backups_dir = base / ".backups"
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    safe = sanitize_board_name(board_id)
+    prefix = f"{safe}."
+    existing = sorted(
+        [p for p in backups_dir.iterdir() if p.is_file() and p.name.startswith(prefix) and p.name.endswith(".canvas")],
+        key=lambda p: p.stat().st_mtime,
+    )
+    now = time.time()
+    if existing and (now - existing[-1].stat().st_mtime) < min_interval_sec:
+        return
+    backup_path = backups_dir / f"{safe}.{int(now * 1000)}.canvas"
+    try:
+        shutil.copy2(src, backup_path)
+    except OSError:
+        return
+    existing.append(backup_path)
+    while len(existing) > 3:
+        old = existing.pop(0)
+        try:
+            old.unlink()
+        except OSError:
+            pass
 
 
 def empty_board_doc() -> dict[str, Any]:
@@ -105,10 +178,9 @@ def save_board(board_id: str, doc: dict[str, Any], storage_dir: Path | None = No
     base = get_storage_dir(storage_dir)
     doc = normalize_doc(doc)
     path = board_path(board_id, base)
-    tmp = base / f".{sanitize_board_name(board_id)}.canvas.tmp.{os.getpid()}"
+    _write_rolling_backup(base, board_id, path)
     payload = json.dumps(doc, indent=2, ensure_ascii=False)
-    tmp.write_text(payload, encoding="utf-8")
-    os.replace(tmp, path)
+    _atomic_write_text(path, payload)
     return path
 
 
@@ -119,10 +191,19 @@ def rename_board(old_id: str, new_name: str, storage_dir: Path | None = None) ->
         raise FileNotFoundError(f"Board '{old_id}' does not exist")
     safe_new = sanitize_board_name(new_name)
     new_p = base / f"{safe_new}.canvas"
-    if new_p != old_p and new_p.exists():
-        raise FileExistsError(f"Board '{safe_new}' already exists")
-    if new_p != old_p:
-        os.replace(old_p, new_p)
+    if new_p.name != old_p.name:
+        if new_p.exists():
+            if old_p.stem.lower() != safe_new.lower() or any(p.name == new_p.name for p in base.iterdir()):
+                raise FileExistsError(f"Board '{safe_new}' already exists")
+            tmp_p = base / f".rename-{uuid.uuid4().hex}.canvas.tmp"
+            os.replace(old_p, tmp_p)
+            try:
+                os.replace(tmp_p, new_p)
+            except Exception:
+                os.replace(tmp_p, old_p)
+                raise
+        else:
+            os.replace(old_p, new_p)
     return {
         "id": safe_new,
         "name": safe_new,
@@ -140,11 +221,17 @@ def duplicate_board(source_id: str, new_name: str | None = None, storage_dir: Pa
 
 
 def delete_board(board_id: str, storage_dir: Path | None = None) -> dict[str, Any]:
-    p = board_path(board_id, storage_dir)
+    base = get_storage_dir(storage_dir)
+    p = board_path(board_id, base)
     if not p.is_file():
         raise FileNotFoundError(f"Board '{board_id}' does not exist")
-    p.unlink()
-    return {"deleted": board_id}
+    trash_dir = base / ".trash"
+    trash_dir.mkdir(parents=True, exist_ok=True)
+    trash_path = trash_dir / f"{sanitize_board_name(board_id)}.canvas"
+    if trash_path.exists():
+        trash_path.unlink()
+    os.replace(p, trash_path)
+    return {"deleted": board_id, "trashedPath": str(trash_path)}
 
 
 def search_boards(query: str, storage_dir: Path | None = None) -> list[dict[str, Any]]:

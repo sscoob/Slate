@@ -244,6 +244,10 @@ def connect_nodes(
     if arrow_head not in VALID_ARROW_HEADS:
         raise ValueError(f"Arrow head must be in {sorted(VALID_ARROW_HEADS)}")
 
+    if line_style not in VALID_LINE_STYLES:
+        raise ValueError(f"Unsupported line style '{line_style}'. Valid: {sorted(VALID_LINE_STYLES)}")
+    if arrow_head not in VALID_ARROW_HEADS:
+        raise ValueError(f"Unsupported arrow head '{arrow_head}'. Valid: {sorted(VALID_ARROW_HEADS)}")
     edge: dict[str, Any] = {
         "id": make_id("edge"),
         "fromNode": from_node,
@@ -276,6 +280,10 @@ def add_free_arrow(
     arrow_head: str = "end",
     label: str | None = None,
 ) -> dict[str, Any]:
+    if line_style not in VALID_LINE_STYLES:
+        raise ValueError(f"Unsupported line style '{line_style}'. Valid: {sorted(VALID_LINE_STYLES)}")
+    if arrow_head not in VALID_ARROW_HEADS:
+        raise ValueError(f"Unsupported arrow head '{arrow_head}'. Valid: {sorted(VALID_ARROW_HEADS)}")
     edge: dict[str, Any] = {
         "id": make_id("edge"),
         "fromPoint": [round(x1, 1), round(y1, 1)],
@@ -313,12 +321,18 @@ def reattach_arrow(
         edge["toNode"] = to_node
         edge.pop("toPoint", None)
     if from_side is not None:
+        if from_side not in VALID_ANCHOR_SIDES:
+            raise ValueError(f"Unsupported anchor side '{from_side}'. Valid: {sorted(VALID_ANCHOR_SIDES)}")
         edge["fromSide"] = from_side
     if to_side is not None:
+        if to_side not in VALID_ANCHOR_SIDES:
+            raise ValueError(f"Unsupported anchor side '{to_side}'. Valid: {sorted(VALID_ANCHOR_SIDES)}")
         edge["toSide"] = to_side
     if label is not None:
         edge["label"] = label
     if line_style is not None:
+        if line_style not in VALID_LINE_STYLES:
+            raise ValueError(f"Unsupported line style '{line_style}'. Valid: {sorted(VALID_LINE_STYLES)}")
         edge["lineStyle"] = line_style
     return edge
 
@@ -488,7 +502,7 @@ def style_nodes(
     id_set = set(ids)
     updated: list[str] = []
     for n in doc["nodes"]:
-        if n["id"] in id_set:
+        if n["id"] in id_set and not n.get("locked"):
             if fill is not None:
                 n["color"] = fill
             if stroke is not None:
@@ -545,7 +559,7 @@ def duplicate_items(
 
     new_nodes = []
     for n in doc["nodes"]:
-        if n["id"] in id_set:
+        if n["id"] in id_set and not n.get("locked"):
             c = copy.deepcopy(n)
             c["id"] = make_id(c.get("type", "node"))
             c["x"] = round(c["x"] + dx)
@@ -584,10 +598,15 @@ def duplicate_items(
         if st["id"] in id_set:
             c = copy.deepcopy(st)
             c["id"] = make_id(st.get("tool", "stroke"))
-            if "x" in c:
-                c["x"] = round(c["x"] + dx)
-            if "y" in c:
-                c["y"] = round(c["y"] + dy)
+            if "x" in c or "y" in c:
+                c["x"] = round(c.get("x", 0) + dx)
+                c["y"] = round(c.get("y", 0) + dy)
+            elif isinstance(c.get("points"), list):
+                pts = c["points"]
+                c["points"] = [
+                    round(pts[i] + (dx if i % 2 == 0 else dy), 1)
+                    for i in range(len(pts))
+                ]
             c["locked"] = False
             if c.get("groupId"):
                 c["groupId"] = _remap_grp(c["groupId"])
@@ -702,8 +721,11 @@ def apply_batch(
     storage_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Execute a list of operations atomically, resolving $alias references."""
+    working = copy.deepcopy(doc)
     refs: dict[str, str] = {}
     results: list[dict[str, Any]] = []
+    created_assets: list[Path] = []
+    base_dir = get_storage_dir(storage_dir)
 
     def _resolve(val: Any) -> Any:
         if isinstance(val, str) and val.startswith("$"):
@@ -715,122 +737,135 @@ def apply_batch(
             return [_resolve(v) for v in val]
         return val
 
-    for idx, op in enumerate(operations):
-        kind = op.get("op")
-        alias = op.get("as")
-        res: Any = None
+    try:
+        for idx, op in enumerate(operations):
+            kind = op.get("op")
+            alias = op.get("as")
+            res: Any = None
 
-        if kind == "text":
-            res = add_text(
-                doc,
-                op["text"],
-                x=op.get("x"),
-                y=op.get("y"),
-                width=op.get("width"),
-                height=op.get("height"),
-                right_of=_resolve(op.get("rightOf")),
-                left_of=_resolve(op.get("leftOf")),
-                above=_resolve(op.get("above")),
-                below=_resolve(op.get("below")),
-                gap=op.get("gap", 64),
-                card=bool(op.get("card", False)),
-                bg_color=op.get("bgColor", "#1b1f27"),
-                text_color=op.get("textColor", "#f1f5f9"),
-                font_size=op.get("fontSize", 16),
-                font_family=op.get("fontFamily", "sans"),
-                bold=bool(op.get("bold", False)),
-                italic=bool(op.get("italic", False)),
-                align=op.get("align", "left"),
-            )
-        elif kind == "shape":
-            res = add_shape(
-                doc,
-                op.get("shape", "rect"),
-                text=op.get("text", ""),
-                x=op.get("x"),
-                y=op.get("y"),
-                width=op.get("width"),
-                height=op.get("height"),
-                right_of=_resolve(op.get("rightOf")),
-                left_of=_resolve(op.get("leftOf")),
-                above=_resolve(op.get("above")),
-                below=_resolve(op.get("below")),
-                gap=op.get("gap", 64),
-                fill=op.get("fill", "#1b1f27"),
-                stroke=op.get("stroke", "#60a5fa"),
-                stroke_width=op.get("strokeWidth", 2),
-                dashed=bool(op.get("dashed", False)),
-                opacity=op.get("opacity", 1.0),
-                font_size=op.get("fontSize", 15),
-                text_color=op.get("textColor", "#f1f5f9"),
-            )
-        elif kind == "connect":
-            res = connect_nodes(
-                doc,
-                _resolve(op["from"]),
-                _resolve(op["to"]),
-                from_side=op.get("fromSide", "auto"),
-                to_side=op.get("toSide", "auto"),
-                line_style=op.get("lineStyle", "straight"),
-                color=op.get("color", "#94a3b8"),
-                stroke_width=op.get("strokeWidth", 2.5),
-                dashed=bool(op.get("dashed", False)),
-                arrow_head=op.get("arrowHead", "end"),
-                label=op.get("label"),
-            )
-        elif kind == "stroke":
-            res = add_stroke(
-                doc,
-                op["points"],
-                tool=op.get("tool", "pen"),
-                color=op.get("color"),
-                stroke_width=op.get("strokeWidth"),
-                opacity=op.get("opacity"),
-            )
-        elif kind == "image":
-            res = add_image(
-                doc,
-                op["path"],
-                storage_dir=storage_dir,
-                x=op.get("x"),
-                y=op.get("y"),
-                right_of=_resolve(op.get("rightOf")),
-                left_of=_resolve(op.get("leftOf")),
-                above=_resolve(op.get("above")),
-                below=_resolve(op.get("below")),
-                gap=op.get("gap", 64),
-            )
-        elif kind in ("file", "folder"):
-            res = add_local_card(
-                doc,
-                op["path"],
-                is_dir=(kind == "folder"),
-                x=op.get("x"),
-                y=op.get("y"),
-                right_of=_resolve(op.get("rightOf")),
-                left_of=_resolve(op.get("leftOf")),
-                above=_resolve(op.get("above")),
-                below=_resolve(op.get("below")),
-                gap=op.get("gap", 64),
-            )
-        elif kind == "group":
-            res = create_group(doc, _resolve(op["ids"]))
-        elif kind == "align":
-            res = {"aligned": align_nodes(doc, _resolve(op["ids"]), op["mode"])}
-        elif kind == "distribute":
-            res = {"distributed": distribute_nodes(doc, _resolve(op["ids"]), op["axis"], op.get("gap"))}
-        elif kind == "layout":
-            res = auto_layout(doc, op.get("mode", "flowchart-tb"), _resolve(op.get("ids")), op.get("gap", 80))
-        elif kind == "delete":
-            res = delete_items(doc, _resolve(op["ids"]))
-        else:
-            raise ValueError(f"Unsupported batch op at index {idx}: '{kind}'")
+            if kind == "text":
+                res = add_text(
+                    working,
+                    op["text"],
+                    x=op.get("x"),
+                    y=op.get("y"),
+                    width=op.get("width"),
+                    height=op.get("height"),
+                    right_of=_resolve(op.get("rightOf")),
+                    left_of=_resolve(op.get("leftOf")),
+                    above=_resolve(op.get("above")),
+                    below=_resolve(op.get("below")),
+                    gap=op.get("gap", 64),
+                    card=bool(op.get("card", False)),
+                    bg_color=op.get("bgColor", "#1b1f27"),
+                    text_color=op.get("textColor", "#f1f5f9"),
+                    font_size=op.get("fontSize", 16),
+                    font_family=op.get("fontFamily", "sans"),
+                    bold=bool(op.get("bold", False)),
+                    italic=bool(op.get("italic", False)),
+                    align=op.get("align", "left"),
+                )
+            elif kind == "shape":
+                res = add_shape(
+                    working,
+                    op.get("shape", "rect"),
+                    text=op.get("text", ""),
+                    x=op.get("x"),
+                    y=op.get("y"),
+                    width=op.get("width"),
+                    height=op.get("height"),
+                    right_of=_resolve(op.get("rightOf")),
+                    left_of=_resolve(op.get("leftOf")),
+                    above=_resolve(op.get("above")),
+                    below=_resolve(op.get("below")),
+                    gap=op.get("gap", 64),
+                    fill=op.get("fill", "#1b1f27"),
+                    stroke=op.get("stroke", "#60a5fa"),
+                    stroke_width=op.get("strokeWidth", 2),
+                    dashed=bool(op.get("dashed", False)),
+                    opacity=op.get("opacity", 1.0),
+                    font_size=op.get("fontSize", 15),
+                    text_color=op.get("textColor", "#f1f5f9"),
+                )
+            elif kind == "connect":
+                res = connect_nodes(
+                    working,
+                    _resolve(op["from"]),
+                    _resolve(op["to"]),
+                    from_side=op.get("fromSide", "auto"),
+                    to_side=op.get("toSide", "auto"),
+                    line_style=op.get("lineStyle", "straight"),
+                    color=op.get("color", "#94a3b8"),
+                    stroke_width=op.get("strokeWidth", 2.5),
+                    dashed=bool(op.get("dashed", False)),
+                    arrow_head=op.get("arrowHead", "end"),
+                    label=op.get("label"),
+                )
+            elif kind == "stroke":
+                res = add_stroke(
+                    working,
+                    op["points"],
+                    tool=op.get("tool", "pen"),
+                    color=op.get("color"),
+                    stroke_width=op.get("strokeWidth"),
+                    opacity=op.get("opacity"),
+                )
+            elif kind == "image":
+                res = add_image(
+                    working,
+                    op["path"],
+                    storage_dir=storage_dir,
+                    x=op.get("x"),
+                    y=op.get("y"),
+                    right_of=_resolve(op.get("rightOf")),
+                    left_of=_resolve(op.get("leftOf")),
+                    above=_resolve(op.get("above")),
+                    below=_resolve(op.get("below")),
+                    gap=op.get("gap", 64),
+                )
+                if isinstance(res, dict) and res.get("file"):
+                    created_assets.append(base_dir / res["file"])
+            elif kind in ("file", "folder"):
+                res = add_local_card(
+                    working,
+                    op["path"],
+                    is_dir=(kind == "folder"),
+                    x=op.get("x"),
+                    y=op.get("y"),
+                    right_of=_resolve(op.get("rightOf")),
+                    left_of=_resolve(op.get("leftOf")),
+                    above=_resolve(op.get("above")),
+                    below=_resolve(op.get("below")),
+                    gap=op.get("gap", 64),
+                )
+            elif kind == "group":
+                res = create_group(working, _resolve(op["ids"]))
+            elif kind == "align":
+                res = {"aligned": align_nodes(working, _resolve(op["ids"]), op["mode"])}
+            elif kind == "distribute":
+                res = {"distributed": distribute_nodes(working, _resolve(op["ids"]), op["axis"], op.get("gap"))}
+            elif kind == "layout":
+                res = auto_layout(working, op.get("mode", "flowchart-tb"), _resolve(op.get("ids")), op.get("gap", 80))
+            elif kind == "delete":
+                res = delete_items(working, _resolve(op["ids"]))
+            else:
+                raise ValueError(f"Unsupported batch op at index {idx}: '{kind}'")
 
-        if alias and isinstance(res, dict):
-            if "id" in res:
-                refs[alias] = res["id"]
-            elif "groupId" in res:
-                refs[alias] = res["groupId"]
-        results.append({"index": idx, "op": kind, "result": res})
+            if alias and isinstance(res, dict):
+                if "id" in res:
+                    refs[alias] = res["id"]
+                elif "groupId" in res:
+                    refs[alias] = res["groupId"]
+            results.append({"index": idx, "op": kind, "result": res})
+    except Exception:
+        for asset in created_assets:
+            try:
+                if asset.is_file():
+                    asset.unlink()
+            except OSError:
+                pass
+        raise
 
+    doc.clear()
+    doc.update(working)
     return {"count": len(results), "refs": refs, "results": results}

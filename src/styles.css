@@ -1942,7 +1942,7 @@ body,
   z-index: 5;
   pointer-events: none;
   font-size: 13px;
-  color: rgba(148, 163, 184, 0.42);
+  color: var(--muted);
   text-align: center;
   letter-spacing: 0.01em;
 }
@@ -1954,7 +1954,7 @@ body,
   background: rgba(255, 255, 255, 0.03);
   font-family: 'Cascadia Code', Consolas, monospace;
   font-size: 11.5px;
-  color: rgba(203, 213, 225, 0.6);
+  color: var(--muted);
 }
 
 .toast-interactive {
@@ -2718,4 +2718,67 @@ body {
    toolbar into two rows on wide windows. Size to content; max-width still clamps. */
 .floating-stack.top-center {
   width: max-content;
+}
+
+@media (max-width: 640px) {
+  .slate-app[data-sidebar-open='true'] {
+    --sidebar-offset: 0px;
+  }
+
+  .floating-stack.top-center {
+    top: calc(52px / var(--ui-scale) + 14px);
+  }
+
+  .sidebar {
+    max-width: calc((100vw - 28px) / var(--ui-scale));
+  }
+
+  .settings-v7-layout {
+    flex-direction: column;
+  }
+
+  .settings-v7-nav {
+    width: auto;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .settings-nav-indicator {
+    display: none;
+  }
+
+  .settings-nav-item {
+    height: auto;
+    min-height: 34px;
+  }
+
+  .settings-nav-item.active {
+    background: var(--accent-bg);
+  }
+
+  .settings-v7-content,
+  .settings-search-wrap,
+  .settings-search-wrap input,
+  .setting-meta {
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .setting-meta small {
+    overflow-wrap: anywhere;
+  }
+
+  .settings-v7-content .setting-row {
+    flex-wrap: wrap;
+  }
+
+  .settings-v7-content .swatch-row {
+    flex-wrap: wrap;
+  }
+
+  .shortcuts-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

@@ -6,6 +6,7 @@ import copy
 import json
 import os
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -26,31 +27,31 @@ def _default_session_file() -> Path:
 
 
 def _locked_save_json(path: Path, data: dict[str, Any]) -> None:
-    """Save JSON with exclusive file lock and atomic replacement."""
+    """Save JSON atomically via unique temp file + fsync + os.replace with Windows retry."""
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(data, indent=2, ensure_ascii=False)
+    tmp = path.parent / f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
     try:
-        with open(path, "a+", encoding="utf-8") as f:
-            try:
-                if os.name == "nt":
-                    import msvcrt
-
-                    f.seek(0)
-                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-            except OSError:
-                pass
-            f.seek(0)
-            f.truncate()
+        with open(tmp, "w", encoding="utf-8") as f:
             f.write(payload)
             f.flush()
-    except OSError:
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(payload, encoding="utf-8")
-        os.replace(tmp, path)
+            os.fsync(f.fileno())
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt < 4:
+                    time.sleep(0.015 * (attempt + 1))
+                    continue
+                raise
+    except Exception:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 class SessionManager:
@@ -90,6 +91,19 @@ class SessionManager:
     def set_active_board(self, board_id: str | None) -> None:
         self.data["active_board"] = board_id
         self.save()
+
+    def remap_board(self, old_id: str, new_id: str) -> None:
+        changed = False
+        if self.data.get("active_board") == old_id:
+            self.data["active_board"] = new_id
+            changed = True
+        for key in ("undo_stack", "redo_stack", "history"):
+            for entry in self.data.get(key, []):
+                if entry.get("board") == old_id:
+                    entry["board"] = new_id
+                    changed = True
+        if changed:
+            self.save()
 
     def record_mutation(self, board_id: str, before_doc: dict[str, Any], summary: str) -> None:
         stack = self.data["undo_stack"]

@@ -77,6 +77,7 @@ interface SlateState {
   edges: CanvasEdge[];
   strokes: Stroke[];
   viewport: Viewport;
+  boardDocument: Partial<BoardDocument>;
 
   past: Snapshot[];
   future: Snapshot[];
@@ -189,7 +190,7 @@ interface SlateState {
 
   addNode: (node: CanvasNode) => void;
   updateNode: (id: string, patch: Partial<CanvasNode>, recordHistory?: boolean) => void;
-  updateSelectedNodes: (patch: Partial<CanvasNode>, recordHistory?: boolean) => void;
+  updateNodes: (patches: ReadonlyMap<string, Partial<CanvasNode>>, recordHistory?: boolean) => void;
   addEdge: (edge: CanvasEdge) => void;
   updateEdge: (id: string, patch: Partial<CanvasEdge>, recordHistory?: boolean) => void;
   addStroke: (stroke: Stroke) => void;
@@ -257,12 +258,14 @@ function cloneSnapshot(state: Pick<SlateState, 'nodes' | 'edges' | 'strokes'>): 
 }
 
 function serializeBoard(
-  state: Pick<SlateState, 'nodes' | 'edges' | 'strokes' | 'viewport'>,
+  state: Pick<SlateState, 'nodes' | 'edges' | 'strokes' | 'viewport' | 'boardDocument'>,
 ): string {
   const doc: BoardDocument = {
+    ...state.boardDocument,
     nodes: state.nodes,
     edges: state.edges,
     slate: {
+      ...state.boardDocument.slate,
       strokes: state.strokes,
       viewport: state.viewport,
     },
@@ -275,23 +278,29 @@ function parseBoard(raw: string): {
   edges: CanvasEdge[];
   strokes: Stroke[];
   viewport: Viewport;
+  boardDocument: Partial<BoardDocument>;
 } {
   const parsed = JSON.parse(raw) as Partial<BoardDocument>;
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Invalid board document');
   }
+  if (parsed.slate !== undefined && (!parsed.slate || typeof parsed.slate !== 'object' || Array.isArray(parsed.slate))) {
+    throw new Error('Invalid Slate board metadata');
+  }
   for (const items of [parsed.nodes, parsed.edges, parsed.slate?.strokes]) {
-    if (items !== undefined && !Array.isArray(items)) {
+    if (items !== undefined && (!Array.isArray(items) || items.some((item) =>
+      !item || typeof item.id !== 'string' || !item.id,
+    ))) {
       throw new Error('Invalid board item list');
     }
   }
-  const viewport = parsed.slate?.viewport;
+  const { nodes = [], edges = [], slate, ...documentFields } = parsed;
+  const { strokes = [], viewport, ...slateFields } = slate ?? {};
   return {
-    nodes: Array.isArray(parsed.nodes) ? parsed.nodes : [],
-    edges: Array.isArray(parsed.edges) ? parsed.edges : [],
-    strokes: Array.isArray(parsed.slate?.strokes)
-      ? parsed.slate.strokes.map(normalizeStroke)
-      : [],
+    boardDocument: { ...documentFields, slate: slateFields },
+    nodes,
+    edges,
+    strokes: strokes.map(normalizeStroke),
     viewport:
       viewport && Number.isFinite(viewport.x) && Number.isFinite(viewport.y) &&
       Number.isFinite(viewport.scale) && viewport.scale > 0
@@ -316,7 +325,9 @@ function mergeSettings(raw: string): SlateSettings {
       recentColors: Array.isArray(parsed.recentColors) ? parsed.recentColors.slice(0, 8) : [],
       keybindings: {
         ...DEFAULT_KEYBINDINGS,
-        ...(parsed.keybindings || {}),
+        ...Object.fromEntries(Object.entries(parsed.keybindings ?? {}).filter(([, binding]) =>
+          typeof binding === 'string',
+        )),
       },
     };
   } catch {
@@ -397,6 +408,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
     edges: [],
     strokes: [],
     viewport: { x: 0, y: 0, scale: 1 },
+    boardDocument: {},
 
     past: [],
     future: [],
@@ -511,10 +523,18 @@ export const useSlateStore = create<SlateState>((set, get) => {
           set({ pendingExternalReload: true });
           return;
         }
+        const ids = new Set([...data.nodes, ...data.edges, ...data.strokes].map((item) => item.id));
         set({
           nodes: data.nodes,
           edges: data.edges,
           strokes: data.strokes,
+          boardDocument: data.boardDocument,
+          selectedIds: current.selectedIds.filter((id) => ids.has(id)),
+          croppingNodeId: data.nodes.some((node) => node.id === current.croppingNodeId && node.type === 'image')
+            ? current.croppingNodeId : null,
+          drilledGroupNodeId: null,
+          contextMenu: null,
+          powerDupOrigin: null,
           pendingExternalReload: false,
           past: [],
           future: [],
@@ -582,30 +602,34 @@ export const useSlateStore = create<SlateState>((set, get) => {
         let otherLinksPatched = false;
 
         if (idChanged) {
-          const activeNodes = get().activeBoardId === boardId ? get().nodes : [];
-          if (activeNodes.some((n) => n.boardTarget === boardId)) {
-            activeLinksPatched = true;
-          }
-          if (get().activeBoardId === boardId) {
+          const patchLinks = (nodes: CanvasNode[]) => nodes.map((node) =>
+            node.boardTarget === boardId ? { ...node, boardTarget: renamed.id } : node,
+          );
+          const patchActiveLinks = () => {
+            const current = get();
+            if (!current.nodes.some((node) => node.boardTarget === boardId)) return;
             set({
-              activeBoardId: renamed.id,
-              pendingExternalReload: false,
-              ...(activeLinksPatched
-                ? {
-                    nodes: activeNodes.map((n) =>
-                      n.boardTarget === boardId ? { ...n, boardTarget: renamed.id } : n,
-                    ),
-                  }
-                : {}),
+              nodes: patchLinks(current.nodes),
+              past: current.past.map((snapshot) => ({ ...snapshot, nodes: patchLinks(snapshot.nodes) })),
+              future: current.future.map((snapshot) => ({ ...snapshot, nodes: patchLinks(snapshot.nodes) })),
             });
+            activeLinksPatched = true;
+            scheduleSave();
+          };
+          if (get().activeBoardId === boardId) {
+            set({ activeBoardId: renamed.id, pendingExternalReload: false });
           }
-          if (activeLinksPatched) scheduleSave();
+          if (get().activeBoardId) patchActiveLinks();
 
           // Board links live inside every board file, not just the active one.
           for (const b of get().boards) {
-            if (b.id === boardId || b.id === renamed.id) continue;
+            if (b.id === boardId || b.id === renamed.id || b.id === get().activeBoardId) continue;
             try {
               const raw = await ipc.loadBoard(b.id);
+              if (b.id === get().activeBoardId) {
+                patchActiveLinks();
+                continue;
+              }
               const parsed = JSON.parse(raw) as { nodes?: Array<{ boardTarget?: string }> };
               if (!Array.isArray(parsed.nodes)) continue;
               let changed = false;
@@ -625,9 +649,6 @@ export const useSlateStore = create<SlateState>((set, get) => {
           }
         }
 
-        if (get().activeBoardId === boardId) {
-          set({ activeBoardId: renamed.id, pendingExternalReload: false });
-        }
         const { pinnedBoards, lastBoardId } = get().settings;
         if (renamed.id !== boardId && (pinnedBoards?.includes(boardId) || lastBoardId === boardId)) {
           get().updateSettings({
@@ -1112,13 +1133,24 @@ export const useSlateStore = create<SlateState>((set, get) => {
       scheduleSave();
     },
 
-    updateSelectedNodes: (patch, recordHistory = true) => {
-      const idSet = new Set(get().selectedIds);
-      if (idSet.size === 0) return;
+    updateNodes: (patches, recordHistory = true) => {
+      const { nodes, editingNodeId } = get();
+      if (editingNodeId && patches.size === 1 && patches.has(editingNodeId)) {
+        get().updateNode(editingNodeId, patches.get(editingNodeId)!, recordHistory);
+        return;
+      }
+      let changed = false;
+      const next = nodes.map((node) => {
+        const patch = patches.get(node.id);
+        if (!patch || node.locked || Object.entries(patch).every(([key, value]) =>
+          node[key as keyof CanvasNode] === value,
+        )) return node;
+        changed = true;
+        return { ...node, ...patch };
+      });
+      if (!changed) return;
       if (recordHistory) get().pushHistory();
-      set((s) => ({
-        nodes: s.nodes.map((n) => (idSet.has(n.id) ? { ...n, ...patch } : n)),
-      }));
+      set({ nodes: next });
       scheduleSave();
     },
 
