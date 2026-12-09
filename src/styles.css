@@ -791,6 +791,8 @@ body,
 .context-menu {
   position: fixed;
   z-index: 55;
+  max-height: calc((100vh - 16px) / var(--ui-scale, 1));
+  overflow-y: auto;
   min-width: 184px;
   padding: 5px;
   background: var(--panel-solid);
@@ -2781,4 +2783,28 @@ body {
   .shortcuts-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* v11.2: Sidebar board count + last-edited time */
+.sidebar-count {
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  vertical-align: 1px;
+}
+
+.board-row-time {
+  display: block;
+  margin-top: 1px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

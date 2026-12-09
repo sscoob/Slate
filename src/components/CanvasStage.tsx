@@ -568,6 +568,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   }>({ active: false, startClientX: 0, startClientY: 0, origX: 0, origY: 0 });
 
   const erasingRef = useRef(false);
+  // One undo step per eraser drag, however many strokes it removes.
+  const eraseRecordedRef = useRef(false);
+  const eraseAt = (wx: number, wy: number) => {
+    const hit = useSlateStore.getState().strokes.find(
+      (st) => !st.locked && pointNearStroke(wx, wy, st, 14 / viewport.scale),
+    );
+    if (!hit) return;
+    removeStroke(hit.id, !eraseRecordedRef.current);
+    eraseRecordedRef.current = true;
+  };
   const groupDragRef = useRef<{
     leaderId: string;
     startX: number;
@@ -814,7 +824,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
 
   const handleWheel = (e: Konva.KonvaEventObject<WheelEvent>) => {
     e.evt.preventDefault();
-    if (gestureScale.current !== null || Math.abs(e.evt.deltaY) < 0.01) return;
+    if (gestureScale.current !== null) return;
+    // Shift+wheel or a sideways scroll (tilt wheel, trackpad swipe) pans horizontally.
+    const horizontal = !e.evt.ctrlKey && (e.evt.shiftKey || Math.abs(e.evt.deltaX) > Math.abs(e.evt.deltaY));
+    if (horizontal) {
+      const dx = e.evt.shiftKey && Math.abs(e.evt.deltaX) < 0.01 ? e.evt.deltaY : e.evt.deltaX;
+      if (Math.abs(dx) < 0.01) return;
+      const vp = useSlateStore.getState().viewport;
+      setViewport({ ...vp, x: vp.x - Math.max(-240, Math.min(240, dx)) });
+      return;
+    }
+    if (Math.abs(e.evt.deltaY) < 0.01) return;
     const pointer = stageRef.current?.getPointerPosition();
     if (!pointer) return;
     const pinchGain = isMacOS() && e.evt.ctrlKey ? 10 : 1;
@@ -900,10 +920,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
 
     if (tool === 'eraser') {
       erasingRef.current = true;
-      const hit = strokes.find(
-        (st) => !st.locked && pointNearStroke(wx, wy, st, 14 / viewport.scale),
-      );
-      if (hit) removeStroke(hit.id);
+      eraseRecordedRef.current = false;
+      eraseAt(wx, wy);
       return;
     }
 
@@ -1130,10 +1148,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     }
 
     if (erasingRef.current) {
-      const hit = strokes.find(
-        (st) => !st.locked && pointNearStroke(wx, wy, st, 14 / viewport.scale),
-      );
-      if (hit) removeStroke(hit.id);
+      eraseAt(wx, wy);
       return;
     }
 
@@ -1231,9 +1246,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       return;
     }
     if (draftStroke) {
-      if (draftStroke.points.length >= 4) {
-        addStroke(draftStroke);
-      }
+      const pts = draftStroke.points;
+      // A plain click leaves a dot instead of nothing.
+      addStroke(pts.length >= 4 ? draftStroke : { ...draftStroke, points: [pts[0], pts[1], pts[0] + 0.01, pts[1]] });
       setDraftStroke(null);
       return;
     }
@@ -1390,6 +1405,25 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       window.removeEventListener('mouseup', onWindowMouseUp);
       window.removeEventListener('blur', onWindowBlur);
     };
+  }, []);
+
+  // Esc while drawing a stroke, shape, arrow, or marquee cancels it without placing anything.
+  const draftActiveRef = useRef(false);
+  draftActiveRef.current = Boolean(draftStroke || draftShape || draftArrow || marquee);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !draftActiveRef.current) return;
+      e.preventDefault();
+      clickIntentRef.current.isDown = false;
+      quickFlowDragRef.current = null;
+      setDraftStroke(null);
+      setDraftShape(null);
+      setDraftArrow(null);
+      setMarquee(null);
+      setActiveSnapAnchor(null);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, []);
 
   const handleStageDblClick = (e: Konva.KonvaEventObject<MouseEvent>) => {
@@ -1958,7 +1992,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                   const padY = hasBg ? 10 : 4;
                   const displayText = node.text
                     ? applyTextCase(node.text, node.textCase)
-                    : 'Type here...';
+                    : exportImages ? '' : 'Type here...';
 
                   return (
                     <>
@@ -3000,6 +3034,24 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         const height = isSection || isLabelOnly
           ? Math.max(22, (appTileL ? appTileL.labelH : 24) * viewport.scale)
           : Math.max(28, (editingNode.height - padY * 2) * viewport.scale);
+        // Text boxes hug their content: every text change also refits the height.
+        const textPatch = (val: string): Partial<CanvasNode> => {
+          if (!isPlainText) return { text: val };
+          return {
+            text: val,
+            height: measureTightTextHeight(
+              applyTextCase(val, editingNode.textCase),
+              editingNode.width,
+              editingNode.fontSize || 16,
+              FONT_FAMILIES[editingNode.fontFamily || 'sans'].css,
+              editingNode.lineHeight || 1.4,
+              editingNode.letterSpacing || 0,
+              Boolean(editingNode.hasBackground),
+              editingNode.fontWeight,
+              editingNode.fontStyle,
+            ),
+          };
+        };
         const finishEdit = (value: string) => {
           if (isLabelOnly) {
             updateNode(editingNode.id, { label: value.trim() || (isApp ? 'Application' : 'Untitled') });
@@ -3020,22 +3072,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
               let val = e.target.value;
               // Clean bullet auto-formatting on "- " or "* " at line start
               val = val.replace(/(^|\n)[-*] /g, '$1• ');
-              const patch: Partial<CanvasNode> = { text: val };
-              if (isPlainText) {
-                const tightH = measureTightTextHeight(
-                  applyTextCase(val, editingNode.textCase),
-                  editingNode.width,
-                  editingNode.fontSize || 16,
-                  FONT_FAMILIES[editingNode.fontFamily || 'sans'].css,
-                  editingNode.lineHeight || 1.4,
-                  editingNode.letterSpacing || 0,
-                  Boolean(editingNode.hasBackground),
-                  editingNode.fontWeight,
-                  editingNode.fontStyle,
-                );
-                patch.height = tightH;
-              }
-              updateNode(editingNode.id, patch, false);
+              updateNode(editingNode.id, textPatch(val), false);
             }}
             onBlur={(e) => finishEdit(e.currentTarget.value)}
             onKeyDown={(e) => {
@@ -3060,7 +3097,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                     const start = el.selectionStart;
                     const end = el.selectionEnd;
                     const next = el.value.slice(0, start) + plain + el.value.slice(end);
-                    updateNode(editingNode.id, isLabelOnly ? { label: next } : { text: next }, false);
+                    updateNode(editingNode.id, isLabelOnly ? { label: next } : textPatch(next), false);
                     requestAnimationFrame(() => {
                       el.selectionStart = el.selectionEnd = start + plain.length;
                     });
@@ -3093,7 +3130,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                   delta = 2;
                 }
                 const next = el.value.slice(0, lineStart) + nextLine + el.value.slice(lineEnd);
-                updateNode(editingNode.id, { text: next }, false);
+                updateNode(editingNode.id, textPatch(next), false);
                 requestAnimationFrame(() => {
                   el.selectionStart = el.selectionEnd = Math.max(lineStart, pos + delta);
                 });
@@ -3109,11 +3146,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                 if (curLine === '• ' || (numMatch && numMatch[2] === '')) {
                   e.preventDefault();
                   const next = el.value.slice(0, lineStart) + el.value.slice(pos);
-                  updateNode(editingNode.id, { text: next }, false);
+                  updateNode(editingNode.id, textPatch(next), false);
                 } else if (curLine.startsWith('• ')) {
                   e.preventDefault();
                   const next = before + '\n• ' + el.value.slice(pos);
-                  updateNode(editingNode.id, { text: next }, false);
+                  updateNode(editingNode.id, textPatch(next), false);
                   requestAnimationFrame(() => {
                     el.selectionStart = el.selectionEnd = pos + 3;
                   });
@@ -3122,7 +3159,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                   const nextNum = Number(numMatch[1]) + 1;
                   const insert = `\n${nextNum}. `;
                   const next = before + insert + el.value.slice(pos);
-                  updateNode(editingNode.id, { text: next }, false);
+                  updateNode(editingNode.id, textPatch(next), false);
                   requestAnimationFrame(() => {
                     el.selectionStart = el.selectionEnd = pos + insert.length;
                   });

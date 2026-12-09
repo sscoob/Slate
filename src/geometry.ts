@@ -980,6 +980,95 @@ export function composeCropRect(
   };
 }
 
+/**
+ * Node frame after applying a crop, so the visible part keeps its on-screen size and
+ * position instead of being stretched to the old frame. `sub` is the crop window drawn
+ * over the visible image (0..1); `reset` restores the full image around the visible part.
+ */
+export function computeCroppedFrame(
+  node: Pick<CanvasNode, 'x' | 'y' | 'width' | 'height' | 'rotation' | 'cropX' | 'cropY' | 'cropWidth' | 'cropHeight'>,
+  sub: { x: number; y: number; w: number; h: number },
+  reset: boolean,
+): { x: number; y: number; width: number; height: number } {
+  const rot = node.rotation || 0;
+  if (reset) {
+    const cw = Math.max(0.0001, node.cropWidth ?? 1);
+    const ch = Math.max(0.0001, node.cropHeight ?? 1);
+    const fullW = node.width / cw;
+    const fullH = node.height / ch;
+    const origin = localToWorld(
+      node.x, node.y, rot,
+      -(node.cropX ?? 0) * fullW,
+      -(node.cropY ?? 0) * fullH,
+    );
+    return { x: Math.round(origin.x), y: Math.round(origin.y), width: Math.round(fullW), height: Math.round(fullH) };
+  }
+  const origin = localToWorld(node.x, node.y, rot, sub.x * node.width, sub.y * node.height);
+  return {
+    x: Math.round(origin.x),
+    y: Math.round(origin.y),
+    width: Math.max(8, Math.round(node.width * sub.w)),
+    height: Math.max(8, Math.round(node.height * sub.h)),
+  };
+}
+
+/** Readable text for the OS clipboard when Slate items are copied (text, labels, links, file paths). */
+export function selectionPlainText(nodes: CanvasNode[], edges: CanvasEdge[]): string {
+  const parts: string[] = [];
+  const ordered = [...nodes].sort((a, b) => (a.y - b.y) || (a.x - b.x));
+  for (const n of ordered) {
+    const value = n.type === 'link'
+      ? n.url
+      : n.type === 'file'
+        ? n.file
+        : n.type === 'app'
+          ? n.label || n.appPath
+          : n.type === 'board'
+            ? n.label || n.boardTarget
+            : n.type === 'section'
+              ? undefined
+              : n.text;
+    const text = applyTextCase((value ?? '').trim(), n.textCase);
+    if (text) parts.push(text);
+  }
+  for (const e of edges) {
+    const label = e.label?.trim();
+    if (label) parts.push(label);
+  }
+  return parts.join('\n');
+}
+
+/** Lowercase fuzzy score: substring beats word-start initials beats in-order letters; -1 = no match. */
+export function fuzzyScore(text: string, query: string): number {
+  const t = text.toLowerCase();
+  const q = query.trim().toLowerCase();
+  if (!q) return 0;
+  const idx = t.indexOf(q);
+  if (idx === 0) return 1000 - t.length;
+  if (idx > 0) return (/[\s\-_/.(]/.test(t[idx - 1]) ? 800 : 600) - idx;
+  const initials = t.split(/[\s\-_/.()]+/).filter(Boolean).map((w) => w[0]).join('');
+  if (initials.startsWith(q)) return 500 - t.length;
+  let ti = 0;
+  for (const ch of q) {
+    if (ch === ' ') continue;
+    ti = t.indexOf(ch, ti);
+    if (ti < 0) return -1;
+    ti++;
+  }
+  return 100 - t.length / 10;
+}
+
+/** Short human time like "just now", "5 min ago", "3 h ago", "2 d ago" from unix seconds. */
+export function formatRelativeTime(unixSeconds: number, nowMs = Date.now()): string {
+  if (!unixSeconds) return '';
+  const diff = Math.max(0, Math.round(nowMs / 1000 - unixSeconds));
+  if (diff < 45) return 'just now';
+  if (diff < 3600) return `${Math.max(1, Math.round(diff / 60))} min ago`;
+  if (diff < 86400) return `${Math.round(diff / 3600)} h ago`;
+  if (diff < 86400 * 30) return `${Math.round(diff / 86400)} d ago`;
+  return new Date(unixSeconds * 1000).toLocaleDateString();
+}
+
 /** Keeps only selected edges whose attached endpoints are selected too, so exports never point at hidden nodes. */
 export function edgesWithinSelection(
   edges: CanvasEdge[],

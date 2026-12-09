@@ -12,6 +12,7 @@ import {
   matchNodesSize,
   normalizeHexColor,
   normalizeStroke,
+  selectionPlainText,
   swapEdgeEndpoints,
   tidyUpNodes,
 } from './geometry';
@@ -40,6 +41,11 @@ interface Snapshot {
   nodes: CanvasNode[];
   edges: CanvasEdge[];
   strokes: Stroke[];
+}
+
+export interface ToastAction {
+  label: string;
+  run: () => void;
 }
 
 export interface ContextMenuState {
@@ -109,6 +115,7 @@ interface SlateState {
   minimapOpen: boolean;
   contextMenu: ContextMenuState | null;
   toast: string | null;
+  toastAction: ToastAction | null;
   undoDeleteBoard: { id: string; name: string } | null;
   brokenPaths: Set<string>;
   pendingExternalReload: boolean;
@@ -118,6 +125,7 @@ interface SlateState {
   powerDupOrigin: { ids: string[]; baseX: number; baseY: number; dx: number; dy: number } | null;
 
   clipboard: ClipboardPayload | null;
+  clipboardText: string | null;
   lastCursorWorld: { x: number; y: number } | null;
   lastPasteCursor: { x: number; y: number } | null;
   pasteCountAtCursor: number;
@@ -182,7 +190,7 @@ interface SlateState {
   matchSelectedSize: (mode: MatchSizeMode) => void;
   setEditingNodeId: (id: string | null) => void;
   setEditingEdgeId: (id: string | null) => void;
-  showToast: (msg: string) => void;
+  showToast: (msg: string, action?: ToastAction) => void;
 
   pushHistory: () => void;
   undo: () => void;
@@ -196,7 +204,7 @@ interface SlateState {
   addStroke: (stroke: Stroke) => void;
   updateStroke: (id: string, patch: Partial<Stroke>, recordHistory?: boolean) => void;
   updateSelectedStrokes: (patch: Partial<Stroke>, recordHistory?: boolean) => void;
-  removeStroke: (id: string) => void;
+  removeStroke: (id: string, recordHistory?: boolean) => void;
   applyLiveTransform: (
     nodesPatch: Map<string, Partial<CanvasNode>>,
     strokesPatch: Map<string, Partial<Stroke>>,
@@ -231,10 +239,14 @@ interface SlateState {
   duplicateSelected: () => void;
 
   flushSaveNow: () => Promise<boolean>;
+  flushSettingsNow: () => Promise<void>;
 }
 
 const MAX_HISTORY = 50;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let settingsTimer: ReturnType<typeof setTimeout> | null = null;
+let settingsDirty = false;
+let penColorMemory: string | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let pulseTimer: ReturnType<typeof setTimeout> | null = null;
 let viewportAnimFrame: number | null = null;
@@ -367,6 +379,27 @@ export const useSlateStore = create<SlateState>((set, get) => {
     }, Math.max(150, settings.autosaveDebounceMs || 600));
   };
 
+  // A plain text box left empty when editing ends is a stray click, not content: drop it
+  // and the undo steps that only created it, so the board and history stay clean.
+  const pruneEmptyTextNode = (id: string | null) => {
+    if (!id) return;
+    const s = get();
+    const node = s.nodes.find((n) => n.id === id);
+    if (!node || node.type !== 'text' || node.locked || node.hasBackground || (node.text ?? '').trim()) return;
+    const past = [...s.past];
+    const top = past[past.length - 1];
+    const topNode = top?.nodes.find((n) => n.id === id);
+    if (topNode && !(topNode.text ?? '').trim()) past.pop();
+    if (past.length > 0 && !past[past.length - 1].nodes.some((n) => n.id === id)) past.pop();
+    set({
+      nodes: s.nodes.filter((n) => n.id !== id),
+      edges: s.edges.filter((e) => e.fromNode !== id && e.toNode !== id),
+      selectedIds: s.selectedIds.filter((sid) => sid !== id),
+      past,
+    });
+    scheduleSave();
+  };
+
   const showBoard = (activeBoardId: string | null, data: ReturnType<typeof parseBoard>) => {
     boardSession++;
     if (viewportAnimFrame !== null) {
@@ -440,6 +473,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
     minimapOpen: false,
     contextMenu: null,
     toast: null,
+    toastAction: null,
     undoDeleteBoard: null,
     brokenPaths: new Set<string>(),
     pendingExternalReload: false,
@@ -449,6 +483,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
     powerDupOrigin: null,
 
     clipboard: null,
+    clipboardText: null,
     lastCursorWorld: null,
     lastPasteCursor: null,
     pasteCountAtCursor: 0,
@@ -546,8 +581,11 @@ export const useSlateStore = create<SlateState>((set, get) => {
     },
 
     async reloadSettingsFromDisk() {
+      // A local change is still waiting to be written: it is newer than the file.
+      if (settingsDirty) return;
       try {
         const raw = await ipc.loadSettings();
+        if (settingsDirty) return;
         const settings = mergeSettings(raw);
         applyThemeVars(settings);
         set({ settings });
@@ -679,13 +717,12 @@ export const useSlateStore = create<SlateState>((set, get) => {
         if (pinned.length !== (get().settings.pinnedBoards || []).length) {
           get().updateSettings({ pinnedBoards: pinned });
         }
-        set({
-          boards,
-          undoDeleteBoard: { id: boardId, name: targetMeta?.name || boardId },
-          toast: `Deleted "${targetMeta?.name || boardId}"`,
+        set({ boards });
+        get().showToast(`Deleted "${targetMeta?.name || boardId}"`, {
+          label: 'Undo',
+          run: () => void get().restoreDeletedBoard(),
         });
-        if (toastTimer) clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => set({ toast: null, undoDeleteBoard: null }), 6000);
+        set({ undoDeleteBoard: { id: boardId, name: targetMeta?.name || boardId } });
         if (deletedActiveBoard && selection === boardSelection && boards.length > 0) {
           await get().selectBoard(boards[0].id);
         }
@@ -791,9 +828,22 @@ export const useSlateStore = create<SlateState>((set, get) => {
       };
       applyThemeVars(next);
       set({ settings: next });
-      ipc.saveSettings(JSON.stringify(next, null, 2)).catch((err) =>
-        get().showToast(`Settings save failed: ${String(err)}`),
-      );
+      // Sliders fire many changes per second; write the file once they settle.
+      settingsDirty = true;
+      if (settingsTimer) clearTimeout(settingsTimer);
+      settingsTimer = setTimeout(() => void get().flushSettingsNow(), 250);
+    },
+
+    async flushSettingsNow() {
+      if (settingsTimer) clearTimeout(settingsTimer);
+      settingsTimer = null;
+      if (!settingsDirty) return;
+      settingsDirty = false;
+      try {
+        await ipc.saveSettings(JSON.stringify(get().settings, null, 2));
+      } catch (err) {
+        get().showToast(`Settings save failed: ${String(err)}`);
+      }
     },
 
     recordRecentColor(color: string) {
@@ -809,17 +859,32 @@ export const useSlateStore = create<SlateState>((set, get) => {
       get().updateSettings({ keybindings: { ...DEFAULT_KEYBINDINGS } });
     },
 
-    setTool: (tool, locked = false) =>
+    setTool: (tool, locked = false) => {
+      const prev = get();
+      // The highlighter borrows the shared stroke color; give the pen (and new arrows) theirs back after.
+      const colorPatch: Partial<SlateState> = {};
+      if (tool === 'highlighter' && prev.tool !== 'highlighter') {
+        penColorMemory = prev.strokeColor;
+      } else if (tool !== 'highlighter' && prev.tool === 'highlighter' && penColorMemory) {
+        colorPatch.strokeColor = penColorMemory;
+        penColorMemory = null;
+      }
+      const editing = prev.editingNodeId;
       set({
+        ...colorPatch,
         tool,
         toolLocked: locked,
         editingNodeId: null,
         editingEdgeId: null,
         contextMenu: null,
-      }),
+      });
+      pruneEmptyTextNode(editing);
+    },
 
-    setActiveShapeKind: (activeShapeKind, locked = false) =>
-      set({ activeShapeKind, tool: 'shapes', toolLocked: locked }),
+    setActiveShapeKind: (activeShapeKind, locked = false) => {
+      set({ activeShapeKind });
+      get().setTool('shapes', locked);
+    },
 
     setStrokeColor: (strokeColor) => set({ strokeColor }),
     setStrokeWidth: (strokeWidth) => set({ strokeWidth }),
@@ -1041,24 +1106,32 @@ export const useSlateStore = create<SlateState>((set, get) => {
     },
 
     setEditingNodeId: (editingNodeId) => {
-      if (editingNodeId !== get().editingNodeId) editingHasHistory = false;
+      const prevEditing = get().editingNodeId;
+      if (editingNodeId !== prevEditing) editingHasHistory = false;
       set({ editingNodeId, editingEdgeId: null });
+      if (prevEditing !== editingNodeId) pruneEmptyTextNode(prevEditing);
       if (editingNodeId === null && get().pendingExternalReload) {
         void get().reloadActiveBoardFromDisk();
       }
     },
     setEditingEdgeId: (editingEdgeId) => {
+      const prevEditingNode = get().editingNodeId;
       if (editingEdgeId !== get().editingEdgeId) editingHasHistory = false;
       set({ editingEdgeId, editingNodeId: null });
+      pruneEmptyTextNode(prevEditingNode);
       if (editingEdgeId === null && get().pendingExternalReload) {
         void get().reloadActiveBoardFromDisk();
       }
     },
 
-    showToast: (msg: string) => {
-      set({ toast: msg });
+    showToast: (msg: string, action?: ToastAction) => {
+      // A new message replaces any earlier action, so an old Undo never rides along.
+      set({ toast: msg, toastAction: action ?? null, undoDeleteBoard: null });
       if (toastTimer) clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => set({ toast: null }), 3000);
+      toastTimer = setTimeout(
+        () => set({ toast: null, toastAction: null, undoDeleteBoard: null }),
+        action ? 6000 : 3000,
+      );
     },
 
     pushHistory: () => {
@@ -1203,8 +1276,8 @@ export const useSlateStore = create<SlateState>((set, get) => {
       scheduleSave();
     },
 
-    removeStroke: (id) => {
-      get().pushHistory();
+    removeStroke: (id, recordHistory = true) => {
+      if (recordHistory) get().pushHistory();
       set((s) => ({ strokes: s.strokes.filter((st) => st.id !== id) }));
       scheduleSave();
     },
@@ -1323,6 +1396,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
       if (nodes.length === 0 && strokes.length === 0 && edges.length === 0) return false;
       set({
         clipboard: { nodes, edges, strokes },
+        clipboardText: selectionPlainText(nodes, edges) || null,
         lastPasteCursor: null,
         pasteCountAtCursor: 0,
       });
@@ -1733,7 +1807,17 @@ export const useSlateStore = create<SlateState>((set, get) => {
       const deletedNodeIds = new Set(
         nodes.filter((n) => idSet.has(n.id) && !n.locked).map((n) => n.id),
       );
+      const s0 = get();
+      const removedCount =
+        deletedNodeIds.size +
+        s0.edges.filter((e) => idSet.has(e.id) && !e.locked).length +
+        s0.strokes.filter((st) => idSet.has(st.id) && !st.locked).length;
+      if (removedCount === 0) {
+        get().showToast('Locked items cannot be deleted');
+        return;
+      }
       get().pushHistory();
+      const undoMarker = get().past[get().past.length - 1];
       set((s) => ({
         nodes: s.nodes.filter((n) => !deletedNodeIds.has(n.id)),
         edges: s.edges.filter(
@@ -1750,6 +1834,13 @@ export const useSlateStore = create<SlateState>((set, get) => {
         powerDupOrigin: null,
       }));
       scheduleSave();
+      get().showToast(`Deleted ${removedCount} item${removedCount === 1 ? '' : 's'}`, {
+        label: 'Undo',
+        run: () => {
+          const st = get();
+          if (st.past[st.past.length - 1] === undoMarker) st.undo();
+        },
+      });
     },
 
     duplicateSelected: () => {

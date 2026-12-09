@@ -48,6 +48,15 @@
   </tr>
 </table>
 
+## What's new in v11.2 — Comfort & Cleanup Pass
+
+- **Copy goes everywhere:** copying Slate items now puts their real text, links, or paths on the clipboard, so pasting into another app gives you words instead of a placeholder.
+- **Undo right from the toast:** deleting items shows "Deleted 3 items · Undo".
+- **Smarter command palette (`Ctrl+K`):** fuzzy search, recent boards first, and new commands for undo/redo, select all, zoom to selection, copy as PNG, snapping, sidebar, duplicate or rename the board.
+- **Richer right-click menu:** Add Text Here, Select All, Edit Text/Rename, Copy/Paste Style, and Zoom to Selection. The menu now always stays on screen.
+- **Small things that add up:** the window title shows the open board (with a dot while saving), the sidebar shows when each board was last edited, `Esc` cancels a stroke/shape/arrow mid-draw, a pen click leaves a dot, `Shift+Wheel` pans sideways, link cards accept `example.com` without `https://`, and stray empty text boxes clean themselves up.
+- **Fixes:** cropping no longer stretches images, the font-size box accepts typing, every slider drag is one undo step, popovers close when you click away, the highlighter no longer turns your pen and arrows yellow, settings sliders no longer write to disk on every tick, an old Undo button no longer sticks to unrelated messages, and exports never show "Type here..." placeholders.
+
 ## What's new in v11.1 — Native macOS Support & Synced Releases
 
 - **macOS Universal app** (Apple Silicon + Intel) shipped as `Slate_<version>_universal.dmg` alongside the Windows installer on every release.
@@ -120,7 +129,7 @@ Tests:
 
 ```powershell
 npm run build
-node --test tests/geometry.test.ts
+node --test tests/geometry.test.ts tests/board-persistence.test.ts tests/microfeatures.test.ts
 cd src-tauri; cargo test; cargo clippy --all-targets -- -D warnings
 ```
 

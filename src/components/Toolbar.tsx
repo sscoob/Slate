@@ -1,5 +1,5 @@
 import { revealFileLabel } from '../platform.ts';
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignCenterHorizontal,
@@ -114,6 +114,72 @@ export async function measureDataUrl(dataUrl: string): Promise<{ width: number; 
 
 const EMPTY_RECENT_COLORS: string[] = [];
 
+/** Closes a popover when the user clicks anywhere outside it or presses Esc. */
+function useDismiss(open: boolean, ref: React.RefObject<HTMLElement | null>, close: () => void) {
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    if (!open) return;
+    // pointerdown (not mousedown) also fires over disabled buttons.
+    const onDown = (e: PointerEvent) => {
+      if (ref.current && e.target instanceof Node && !ref.current.contains(e.target)) closeRef.current();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeRef.current();
+      }
+    };
+    window.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [open, ref]);
+}
+
+/** Number box that lets you type freely and commits on Enter, blur, or the arrow keys. */
+const FontSizeInput: React.FC<{ value: number; onCommit: (size: number) => void }> = ({ value, onCommit }) => {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = (raw: string) => {
+    const n = Math.round(Number(raw));
+    setDraft(null);
+    if (Number.isFinite(n) && n >= 6 && n !== value) onCommit(Math.min(400, n));
+  };
+  return (
+    <input
+      type="number"
+      min={6}
+      max={400}
+      className="font-size-input"
+      list="slate-font-sizes"
+      title="Font size (px) - type and press Enter"
+      value={draft ?? String(value)}
+      onFocus={(e) => e.currentTarget.select()}
+      onChange={(e) => {
+        const native = e.nativeEvent as InputEvent;
+        // Spinner arrows and datalist picks commit at once; typing waits for Enter/blur.
+        if (!native.inputType || native.inputType === 'insertReplacementText') commit(e.target.value);
+        else setDraft(e.target.value);
+      }}
+      onBlur={(e) => { if (draft !== null) commit(e.currentTarget.value); }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commit(e.currentTarget.value);
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          setDraft(null);
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+};
+
 interface ColorPopoverProps {
   value: string;
   title: string;
@@ -135,6 +201,8 @@ const ColorPopoverButton: React.FC<ColorPopoverProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [hexInput, setHexInput] = useState(value);
+  const anchorRef = useRef<HTMLDivElement | null>(null);
+  useDismiss(open, anchorRef, () => setOpen(false));
 
   const commitHex = (raw: string) => {
     const norm = normalizeHexColor(raw);
@@ -145,7 +213,7 @@ const ColorPopoverButton: React.FC<ColorPopoverProps> = ({
   };
 
   return (
-    <div className="popover-anchor">
+    <div className="popover-anchor" ref={anchorRef}>
       <button
         className={`mini-pill-btn color-hex-trigger ${open ? 'active' : ''}`}
         title={`${title} (Hex & Recent Colors)`}
@@ -265,6 +333,10 @@ export const Toolbar: React.FC = () => {
   const [toolbarNudgeX, setToolbarNudgeX] = useState(0);
   const [toolbarMaxW, setToolbarMaxW] = useState<number | null>(null);
   const toolbarNudgeRef = useRef(0);
+  const shapesAnchorRef = useRef<HTMLDivElement | null>(null);
+  const spacingAnchorRef = useRef<HTMLDivElement | null>(null);
+  useDismiss(shapesOpen, shapesAnchorRef, () => setShapesOpen(false));
+  useDismiss(spacingOpen, spacingAnchorRef, () => setSpacingOpen(false));
 
   const tool = useSlateStore((s) => s.tool);
   const toolLocked = useSlateStore((s) => s.toolLocked);
@@ -318,6 +390,7 @@ export const Toolbar: React.FC = () => {
   const updateEdge = useSlateStore((s) => s.updateEdge);
   const updateSelectedStrokes = useSlateStore((s) => s.updateSelectedStrokes);
   const addNode = useSlateStore((s) => s.addNode);
+  const pushHistory = useSlateStore((s) => s.pushHistory);
   const showToast = useSlateStore((s) => s.showToast);
 
   const kb = settings.keybindings;
@@ -696,7 +769,7 @@ export const Toolbar: React.FC = () => {
               {showKbd && <span className="tool-kbd">{formatCompactKeybind(kb.toolSelect)}</span>}
             </button>
 
-            <div className="popover-anchor">
+            <div className="popover-anchor" ref={shapesAnchorRef}>
               <button
                 ref={(el) => {
                   toolBtnRefs.current.shapes = el;
@@ -946,7 +1019,10 @@ export const Toolbar: React.FC = () => {
                     className={`swatch sm ${strokeColor === c ? 'selected' : ''}`}
                     style={{ background: c }}
                     title={`On This Board: ${c}`}
-                    onClick={() => setStrokeColor(c)}
+                    onClick={() => {
+                      setStrokeColor(c);
+                      recordRecentColor(c);
+                    }}
                   />
                 ))}
               </>
@@ -1024,19 +1100,9 @@ export const Toolbar: React.FC = () => {
               >
                 -
               </button>
-              <input
-                type="number"
-                min={8}
-                className="font-size-input"
-                list="slate-font-sizes"
-                title="Font size (px)"
+              <FontSizeInput
                 value={Math.round(primaryNode.fontSize || 16)}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (Number.isFinite(val) && val >= 8) {
-                    updateTextNode({ fontSize: Math.round(val) }, true);
-                  }
-                }}
+                onCommit={(size) => updateTextNode({ fontSize: size }, true)}
               />
               <datalist id="slate-font-sizes">
                 {FONT_SIZES.map((sz) => (
@@ -1148,21 +1214,21 @@ export const Toolbar: React.FC = () => {
                 <button
                   className={`mini-icon-btn ${primaryNode.verticalAlign === 'top' ? 'active' : ''}`}
                   title="Vertical Align Top"
-                  onClick={() => updateNode(primaryNode.id, { verticalAlign: 'top' }, true)}
+                  onClick={() => updateTextNode({ verticalAlign: 'top' }, true)}
                 >
                   <AlignStartHorizontal size={13} />
                 </button>
                 <button
                   className={`mini-icon-btn ${(primaryNode.verticalAlign || 'middle') === 'middle' ? 'active' : ''}`}
                   title="Vertical Align Middle"
-                  onClick={() => updateNode(primaryNode.id, { verticalAlign: 'middle' }, true)}
+                  onClick={() => updateTextNode({ verticalAlign: 'middle' }, true)}
                 >
                   <AlignCenterHorizontal size={13} />
                 </button>
                 <button
                   className={`mini-icon-btn ${primaryNode.verticalAlign === 'bottom' ? 'active' : ''}`}
                   title="Vertical Align Bottom"
-                  onClick={() => updateNode(primaryNode.id, { verticalAlign: 'bottom' }, true)}
+                  onClick={() => updateTextNode({ verticalAlign: 'bottom' }, true)}
                 >
                   <AlignEndHorizontal size={13} />
                 </button>
@@ -1171,7 +1237,7 @@ export const Toolbar: React.FC = () => {
 
             <div className="divider" />
 
-            <div className="popover-anchor">
+            <div className="popover-anchor" ref={spacingAnchorRef}>
               <button
                 className={`mini-pill-btn ${spacingOpen ? 'active' : ''}`}
                 title="Line Height & Letter Spacing"
@@ -1193,6 +1259,7 @@ export const Toolbar: React.FC = () => {
                   </div>
                   <input
                     type="range"
+                    onPointerDown={pushHistory}
                     min={0.8}
                     max={2.5}
                     step={0.05}
@@ -1210,6 +1277,7 @@ export const Toolbar: React.FC = () => {
                   </div>
                   <input
                     type="range"
+                    onPointerDown={pushHistory}
                     min={-5}
                     max={20}
                     step={0.5}
@@ -1275,6 +1343,7 @@ export const Toolbar: React.FC = () => {
                     ))}
                     <input
                       type="range"
+                    onPointerDown={pushHistory}
                       min={0.15}
                       max={1}
                       step={0.05}
@@ -1369,6 +1438,7 @@ export const Toolbar: React.FC = () => {
             <div className="divider" />
             <input
               type="range"
+                    onPointerDown={pushHistory}
               min={0.15}
               max={1}
               step={0.05}
@@ -1625,6 +1695,7 @@ export const Toolbar: React.FC = () => {
             <span className="sub-label">Radius</span>
             <input
               type="range"
+                    onPointerDown={pushHistory}
               min={0}
               max={48}
               step={2}
@@ -1665,6 +1736,7 @@ export const Toolbar: React.FC = () => {
             <span className="sub-label">Opacity</span>
             <input
               type="range"
+                    onPointerDown={pushHistory}
               min={0.1}
               max={1}
               step={0.05}

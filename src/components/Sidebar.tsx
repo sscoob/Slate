@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Copy, Download, FolderOpen, Pencil, Pin, Plus, Search, Settings, Trash2, X } from 'lucide-react';
+import { formatRelativeTime } from '../geometry';
 import { ipc } from '../ipc';
 import { useSlateStore } from '../store';
 import type { SearchHit } from '../types';
@@ -76,7 +77,8 @@ export const Sidebar: React.FC = () => {
   const commitRename = async (id: string) => {
     const next = renameVal.trim();
     setRenamingId(null);
-    if (next && next !== id) {
+    const current = boards.find((b) => b.id === id)?.name ?? id;
+    if (next && next !== current) {
       await renameActiveBoard(id, next);
     }
   };
@@ -84,7 +86,9 @@ export const Sidebar: React.FC = () => {
   return (
     <aside className="sidebar">
       <div className="sidebar-header">
-        <span className="sidebar-brand">Slate Boards</span>
+        <span className="sidebar-brand">
+          Slate Boards <span className="sidebar-count">{boards.length}</span>
+        </span>
         <div className="sidebar-actions">
           <button
             className="icon-btn"
@@ -110,6 +114,18 @@ export const Sidebar: React.FC = () => {
           placeholder="Search across all boards..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === 'Escape' && query) {
+              e.preventDefault();
+              e.stopPropagation();
+              setQuery('');
+            } else if (e.key === 'Enter' && hits[0]) {
+              e.preventDefault();
+              void selectBoard(hits[0].boardId);
+              setQuery('');
+            }
+          }}
         />
         {query && (
           <button className="clear-search" onClick={() => setQuery('')}>
@@ -184,10 +200,13 @@ export const Sidebar: React.FC = () => {
                       setRenamingId(b.id);
                       setRenameVal(b.name);
                     }}
-                    title="Click to open · Double-click to rename"
+                    title={`Click to open · Double-click to rename${b.updatedAt ? ` · Edited ${formatRelativeTime(b.updatedAt)}` : ''}`}
                   >
                     {isPinned && <Pin size={11} className="pin-indicator" />}
                     <span className="board-row-name">{b.name}</span>
+                    {b.updatedAt > 0 && (
+                      <span className="board-row-time">{formatRelativeTime(b.updatedAt)}</span>
+                    )}
                   </button>
                   <div className="board-row-controls">
                     <button

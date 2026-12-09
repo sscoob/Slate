@@ -41,6 +41,16 @@ function readBlobAsBase64(blob: Blob): Promise<string> {
   });
 }
 
+/** Text placed on the OS clipboard for a Slate copy: the items' readable text, or a marker. */
+function slateClipboardText(): string {
+  return useSlateStore.getState().clipboardText || '__SLATE_V3__';
+}
+
+function isSlateClipboardText(text: string): boolean {
+  const own = useSlateStore.getState().clipboardText;
+  return text === '__SLATE_V3__' || (!!own && text === own.trim());
+}
+
 function isTypingTarget(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
   const tag = el.tagName;
@@ -109,8 +119,9 @@ async function placeLocalPathsAt(
 export const App: React.FC = () => {
   const init = useSlateStore((s) => s.init);
   const toast = useSlateStore((s) => s.toast);
-  const undoDeleteBoard = useSlateStore((s) => s.undoDeleteBoard);
-  const restoreDeletedBoard = useSlateStore((s) => s.restoreDeletedBoard);
+  const toastAction = useSlateStore((s) => s.toastAction);
+  const activeBoardId = useSlateStore((s) => s.activeBoardId);
+  const saveStatus = useSlateStore((s) => s.saveStatus);
   const sidebarOpen = useSlateStore((s) => s.sidebarOpen);
   const zenMode = useSlateStore((s) => s.zenMode);
   const setZenMode = useSlateStore((s) => s.setZenMode);
@@ -171,6 +182,19 @@ export const App: React.FC = () => {
       mounted = false;
     };
   }, [init]);
+
+  // Window / taskbar title shows the open board and a dot while changes are unsaved.
+  useEffect(() => {
+    const title = activeBoardId
+      ? `${saveStatus === 'saved' ? '' : '• '}${activeBoardId} — Slate`
+      : 'Slate';
+    document.title = title;
+    if (!isTauri()) return;
+    const timer = setTimeout(() => {
+      getCurrentWindow().setTitle(title).catch(() => {});
+    }, saveStatus === 'saving' ? 400 : 0);
+    return () => clearTimeout(timer);
+  }, [activeBoardId, saveStatus]);
 
   // Persist window size, position, and maximized state (debounced)
   useEffect(() => {
@@ -282,6 +306,7 @@ export const App: React.FC = () => {
       closing = true;
       try {
         const state = useSlateStore.getState();
+        await state.flushSettingsNow();
         if (await state.flushSaveNow()) {
           await win.destroy();
         } else if (useSlateStore.getState().saveStatus === 'error' && await ask(
@@ -405,14 +430,14 @@ export const App: React.FC = () => {
         }
         case 'copy':
           if (state.copySelection()) {
-            navigator.clipboard?.writeText('__SLATE_V3__').catch(() => {});
-            state.showToast('Copied to Slate clipboard');
+            navigator.clipboard?.writeText(slateClipboardText()).catch(() => {});
+            state.showToast('Copied');
           }
           break;
         case 'cut':
           if (state.cutSelection()) {
-            navigator.clipboard?.writeText('__SLATE_V3__').catch(() => {});
-            state.showToast('Cut to Slate clipboard');
+            navigator.clipboard?.writeText(slateClipboardText()).catch(() => {});
+            state.showToast('Cut');
           }
           break;
         case 'paste':
@@ -745,8 +770,8 @@ export const App: React.FC = () => {
       const copied = event.type === 'cut' ? state.cutSelection() : state.copySelection();
       if (copied) {
         event.preventDefault();
-        event.clipboardData.setData('text/plain', '__SLATE_V3__');
-        state.showToast(event.type === 'cut' ? 'Cut to Slate clipboard' : 'Copied to Slate clipboard');
+        event.clipboardData.setData('text/plain', slateClipboardText());
+        state.showToast(event.type === 'cut' ? 'Cut' : 'Copied');
       }
     };
     window.addEventListener('copy', onClipboard);
@@ -905,7 +930,7 @@ export const App: React.FC = () => {
 
       // 2. Internal Slate clipboard (when latest copy was from Slate, or OS clipboard is empty)
       // Whitespace-only OS text is still an external copy: don't fall back to a stale Slate copy.
-      if (state.clipboard && (!rawText || text === '__SLATE_V3__')) {
+      if (state.clipboard && (!rawText || isSlateClipboardText(text))) {
         state.pasteFromInternalClipboard(cursor);
         return;
       }
@@ -954,7 +979,7 @@ export const App: React.FC = () => {
         }
       } else {
         // Keep first-line indentation (e.g. code); only drop leading blank lines and trailing whitespace.
-        const body = rawText.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
+        const body = rawText.replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd();
         const lines = body.split('\n');
         const longest = Math.max(...lines.map((l) => l.length));
         const width = Math.min(480, Math.max(180, longest * 9 + 24));
@@ -1065,14 +1090,17 @@ export const App: React.FC = () => {
         </div>
       )}
       {toast && (
-        <div className={`toast ${undoDeleteBoard ? 'toast-interactive' : ''}`}>
+        <div className={`toast ${toastAction ? 'toast-interactive' : ''}`} role="status">
           <span>{toast}</span>
-          {undoDeleteBoard && (
+          {toastAction && (
             <button
               className="toast-undo-btn"
-              onClick={() => void restoreDeletedBoard()}
+              onClick={() => {
+                useSlateStore.setState({ toast: null, toastAction: null });
+                toastAction.run();
+              }}
             >
-              Undo
+              {toastAction.label}
             </button>
           )}
         </div>

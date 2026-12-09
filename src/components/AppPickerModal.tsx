@@ -172,7 +172,8 @@ export const AppPickerModal: React.FC = () => {
               <button
                 key={app.path}
                 className={`palette-row ${idx === activeIdx ? 'active' : ''}`}
-                onMouseEnter={() => setActiveIdx(idx)}
+                ref={idx === activeIdx ? (el) => el?.scrollIntoView({ block: 'nearest' }) : undefined}
+                onMouseMove={() => { if (idx !== activeIdx) setActiveIdx(idx); }}
                 onClick={() => void handleSelectApp(app)}
               >
                 <span className="palette-left">

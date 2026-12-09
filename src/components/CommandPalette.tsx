@@ -1,8 +1,20 @@
 import { formatPlatformHint } from '../platform.ts';
+import { formatKeybinding, fuzzyScore } from '../geometry';
+import { copyPngToSystemClipboard } from './ContextMenu';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Copy,
+  Crosshair,
   Download,
   FileText,
+  Lock,
+  Magnet,
+  MousePointer2,
+  PanelLeft,
+  Pencil,
+  Redo2,
+  RotateCcw,
+  Undo2,
   Grid3X3,
   Keyboard,
   LayoutGrid,
@@ -51,6 +63,11 @@ const CommandPaletteInner: React.FC = () => {
   const setExportModalOpen = useSlateStore((s) => s.setExportModalOpen);
   const setSettingsOpen = useSlateStore((s) => s.setSettingsOpen);
   const setShortcutsOpen = useSlateStore((s) => s.setShortcutsOpen);
+  const settings = useSlateStore((s) => s.settings);
+  const sidebarOpen = useSlateStore((s) => s.sidebarOpen);
+  const pastLen = useSlateStore((s) => s.past.length);
+  const futureLen = useSlateStore((s) => s.future.length);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
@@ -93,6 +110,67 @@ const CommandPaletteInner: React.FC = () => {
             },
           ]
         : []),
+      ...(pastLen > 0
+        ? [{
+            id: 'act-undo',
+            group: 'Actions' as const,
+            label: 'Undo',
+            hint: formatKeybinding(settings.keybindings.undo),
+            icon: <Undo2 size={14} />,
+            run: () => { close(); useSlateStore.getState().undo(); },
+          }]
+        : []),
+      ...(futureLen > 0
+        ? [{
+            id: 'act-redo',
+            group: 'Actions' as const,
+            label: 'Redo',
+            hint: formatKeybinding(settings.keybindings.redo),
+            icon: <Redo2 size={14} />,
+            run: () => { close(); useSlateStore.getState().redo(); },
+          }]
+        : []),
+      ...(selectedIds.length > 0
+        ? [
+            {
+              id: 'act-zoom-sel',
+              group: 'Actions' as const,
+              label: 'Zoom to Selection',
+              hint: formatKeybinding(settings.keybindings.zoomFitSelection),
+              icon: <Crosshair size={14} />,
+              run: () => { close(); zoomToFit(true); },
+            },
+            {
+              id: 'act-lock',
+              group: 'Actions' as const,
+              label: 'Lock / Unlock Selection',
+              hint: formatKeybinding(settings.keybindings.toggleLock),
+              icon: <Lock size={14} />,
+              run: () => { close(); useSlateStore.getState().toggleLockSelected(); },
+            },
+            {
+              id: 'act-copy-png-sel',
+              group: 'Actions' as const,
+              label: 'Copy Selection as PNG',
+              icon: <Copy size={14} />,
+              run: () => {
+                close();
+                const { showToast } = useSlateStore.getState();
+                copyPngToSystemClipboard(true)
+                  .then((ok) => showToast(ok ? 'Copied selection as PNG' : 'Nothing to copy'))
+                  .catch((err) => showToast(`Copy PNG failed: ${String(err)}`));
+              },
+            },
+          ]
+        : []),
+      {
+        id: 'act-select-all',
+        group: 'Actions',
+        label: 'Select All',
+        hint: formatKeybinding(settings.keybindings.selectAll),
+        icon: <MousePointer2 size={14} />,
+        run: () => { close(); useSlateStore.getState().selectAllUnlocked(); },
+      },
       {
         id: 'act-fit',
         group: 'Actions',
@@ -102,6 +180,28 @@ const CommandPaletteInner: React.FC = () => {
         run: () => {
           close();
           zoomToFit(false);
+        },
+      },
+      {
+        id: 'act-reset-view',
+        group: 'Actions',
+        label: 'Reset View (100%)',
+        hint: formatKeybinding(settings.keybindings.resetView),
+        icon: <RotateCcw size={14} />,
+        run: () => { close(); useSlateStore.getState().resetViewport(); },
+      },
+      {
+        id: 'act-copy-png-board',
+        group: 'Actions',
+        label: 'Copy Board as PNG',
+        hint: formatKeybinding(settings.keybindings.copyAsPng),
+        icon: <Copy size={14} />,
+        run: () => {
+          close();
+          const { showToast } = useSlateStore.getState();
+          copyPngToSystemClipboard(false)
+            .then((ok) => showToast(ok ? 'Copied board as PNG' : 'Nothing to copy'))
+            .catch((err) => showToast(`Copy PNG failed: ${String(err)}`));
         },
       },
       {
@@ -146,6 +246,48 @@ const CommandPaletteInner: React.FC = () => {
           setMinimapOpen(!minimapOpen);
         },
       },
+      {
+        id: 'act-sidebar',
+        group: 'Actions',
+        label: sidebarOpen ? 'Hide Boards Sidebar' : 'Show Boards Sidebar',
+        hint: formatKeybinding(settings.keybindings.toggleSidebar),
+        icon: <PanelLeft size={14} />,
+        run: () => { close(); useSlateStore.getState().setSidebarOpen(!sidebarOpen); },
+      },
+      {
+        id: 'act-snap-grid',
+        group: 'Actions',
+        label: settings.snapToGrid ? 'Turn Off Snap to Grid' : 'Turn On Snap to Grid',
+        icon: <Magnet size={14} />,
+        run: () => { close(); useSlateStore.getState().updateSettings({ snapToGrid: !settings.snapToGrid }); },
+      },
+      {
+        id: 'act-snap-objects',
+        group: 'Actions',
+        label: settings.snapToObjects ? 'Turn Off Smart Guides' : 'Turn On Smart Guides',
+        icon: <Magnet size={14} />,
+        run: () => { close(); useSlateStore.getState().updateSettings({ snapToObjects: !settings.snapToObjects }); },
+      },
+      ...(activeBoardId
+        ? [
+            {
+              id: 'act-dup-board',
+              group: 'Actions' as const,
+              label: 'Duplicate This Board',
+              icon: <Copy size={14} />,
+              run: () => { close(); void useSlateStore.getState().duplicateBoardById(activeBoardId); },
+            },
+            ...(query.trim() && query.trim() !== activeBoardId
+              ? [{
+                  id: 'act-rename-board',
+                  group: 'Actions' as const,
+                  label: `Rename This Board to "${query.trim()}"`,
+                  icon: <Pencil size={14} />,
+                  run: () => { close(); void useSlateStore.getState().renameActiveBoard(activeBoardId, query.trim()); },
+                }]
+              : []),
+          ]
+        : []),
       {
         id: 'act-settings',
         group: 'Actions',
@@ -200,17 +342,30 @@ const CommandPaletteInner: React.FC = () => {
       });
     }
 
-    const q = query.trim().toLowerCase();
-    if (!q) return list.slice(0, 14);
-    return list
-      .filter(
-        (it) =>
-          it.id === 'act-new-board' ||
-          it.label.toLowerCase().includes(q) ||
-          (it.hint || '').toLowerCase().includes(q) ||
-          it.group.toLowerCase().includes(q),
-      )
-      .slice(0, 14);
+    const q = query.trim();
+    if (!q) {
+      // Empty query: recent other boards first (quick switching), then every command.
+      return [
+        ...list.filter((it) => it.group === 'Boards' && it.hint !== 'Current').slice(0, 5),
+        ...list.filter((it) => it.group === 'Actions' && it.id !== 'act-rename-board'),
+      ];
+    }
+    // Best matches first; "Create"/"Rename" offers stay available at the bottom.
+    const offers = list.filter((it) => it.id === 'act-new-board' || it.id === 'act-rename-board');
+    const ranked = list
+      .filter((it) => !offers.includes(it))
+      .map((it) => ({
+        it,
+        score: Math.max(
+          fuzzyScore(it.label, q),
+          fuzzyScore(it.hint || '', q) - 200,
+          it.group.toLowerCase().startsWith(q.toLowerCase()) ? 50 : -1,
+        ),
+      }))
+      .filter((r) => r.score >= 0)
+      .sort((a, b) => b.score - a.score)
+      .map((r) => r.it);
+    return [...ranked.slice(0, 20), ...offers];
   }, [
     open,
     query,
@@ -225,6 +380,10 @@ const CommandPaletteInner: React.FC = () => {
     createNewBoard,
     tidyUpSelected,
     zoomToFit,
+    settings,
+    sidebarOpen,
+    pastLen,
+    futureLen,
     setExportModalOpen,
     toggleGrid,
     setMinimapOpen,
@@ -273,7 +432,7 @@ const CommandPaletteInner: React.FC = () => {
           <kbd className="palette-esc">Esc</kbd>
         </div>
 
-        <div className="palette-list">
+        <div className="palette-list" ref={listRef}>
           {items.length === 0 ? (
             <div className="sidebar-empty">No matches</div>
           ) : (
@@ -281,7 +440,8 @@ const CommandPaletteInner: React.FC = () => {
               <button
                 key={it.id}
                 className={`palette-row ${idx === activeIdx ? 'active' : ''}`}
-                onMouseEnter={() => setActiveIdx(idx)}
+                ref={idx === activeIdx ? (el) => el?.scrollIntoView({ block: 'nearest' }) : undefined}
+                onMouseMove={() => { if (idx !== activeIdx) setActiveIdx(idx); }}
                 onClick={it.run}
               >
                 <span className="palette-left">

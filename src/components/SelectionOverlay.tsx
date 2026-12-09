@@ -1,7 +1,7 @@
 import { formatPlatformHint } from '../platform.ts';
 import React, { useEffect, useRef, useState } from 'react';
 import { Copy, Lock, MoreHorizontal, Paintbrush, Trash2, Unlock } from 'lucide-react';
-import { computeBoundsForItems, composeCropRect, worldToLocal } from '../geometry';
+import { computeBoundsForItems, composeCropRect, computeCroppedFrame, worldToLocal } from '../geometry';
 import { useSlateStore } from '../store';
 
 interface SelectionOverlayProps {
@@ -50,7 +50,9 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
   }, [croppingNodeId]);
 
   const cropPatch = (rect: typeof cropRect) => {
-    if (resetCrop) return { cropX: 0, cropY: 0, cropWidth: 1, cropHeight: 1 };
+    // Resize the frame with the crop so the kept area is never stretched or squashed.
+    const frame = croppingNode ? computeCroppedFrame(croppingNode, rect, resetCrop) : {};
+    if (resetCrop) return { ...frame, cropX: 0, cropY: 0, cropWidth: 1, cropHeight: 1 };
     const next = composeCropRect(
       {
         x: croppingNode?.cropX,
@@ -61,6 +63,7 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
       rect,
     );
     return {
+      ...frame,
       cropX: Number(next.x.toFixed(4)),
       cropY: Number(next.y.toFixed(4)),
       cropWidth: Number(next.w.toFixed(4)),
@@ -68,17 +71,19 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
     };
   };
 
+  const commitCrop = () => {
+    if (!croppingNode) return;
+    const untouched = !resetCrop && cropRect.x === 0 && cropRect.y === 0 && cropRect.w === 1 && cropRect.h === 1;
+    if (!untouched) updateNode(croppingNode.id, cropPatch(cropRect), true);
+    setCroppingNodeId(null);
+  };
+
   useEffect(() => {
     if (!croppingNode) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        updateNode(
-          croppingNode.id,
-          cropPatch(cropRect),
-          true,
-        );
-        setCroppingNodeId(null);
+        commitCrop();
       } else if (e.key === 'Escape') {
         e.preventDefault();
         setCroppingNodeId(null);
@@ -251,12 +256,7 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
         <div
           className="crop-overlay-backdrop"
           onMouseDown={() => {
-            updateNode(
-              croppingNode.id,
-              cropPatch(cropRect),
-              true,
-            );
-            setCroppingNodeId(null);
+            commitCrop();
           }}
         >
           <div
@@ -304,12 +304,7 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
               <button
                 className="mini-pill-btn active"
                 onClick={() => {
-                  updateNode(
-                    croppingNode.id,
-                    cropPatch(cropRect),
-                    true,
-                  );
-                  setCroppingNodeId(null);
+                  commitCrop();
                 }}
               >
                 Apply

@@ -1,6 +1,6 @@
 import { dataUrlToBlob } from '../imageData';
 import { revealFileLabel } from '../platform.ts';
-import React from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
   AppWindow,
   ArrowDownToLine,
@@ -17,11 +17,15 @@ import {
   Link2,
   Lock,
   Maximize2,
+  MousePointer2,
+  Paintbrush,
   Pencil,
   RotateCcw,
   Scissors,
   Trash2,
+  Type,
   Ungroup,
+  ZoomIn,
 } from 'lucide-react';
 import { ipc } from '../ipc';
 import { exportStageToPngDataUrl, makeId, useSlateStore } from '../store';
@@ -68,6 +72,29 @@ export const ContextMenu: React.FC = () => {
   const fitSectionToContents = useSlateStore((s) => s.fitSectionToContents);
   const addNode = useSlateStore((s) => s.addNode);
   const showToast = useSlateStore((s) => s.showToast);
+  const copiedStyle = useSlateStore((s) => s.copiedStyle);
+  const settings = useSlateStore((s) => s.settings);
+
+  // Keep the whole menu on screen: measure its real size instead of guessing.
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!menu || !el) {
+      setPos(null);
+      return;
+    }
+    // offset* ignores the open animation's transform; the menu is drawn at uiScale.
+    const rect = { width: el.offsetWidth * uiScale, height: el.offsetHeight * uiScale };
+    const margin = 8;
+    const left = menu.x + rect.width > window.innerWidth - margin
+      ? Math.max(margin, menu.x - rect.width)
+      : menu.x;
+    const top = menu.y + rect.height > window.innerHeight - margin
+      ? Math.max(margin, Math.min(menu.y - rect.height, window.innerHeight - margin - rect.height))
+      : menu.y;
+    setPos({ left: Math.max(margin, left), top: Math.max(margin, top) });
+  }, [menu, selectedIds.length, uiScale]);
 
   if (!menu) return null;
 
@@ -163,13 +190,40 @@ export const ContextMenu: React.FC = () => {
     }
   };
 
-  const left = Math.max(8, Math.min(window.innerWidth - 212 * uiScale, menu.x));
-  const top = Math.max(8, Math.min(window.innerHeight - 360 * uiScale, menu.y));
+  const slateText = () => useSlateStore.getState().clipboardText || '__SLATE_V3__';
+  const targetNode = menu.targetId ? nodes.find((n) => n.id === menu.targetId) : undefined;
+  const canEditText = Boolean(
+    targetNode && !targetNode.locked && selectedIds.length === 1 &&
+    (targetNode.type === 'text' || (targetNode.type !== 'line' && ['rect', 'rounded-rect', 'circle', 'triangle', 'diamond', 'pill', 'star', 'callout', 'section', 'file', 'link', 'board'].includes(targetNode.type))),
+  );
+
+  const addTextHere = () => {
+    close();
+    const state = useSlateStore.getState();
+    const id = makeId('text');
+    addNode({
+      id,
+      type: 'text',
+      x: Math.round(menu.worldX),
+      y: Math.round(menu.worldY),
+      width: 240,
+      height: 44,
+      text: '',
+      hasBackground: false,
+      fontSize: 16,
+      fontFamily: 'sans',
+      textColor: settings.defaultTextColor,
+      textAlign: 'left',
+    });
+    state.setSelectedIds([id]);
+    state.setEditingNodeId(id);
+  };
 
   return (
     <div
+      ref={menuRef}
       className="context-menu"
-      style={{ left, top }}
+      style={pos ?? { left: menu.x, top: menu.y, visibility: 'hidden' }}
       onContextMenu={(e) => e.preventDefault()}
     >
       {menu.targetId ? (
@@ -269,14 +323,33 @@ export const ContextMenu: React.FC = () => {
               <div className="menu-sep" />
             </>
           )}
-          <button onClick={() => { if (copySelection()) { navigator.clipboard?.writeText('__SLATE_V3__').catch(() => {}); showToast('Copied'); } close(); }}>
+          {canEditText && targetNode && (
+            <>
+              <button onClick={() => { close(); setEditingNodeId(targetNode.id); }}>
+                <Pencil size={14} /> {['file', 'link', 'board'].includes(targetNode.type) ? 'Rename' : 'Edit Text'}
+              </button>
+              <div className="menu-sep" />
+            </>
+          )}
+          <button onClick={() => { if (copySelection()) { navigator.clipboard?.writeText(slateText()).catch(() => {}); showToast('Copied'); } close(); }}>
             <Copy size={14} /> Copy
           </button>
-          <button onClick={() => { if (cutSelection()) { navigator.clipboard?.writeText('__SLATE_V3__').catch(() => {}); } close(); }}>
+          <button onClick={() => { if (cutSelection()) { navigator.clipboard?.writeText(slateText()).catch(() => {}); showToast('Cut'); } close(); }}>
             <Scissors size={14} /> Cut
           </button>
           <button onClick={() => { duplicateSelected(); close(); }}>
             <Copy size={14} /> Duplicate
+          </button>
+          <button onClick={() => { useSlateStore.getState().copyStyleFromSelection(false); close(); }}>
+            <Paintbrush size={14} /> Copy Style
+          </button>
+          {copiedStyle && (
+            <button onClick={() => { useSlateStore.getState().applyCopiedStyleTo(selectedIds); close(); }}>
+              <Paintbrush size={14} /> Paste Style
+            </button>
+          )}
+          <button onClick={() => { zoomToFit(true); close(); }}>
+            <ZoomIn size={14} /> Zoom to Selection
           </button>
           <div className="menu-sep" />
           {selectedIds.length >= 2 && (
@@ -343,6 +416,9 @@ export const ContextMenu: React.FC = () => {
               <div className="menu-sep" />
             </>
           )}
+          <button onClick={addTextHere}>
+            <Type size={14} /> Add Text Here
+          </button>
           <button onClick={() => void insertImageHere()}>
             <ImagePlus size={14} /> Insert Image
           </button>
@@ -361,6 +437,9 @@ export const ContextMenu: React.FC = () => {
           <div className="menu-sep" />
           <button onClick={() => { setExportModalOpen(true); close(); }}>
             <Download size={14} /> Export...
+          </button>
+          <button onClick={() => { useSlateStore.getState().selectAllUnlocked(); close(); }}>
+            <MousePointer2 size={14} /> Select All
           </button>
           <button onClick={() => { zoomToFit(false); close(); }}>
             <Maximize2 size={14} /> Zoom to Fit

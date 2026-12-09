@@ -223,6 +223,8 @@ test('renaming a board persists its new ID for pinning and next launch', async (
   t.after(() => Reflect.deleteProperty(globalThis, 'document'));
   useSlateStore.setState({ settings: { ...useSlateStore.getState().settings, pinnedBoards: ['Z', 'A'], lastBoardId: 'A' } });
   await useSlateStore.getState().renameActiveBoard('A', 'new');
+  // Settings writes are debounced; flushing is what close/quit does.
+  await useSlateStore.getState().flushSettingsNow();
   assert.equal(useSlateStore.getState().activeBoardId, meta.id);
   assert.equal(JSON.parse(saved).lastBoardId, meta.id);
   assert.deepEqual(JSON.parse(saved).pinnedBoards, ['Z', meta.id]);
@@ -270,4 +272,134 @@ test('cleanup protects current, undo, redo and copied assets', async () => {
   assert.deepEqual(protectedPaths.sort(), [
     'assets/copied.png', 'assets/current.png', 'assets/redo.png', 'assets/undo.png',
   ]);
+});
+
+test('an empty text box is removed when editing ends, along with its creation undo step', () => {
+  ipc.saveBoard = async () => {};
+  const store = useSlateStore.getState();
+  store.addNode({ id: 'stray', type: 'text', x: 0, y: 0, width: 240, height: 44, text: '' });
+  store.setEditingNodeId('stray');
+  store.updateNode('stray', { text: 'a' });
+  store.updateNode('stray', { text: '' });
+  store.setEditingNodeId(null);
+  const s = useSlateStore.getState();
+  assert.equal(s.nodes.length, 0);
+  assert.equal(s.past.length, 0);
+});
+
+test('a text box that had text keeps an undo step back to that text when emptied', () => {
+  ipc.saveBoard = async () => {};
+  useSlateStore.setState({
+    nodes: [{ id: 'note', type: 'text', x: 0, y: 0, width: 120, height: 40, text: 'Keep me' }],
+  });
+  const store = useSlateStore.getState();
+  store.setEditingNodeId('note');
+  store.updateNode('note', { text: '' });
+  store.setEditingNodeId(null);
+  assert.equal(useSlateStore.getState().nodes.length, 0);
+  useSlateStore.getState().undo();
+  assert.equal(useSlateStore.getState().nodes[0]?.text, 'Keep me');
+});
+
+test('text with a background pill or real text is never auto-removed', () => {
+  ipc.saveBoard = async () => {};
+  useSlateStore.setState({
+    nodes: [
+      { id: 'pill', type: 'text', x: 0, y: 0, width: 120, height: 40, text: '', hasBackground: true },
+      { id: 'shape', type: 'rect', x: 0, y: 0, width: 120, height: 40, text: '' },
+    ],
+  });
+  const store = useSlateStore.getState();
+  store.setEditingNodeId('pill');
+  store.setEditingNodeId('shape');
+  store.setEditingNodeId(null);
+  assert.equal(useSlateStore.getState().nodes.length, 2);
+});
+
+test('a new toast drops the previous toast action so Undo never sticks to other messages', () => {
+  const store = useSlateStore.getState();
+  let ran = 0;
+  store.showToast('Deleted "X"', { label: 'Undo', run: () => { ran += 1; } });
+  assert.equal(useSlateStore.getState().toastAction?.label, 'Undo');
+  store.showToast('Copied');
+  assert.equal(useSlateStore.getState().toastAction, null);
+  assert.equal(useSlateStore.getState().undoDeleteBoard, null);
+  assert.equal(ran, 0);
+});
+
+test('deleting items offers an Undo that only reverts that delete', () => {
+  ipc.saveBoard = async () => {};
+  useSlateStore.setState({
+    nodes: [
+      { id: 'a', type: 'rect', x: 0, y: 0, width: 10, height: 10 },
+      { id: 'b', type: 'rect', x: 20, y: 0, width: 10, height: 10, locked: true },
+    ],
+    selectedIds: ['a', 'b'],
+  });
+  useSlateStore.getState().deleteSelected();
+  const s = useSlateStore.getState();
+  assert.equal(s.toast, 'Deleted 1 item');
+  assert.deepEqual(s.nodes.map((n) => n.id), ['b']);
+  s.toastAction?.run();
+  assert.deepEqual(useSlateStore.getState().nodes.map((n) => n.id), ['a', 'b']);
+
+  // Only locked items: nothing is deleted and no empty undo step is added.
+  useSlateStore.setState({ selectedIds: ['b'], past: [] });
+  useSlateStore.getState().deleteSelected();
+  assert.equal(useSlateStore.getState().past.length, 0);
+  assert.equal(useSlateStore.getState().nodes.length, 2);
+});
+
+test('leaving the highlighter gives the pen its own color back', () => {
+  const store = useSlateStore.getState();
+  store.setTool('pen');
+  store.setStrokeColor('#60a5fa');
+  store.setTool('highlighter');
+  useSlateStore.getState().setStrokeColor('#fbbf24');
+  useSlateStore.getState().setTool('pen');
+  assert.equal(useSlateStore.getState().strokeColor, '#60a5fa');
+});
+
+test('erasing several strokes in one drag is a single undo step', () => {
+  ipc.saveBoard = async () => {};
+  const stroke = (id: string) => ({
+    id, tool: 'pen' as const, x: 0, y: 0, width: 10, height: 10, points: [0, 0, 5, 5], color: '#fff', strokeWidth: 2, opacity: 1,
+  });
+  useSlateStore.setState({ strokes: [stroke('s1'), stroke('s2'), stroke('s3')] });
+  const store = useSlateStore.getState();
+  store.removeStroke('s1', true);
+  store.removeStroke('s2', false);
+  store.removeStroke('s3', false);
+  assert.equal(useSlateStore.getState().past.length, 1);
+  useSlateStore.getState().undo();
+  assert.equal(useSlateStore.getState().strokes.length, 3);
+});
+
+test('settings changes are written once after a burst, and a pending write blocks stale reloads', async (t) => {
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    documentElement: { style: { setProperty() {} }, setAttribute() {} },
+  } });
+  t.after(() => Reflect.deleteProperty(globalThis, 'document'));
+  const writes: string[] = [];
+  let loads = 0;
+  ipc.saveSettings = async (raw) => { writes.push(raw); };
+  ipc.loadSettings = async () => { loads += 1; return '{"uiScale": 1}'; };
+  const store = useSlateStore.getState();
+  for (const scale of [1.1, 1.2, 1.3]) store.updateSettings({ uiScale: scale });
+  assert.equal(writes.length, 0);
+  await store.reloadSettingsFromDisk();
+  assert.equal(loads, 0);
+  assert.equal(useSlateStore.getState().settings.uiScale, 1.3);
+  await store.flushSettingsNow();
+  assert.equal(writes.length, 1);
+  assert.equal(JSON.parse(writes[0]).uiScale, 1.3);
+});
+
+test('copying items stores readable text for other apps', () => {
+  useSlateStore.setState({
+    nodes: [{ id: 't', type: 'text', x: 0, y: 0, width: 10, height: 10, text: 'Hello world' }],
+    selectedIds: ['t'],
+  });
+  assert.equal(useSlateStore.getState().copySelection(), true);
+  assert.equal(useSlateStore.getState().clipboardText, 'Hello world');
 });

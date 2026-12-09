@@ -122,7 +122,7 @@ jobs:
         run: npm run typecheck
 
       - name: Run frontend unit tests
-        run: node --test tests/geometry.test.ts tests/board-persistence.test.ts
+        run: node --test tests/geometry.test.ts tests/board-persistence.test.ts tests/microfeatures.test.ts
 
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml

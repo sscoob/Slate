@@ -52,6 +52,9 @@ const GROUPS: { title: string; items: { label: string; action?: ActionId; static
     title: 'Mouse Gestures',
     items: [
       { label: 'Pan canvas', staticKey: 'Left-drag / Space+drag' },
+      { label: 'Pan sideways', staticKey: 'Shift+Wheel' },
+      { label: 'Cancel drawing / shape / arrow', staticKey: 'Esc' },
+      { label: 'Dot with pen', staticKey: 'Click' },
       { label: 'Marquee select', staticKey: 'Right-drag / Shift+drag' },
       { label: 'Straight Pen / Highlighter line', staticKey: 'Shift+Draw' },
       { label: 'Resize from center / No snap', staticKey: 'Alt / Ctrl+Resize' },

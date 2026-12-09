@@ -14,6 +14,7 @@ export const ExportModal: React.FC = () => {
   const [format, setFormat] = useState<'png' | 'svg'>('png');
   const [scope, setScope] = useState<'all' | 'selection'>('all');
   const [transparentBg, setTransparentBg] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   if (!open) return null;
 
@@ -21,8 +22,11 @@ export const ExportModal: React.FC = () => {
   const effectiveScope = scope === 'selection' && hasSelection ? 'selection' : 'all';
 
   const handleExport = async () => {
+    if (busy) return;
+    setBusy(true);
     const s = useSlateStore.getState();
-    const baseName = `${activeBoardId || 'slate'}.${format}`;
+    const scopeSuffix = effectiveScope === 'selection' ? ' (selection)' : '';
+    const baseName = `${activeBoardId || 'slate'}${scopeSuffix}.${format}`;
     try {
       if (format === 'png') {
         const dataUrl = await exportStageToPngDataUrl({
@@ -80,12 +84,23 @@ export const ExportModal: React.FC = () => {
       setExportModalOpen(false);
     } catch (err) {
       showToast(`Export failed: ${String(err)}`);
+    } finally {
+      setBusy(false);
     }
   };
 
   return (
     <div className="modal-backdrop" onClick={() => setExportModalOpen(false)}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal-card"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) {
+            e.preventDefault();
+            void handleExport();
+          }
+        }}
+      >
         <div className="modal-header">
           <span className="sidebar-brand">Export Board</span>
           <button className="icon-btn" onClick={() => setExportModalOpen(false)}>
@@ -143,8 +158,8 @@ export const ExportModal: React.FC = () => {
           <button className="btn-secondary" onClick={() => setExportModalOpen(false)}>
             Cancel
           </button>
-          <button className="btn-primary" onClick={() => void handleExport()}>
-            <Download size={14} /> Export {format.toUpperCase()}
+          <button className="btn-primary" disabled={busy} autoFocus onClick={() => void handleExport()}>
+            <Download size={14} /> {busy ? 'Exporting...' : `Export ${format.toUpperCase()}`}
           </button>
         </div>
       </div>

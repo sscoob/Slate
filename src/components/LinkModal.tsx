@@ -28,8 +28,13 @@ export const LinkModal: React.FC = () => {
     e.preventDefault();
     const [x, y] = getCenter();
     if (tab === 'web') {
-      const cleanUrl = url.trim();
-      if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) return;
+      let cleanUrl = url.trim();
+      // "example.com" means https://example.com; only web links are allowed.
+      if (!/^[a-z][a-z0-9+.-]*:/i.test(cleanUrl)) cleanUrl = `https://${cleanUrl.replace(/^\/+/, '')}`;
+      if (!/^https?:\/\/[^\s/]+\.?[^\s]*$/i.test(cleanUrl) || cleanUrl === 'https://') {
+        useSlateStore.getState().showToast('Enter a web address like example.com');
+        return;
+      }
       addNode({
         id: makeId('link'),
         type: 'link',
@@ -51,7 +56,7 @@ export const LinkModal: React.FC = () => {
         width: 240,
         height: 108,
         boardTarget: chosen,
-        label: label.trim() || chosen,
+        label: label.trim() || otherBoards.find((b) => b.id === chosen)?.name || chosen,
       });
     }
     setUrl('https://');
@@ -96,7 +101,8 @@ export const LinkModal: React.FC = () => {
           <>
             <label className="field-label">URL</label>
             <input
-              type="url"
+              type="text"
+              inputMode="url"
               required
               autoFocus
               value={url}
