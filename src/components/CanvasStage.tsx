@@ -18,6 +18,7 @@ import {
 } from 'react-konva';
 import {
   applyTextCase,
+  formatKeybinding,
   collectSectionSubtree,
   computeAlignmentGuides,
   computeAppCardLayout,
@@ -49,7 +50,7 @@ import {
 import { ipc } from '../ipc';
 import { makeId, registerStageExporter, useSlateStore } from '../store';
 import {
-  FONT_FAMILIES,
+  fontCss,
   isShapeType,
   type AnchorSide,
   type CanvasNode,
@@ -463,6 +464,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   const strokeColor = useSlateStore((s) => s.strokeColor);
   const strokeWidth = useSlateStore((s) => s.strokeWidth);
   const selectedIds = useSlateStore((s) => s.selectedIds);
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const editingNodeId = useSlateStore((s) => s.editingNodeId);
   const editingEdgeId = useSlateStore((s) => s.editingEdgeId);
   const pulseNodeId = useSlateStore((s) => s.pulseNodeId);
@@ -1239,6 +1241,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     if (draggingEndpoint) {
       setDraggingEndpoint(null);
       setActiveSnapAnchor(null);
+      useSlateStore.getState().discardHistoryIfUnchanged();
       return;
     }
     if (erasingRef.current) {
@@ -1850,7 +1853,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         <Layer>
           {/* Highlighter strokes behind cards/text so text stays crisp */}
           {visibleHighlighterStrokes.map((st) => {
-            const isSelected = !exportImages && selectedIds.includes(st.id);
+            const isSelected = !exportImages && selectedSet.has(st.id);
             const isHovered = hoveredStrokeId === st.id && tool === 'select';
             const hitW = Math.max(st.strokeWidth + 14, 18) / viewport.scale;
             return (
@@ -1910,7 +1913,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
 
           {/* Nodes (viewport-culled) */}
           {visibleItems.nodes.map((node) => {
-            const isSelected = !exportImages && selectedIds.includes(node.id);
+            const isSelected = !exportImages && selectedSet.has(node.id);
             const isEditing = editingNodeId === node.id;
             const draggable =
               tool === 'select' && !spacePressed && !isEditing && !node.locked;
@@ -1943,7 +1946,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                 onContextMenu={(e) => openObjectContextMenu(e, node.id)}
                 onDblClick={(e) => {
                   e.cancelBubble = true;
-                  if (node.locked) return;
+                  if (node.locked) {
+                    const st = useSlateStore.getState();
+                    st.showToast(`Locked. Press ${formatKeybinding(st.settings.keybindings.toggleLock)} to unlock`);
+                    return;
+                  }
                   // Drill into grouped child on double-click without ungrouping
                   if (node.groupId && selectedIds.length > 1) {
                     setSelectedIds([node.id]);
@@ -1977,7 +1984,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
               >
                 {/* Plain Text (or optional background pill) + Canva Hover Outline */}
                 {node.type === 'text' && (() => {
-                  const fontSpec = FONT_FAMILIES[node.fontFamily || 'sans'].css;
+                  const fontSpec = fontCss(node.fontFamily);
                   const fontStyleStr =
                     `${node.fontWeight === 'bold' ? 'bold ' : ''}${node.fontStyle === 'italic' ? 'italic' : ''}`.trim() ||
                     'normal';
@@ -2474,7 +2481,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
           {visibleItems.edges.map((edge) => {
             const geom = computeEdgeGeometry(edge, nodeMap);
             if (!geom) return null;
-            const isSelected = !exportImages && selectedIds.includes(edge.id);
+            const isSelected = !exportImages && selectedSet.has(edge.id);
             const col = isSelected ? settings.accentColor : edge.color || '#94a3b8';
             const sw = edge.strokeWidth ?? 2.5;
             const dash = edge.strokeStyle === 'dashed' ? [8, 6] : undefined;
@@ -2676,7 +2683,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
 
           {/* Freehand Pen Strokes (Viewport-Culled + Normalized Group + Generous Hitbox) */}
           {visiblePenStrokes.map((st) => {
-            const isSelected = !exportImages && selectedIds.includes(st.id);
+            const isSelected = !exportImages && selectedSet.has(st.id);
             const isHovered = hoveredStrokeId === st.id && tool === 'select';
             const hitW = Math.max(st.strokeWidth + 14, 18) / viewport.scale;
             return (
@@ -3043,7 +3050,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
               applyTextCase(val, editingNode.textCase),
               editingNode.width,
               editingNode.fontSize || 16,
-              FONT_FAMILIES[editingNode.fontFamily || 'sans'].css,
+              fontCss(editingNode.fontFamily),
               editingNode.lineHeight || 1.4,
               editingNode.letterSpacing || 0,
               Boolean(editingNode.hasBackground),
@@ -3190,7 +3197,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                   : editingNode.textCase === 'title'
                     ? 'capitalize'
                     : 'none',
-              fontFamily: FONT_FAMILIES[editingNode.fontFamily || 'sans'].css,
+              fontFamily: fontCss(editingNode.fontFamily),
               fontWeight: isSection || isLabelOnly ? 'bold' : editingNode.fontWeight || 'normal',
               fontStyle: editingNode.fontStyle || 'normal',
               textDecoration: editingNode.textDecoration || 'none',

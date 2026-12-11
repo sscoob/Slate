@@ -11,6 +11,7 @@ import {
   getNextCycleSelectionId,
   matchNodesSize,
   normalizeHexColor,
+  normalizeNode,
   normalizeStroke,
   selectionPlainText,
   swapEdgeEndpoints,
@@ -137,6 +138,8 @@ interface SlateState {
   selectBoard: (boardId: string) => Promise<void>;
   captureBoardTarget: () => () => boolean;
   createNewBoard: (name?: string) => Promise<void>;
+  /** Jump back to the board that was open before this one (toggle between two boards). */
+  selectPreviousBoard: () => Promise<void>;
   renameActiveBoard: (boardId: string, newName: string) => Promise<void>;
   deleteBoardById: (boardId: string) => Promise<void>;
   restoreDeletedBoard: () => Promise<void>;
@@ -193,10 +196,16 @@ interface SlateState {
   showToast: (msg: string, action?: ToastAction) => void;
 
   pushHistory: () => void;
+  /** Drop the undo step from the last pushHistory() if nothing changed since (and restore redo). */
+  discardHistoryIfUnchanged: () => void;
+  /** Undo everything since the last pushHistory() without leaving a redo step (Esc mid-gesture). */
+  cancelHistoryGesture: () => void;
   undo: () => void;
   redo: () => void;
 
   addNode: (node: CanvasNode) => void;
+  /** Add several nodes as a single undo step. */
+  addNodes: (nodes: CanvasNode[]) => void;
   updateNode: (id: string, patch: Partial<CanvasNode>, recordHistory?: boolean) => void;
   updateNodes: (patches: ReadonlyMap<string, Partial<CanvasNode>>, recordHistory?: boolean) => void;
   addEdge: (edge: CanvasEdge) => void;
@@ -247,13 +256,23 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let settingsTimer: ReturnType<typeof setTimeout> | null = null;
 let settingsDirty = false;
 let penColorMemory: string | null = null;
+let lastPush: { snap: Snapshot; future: Snapshot[] } | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let pulseTimer: ReturnType<typeof setTimeout> | null = null;
 let viewportAnimFrame: number | null = null;
+// Where the running glide will land, so repeated zoom presses build on each other.
+let viewportAnimTarget: Viewport | null = null;
 let lastNudgeTime = 0;
 
 function isSaveConflict(err: unknown): boolean {
   return /\bCONFLICT\b/.test(String(err));
+}
+
+/** "Copied 3 items" style toast text from what is on Slate's clipboard. */
+export function clipboardToast(verb: 'Copied' | 'Cut'): string {
+  const c = useSlateStore.getState().clipboard;
+  const n = c ? c.nodes.length + c.edges.length + c.strokes.length : 0;
+  return n > 0 ? `${verb} ${n} item${n === 1 ? '' : 's'}` : verb;
 }
 
 export function makeId(prefix = 'id'): string {
@@ -310,7 +329,7 @@ function parseBoard(raw: string): {
   const { strokes = [], viewport, ...slateFields } = slate ?? {};
   return {
     boardDocument: { ...documentFields, slate: slateFields },
-    nodes,
+    nodes: nodes.map(normalizeNode),
     edges,
     strokes: strokes.map(normalizeStroke),
     viewport:
@@ -362,6 +381,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
   let externalReload = 0;
   let boardSession = 0;
   let editingHasHistory = false;
+  let previousBoardId: string | null = null;
 
   const clearSaveTimer = () => {
     if (saveTimer) clearTimeout(saveTimer);
@@ -405,6 +425,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
     if (viewportAnimFrame !== null) {
       cancelAnimationFrame(viewportAnimFrame);
       viewportAnimFrame = null;
+      viewportAnimTarget = null;
     }
     clearSaveTimer();
     externalReload++;
@@ -602,7 +623,9 @@ export const useSlateStore = create<SlateState>((set, get) => {
         const data = parseBoard(raw);
         if (request !== boardSelection || !await get().flushSaveNow()) return;
         if (request !== boardSelection) return;
+        const leaving = get().activeBoardId;
         showBoard(boardId, data);
+        if (leaving && leaving !== boardId) previousBoardId = leaving;
         if (get().settings.lastBoardId !== boardId) {
           get().updateSettings({ lastBoardId: boardId });
         }
@@ -610,6 +633,15 @@ export const useSlateStore = create<SlateState>((set, get) => {
       } catch (err) {
         if (request === boardSelection) get().showToast(`Could not open board: ${String(err)}`);
       }
+    },
+
+    async selectPreviousBoard() {
+      const target = previousBoardId;
+      if (!target || !get().boards.some((b) => b.id === target)) {
+        get().showToast('No previous board yet');
+        return;
+      }
+      await get().selectBoard(target);
     },
 
     captureBoardTarget() {
@@ -636,6 +668,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
       try {
         const renamed = await ipc.renameBoard(boardId, newName.trim());
         const idChanged = renamed.id !== boardId;
+        if (idChanged && previousBoardId === boardId) previousBoardId = renamed.id;
         let activeLinksPatched = false;
         let otherLinksPatched = false;
 
@@ -927,6 +960,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
       if (viewportAnimFrame !== null) {
         cancelAnimationFrame(viewportAnimFrame);
         viewportAnimFrame = null;
+        viewportAnimTarget = null;
       }
       set({ viewport });
       scheduleSave();
@@ -936,7 +970,9 @@ export const useSlateStore = create<SlateState>((set, get) => {
       if (viewportAnimFrame !== null) {
         cancelAnimationFrame(viewportAnimFrame);
         viewportAnimFrame = null;
+        viewportAnimTarget = null;
       }
+      viewportAnimTarget = target;
       const start = { ...get().viewport };
       const t0 = performance.now();
       // Longer glide for longer trips, eased out (quint) for a soft landing.
@@ -956,6 +992,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
           viewportAnimFrame = requestAnimationFrame(step);
         } else {
           viewportAnimFrame = null;
+          viewportAnimTarget = null;
           scheduleSave();
         }
       };
@@ -966,6 +1003,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
       if (viewportAnimFrame !== null) {
         cancelAnimationFrame(viewportAnimFrame);
         viewportAnimFrame = null;
+        viewportAnimTarget = null;
       }
       let velX = vx;
       let velY = vy;
@@ -992,16 +1030,20 @@ export const useSlateStore = create<SlateState>((set, get) => {
       if (viewportAnimFrame !== null) {
         cancelAnimationFrame(viewportAnimFrame);
         viewportAnimFrame = null;
+        viewportAnimTarget = null;
         scheduleSave();
       }
     },
 
     resetViewport: () => {
-      get().animateViewportTo({ x: 0, y: 0, scale: 1 });
+      // First press: 100% zoom without losing your place. Already at 100%: go home.
+      const vp = viewportAnimTarget ?? get().viewport;
+      if (Math.abs(vp.scale - 1) > 0.001) get().zoomBy(1 / vp.scale);
+      else get().animateViewportTo({ x: 0, y: 0, scale: 1 });
     },
 
     zoomBy: (factor, center) => {
-      const vp = get().viewport;
+      const vp = viewportAnimTarget ?? get().viewport;
       const newScale = Math.min(5, Math.max(0.1, vp.scale * factor));
       const cx = center ? center.x : window.innerWidth / 2;
       const cy = center ? center.y : window.innerHeight / 2;
@@ -1137,8 +1179,36 @@ export const useSlateStore = create<SlateState>((set, get) => {
     pushHistory: () => {
       const s = get();
       const snap = cloneSnapshot(s);
+      lastPush = { snap, future: s.future };
       const past = [...s.past.slice(-(MAX_HISTORY - 1)), snap];
       set({ past, future: [] });
+    },
+
+    cancelHistoryGesture: () => {
+      const s = get();
+      const top = s.past[s.past.length - 1];
+      const pushed = lastPush;
+      lastPush = null;
+      if (!pushed || !top || top !== pushed.snap) return;
+      set({
+        nodes: top.nodes,
+        edges: top.edges,
+        strokes: top.strokes,
+        past: s.past.slice(0, -1),
+        future: pushed.future,
+      });
+      scheduleSave();
+    },
+
+    discardHistoryIfUnchanged: () => {
+      const s = get();
+      const top = s.past[s.past.length - 1];
+      const pushed = lastPush;
+      lastPush = null;
+      if (!pushed || !top || top !== pushed.snap) return;
+      const same = <T,>(a: T[], b: T[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+      if (!same(top.nodes, s.nodes) || !same(top.edges, s.edges) || !same(top.strokes, s.strokes)) return;
+      set({ past: s.past.slice(0, -1), future: pushed.future });
     },
 
     undo: () => {
@@ -1181,11 +1251,15 @@ export const useSlateStore = create<SlateState>((set, get) => {
       scheduleSave();
     },
 
-    addNode: (node) => {
+    addNode: (node) => get().addNodes([node]),
+
+    addNodes: (added) => {
+      if (added.length === 0) return;
       get().pushHistory();
-      set((s) => ({
-        nodes: node.type === 'section' ? [node, ...s.nodes] : [...s.nodes, node],
-      }));
+      // Sections sit underneath everything else so they never cover their contents.
+      const sections = added.filter((n) => n.type === 'section');
+      const rest = added.filter((n) => n.type !== 'section');
+      set((s) => ({ nodes: [...sections, ...s.nodes, ...rest] }));
       scheduleSave();
     },
 

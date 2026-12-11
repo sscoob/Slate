@@ -48,6 +48,17 @@
   </tr>
 </table>
 
+## What's new in v11.3 — Steady Hands Pass
+
+- **New board in one key:** `Ctrl+N` makes a new board, and `Ctrl+E` jumps back to the board you were just on (press again to bounce back).
+- **Esc takes it back:** pressing Esc mid-resize or mid-rotate puts the item exactly where it was.
+- **Zoom keeps your place:** `Ctrl+0` (or clicking the zoom %) goes to 100% around what you're looking at; press it again to go home. Quick zoom presses now stack instead of getting lost.
+- **Inserts land ready to move:** inserted images, files and folders fan out, come in selected, and undo in one step, whether you use the toolbar, a shortcut or the right-click menu.
+- **Images never stretch on insert:** tall screenshots fit the screen and thin banners keep their shape.
+- **Clearer feedback:** copy says "Copied 3 items", and double-clicking a locked item tells you how to unlock it.
+- **Honest cheat sheet:** the shortcuts sheet is wide enough to read and always shows your own key bindings.
+- **Fixes:** clicking a resize handle no longer wipes your redo history, sliders only add an undo step when they change something, boards with unknown fonts or bad numbers open instead of crashing, and JSON Canvas groups show up as sections.
+
 ## What's new in v11.2 — Comfort & Cleanup Pass
 
 - **Copy goes everywhere:** copying Slate items now puts their real text, links, or paths on the clipboard, so pasting into another app gives you words instead of a placeholder.

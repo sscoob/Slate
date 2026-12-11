@@ -3,6 +3,7 @@ import { formatKeybinding, fuzzyScore } from '../geometry';
 import { copyPngToSystemClipboard } from './ContextMenu';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   Copy,
   Crosshair,
   Download,
@@ -89,10 +90,22 @@ const CommandPaletteInner: React.FC = () => {
         id: 'act-new-board',
         group: 'Actions',
         label: query.trim() ? `Create Board "${query.trim()}"` : 'Create New Board',
+        hint: formatKeybinding(settings.keybindings.newBoard),
         icon: <Plus size={14} />,
         run: () => {
           close();
           void createNewBoard(query.trim() || 'Untitled Board');
+        },
+      },
+      {
+        id: 'act-prev-board',
+        group: 'Actions',
+        label: 'Jump to Previous Board',
+        hint: formatKeybinding(settings.keybindings.previousBoard),
+        icon: <ArrowLeftRight size={14} />,
+        run: () => {
+          close();
+          void useSlateStore.getState().selectPreviousBoard();
         },
       },
       ...(selectedIds.length >= 2
@@ -185,7 +198,7 @@ const CommandPaletteInner: React.FC = () => {
       {
         id: 'act-reset-view',
         group: 'Actions',
-        label: 'Reset View (100%)',
+        label: 'Zoom to 100% (again to recenter)',
         hint: formatKeybinding(settings.keybindings.resetView),
         icon: <RotateCcw size={14} />,
         run: () => { close(); useSlateStore.getState().resetViewport(); },

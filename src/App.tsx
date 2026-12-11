@@ -13,10 +13,11 @@ import { ContextMenu, copyPngToSystemClipboard } from './components/ContextMenu'
 import { FindBar } from './components/FindBar';
 import { MiniMap } from './components/MiniMap';
 import { Sidebar } from './components/Sidebar';
-import { measureDataUrl, Toolbar } from './components/Toolbar';
+import { Toolbar } from './components/Toolbar';
+import { fileNodeAt, insertFilesAt, insertFolderAt, insertImagesAt, measureDataUrl } from './insertActions';
 import { computeFanOutPositions, normalizeKeyEvent } from './geometry';
 import { ipc } from './ipc';
-import { makeId, useSlateStore } from './store';
+import { clipboardToast, makeId, useSlateStore } from './store';
 import type { ActionId } from './types';
 
 const ExportModal = lazy(() =>
@@ -57,6 +58,13 @@ function isTypingTarget(el: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
 }
 
+/** A dialog, palette or crop session owns the keyboard and clipboard right now. */
+function anyModalOpen(): boolean {
+  const s = useSlateStore.getState();
+  return s.settingsOpen || s.linkModalOpen || s.appPickerOpen || s.exportModalOpen ||
+    s.commandPaletteOpen || s.shortcutsOpen || !!s.croppingNodeId;
+}
+
 async function placeLocalPathsAt(
   paths: string[], wx: number, wy: number,
   isCurrentBoard = useSlateStore.getState().captureBoardTarget(),
@@ -94,20 +102,9 @@ async function placeLocalPathsAt(
         const cleanName = info.name.replace(/\.(exe|lnk|bat|cmd|url|app)$/i, '');
         await spawnAppNodeAt(cleanName || info.name, info.path, pos.x + 54, pos.y + 62);
       } else {
-        const id = makeId('file');
-        state.addNode({
-          id,
-          type: 'file',
-          x: pos.x,
-          y: pos.y,
-          width: 280,
-          height: 122,
-          file: info.path,
-          label: info.name,
-          isDir: info.isDir,
-          extension: info.extension,
-          color: '#171c26',
-        });
+        const fileNode = fileNodeAt(pos, info);
+        const id = fileNode.id;
+        state.addNode(fileNode);
         if (i === 0) state.pulseNode(id);
       }
     } catch (err) {
@@ -361,69 +358,21 @@ export const App: React.FC = () => {
         case 'toolArrow':
           state.setTool('arrow');
           break;
-        case 'insertImage': {
-          const isCurrentBoard = state.captureBoardTarget();
-          const assets = await ipc.pickImageFiles();
-          for (let i = 0; i < assets.length; i++) {
-            if (!isCurrentBoard()) return;
-            const dataUrl = await ipc.readImageDataUrl(assets[i].relativePath);
-            const dims = await measureDataUrl(dataUrl);
-            if (!isCurrentBoard()) return;
-            state.addNode({
-              id: makeId('img'),
-              type: 'image',
-              x: Math.round(cx - dims.width / 2 + i * 24),
-              y: Math.round(cy - dims.height / 2 + i * 24),
-              width: dims.width,
-              height: dims.height,
-              file: assets[i].relativePath,
-              sourcePath: assets[i].sourcePath,
-              label: assets[i].name,
-            });
-          }
+        case 'newBoard':
+          await state.createNewBoard();
           break;
-        }
-        case 'insertFile': {
-          const isCurrentBoard = state.captureBoardTarget();
-          const infos = await ipc.pickLocalFiles();
-          if (!isCurrentBoard()) return;
-          for (let i = 0; i < infos.length; i++) {
-            state.addNode({
-              id: makeId('file'),
-              type: 'file',
-              x: Math.round(cx - 140 + i * 24),
-              y: Math.round(cy - 60 + i * 24),
-              width: 280,
-              height: 122,
-              file: infos[i].path,
-              label: infos[i].name,
-              isDir: infos[i].isDir,
-              extension: infos[i].extension,
-              color: '#171c26',
-            });
-          }
+        case 'previousBoard':
+          await state.selectPreviousBoard();
           break;
-        }
-        case 'insertFolder': {
-          const isCurrentBoard = state.captureBoardTarget();
-          const info = await ipc.pickLocalFolder();
-          if (info && isCurrentBoard()) {
-            state.addNode({
-              id: makeId('file'),
-              type: 'file',
-              x: Math.round(cx - 140),
-              y: Math.round(cy - 60),
-              width: 280,
-              height: 122,
-              file: info.path,
-              label: info.name,
-              isDir: true,
-              extension: '',
-              color: '#171c26',
-            });
-          }
+        case 'insertImage':
+          await insertImagesAt({ x: cx, y: cy });
           break;
-        }
+        case 'insertFile':
+          await insertFilesAt({ x: cx, y: cy });
+          break;
+        case 'insertFolder':
+          await insertFolderAt({ x: cx, y: cy });
+          break;
         case 'insertApp': {
           state.setAppPickerOpen(true);
           break;
@@ -431,13 +380,13 @@ export const App: React.FC = () => {
         case 'copy':
           if (state.copySelection()) {
             navigator.clipboard?.writeText(slateClipboardText()).catch(() => {});
-            state.showToast('Copied');
+            state.showToast(clipboardToast('Copied'));
           }
           break;
         case 'cut':
           if (state.cutSelection()) {
             navigator.clipboard?.writeText(slateClipboardText()).catch(() => {});
-            state.showToast('Cut');
+            state.showToast(clipboardToast('Cut'));
           }
           break;
         case 'paste':
@@ -758,20 +707,15 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const modalOpen = () => {
-      const s = useSlateStore.getState();
-      return s.settingsOpen || s.linkModalOpen || s.appPickerOpen || s.exportModalOpen ||
-        s.commandPaletteOpen || s.shortcutsOpen || !!s.croppingNodeId;
-    };
     const onClipboard = (event: ClipboardEvent) => {
-      if (event.defaultPrevented || isTypingTarget(event.target) || modalOpen() ||
+      if (event.defaultPrevented || isTypingTarget(event.target) || anyModalOpen() ||
           window.getSelection()?.toString() || !event.clipboardData) return;
       const state = useSlateStore.getState();
       const copied = event.type === 'cut' ? state.cutSelection() : state.copySelection();
       if (copied) {
         event.preventDefault();
         event.clipboardData.setData('text/plain', slateClipboardText());
-        state.showToast(event.type === 'cut' ? 'Cut' : 'Copied');
+        state.showToast(clipboardToast(event.type === 'cut' ? 'Cut' : 'Copied'));
       }
     };
     window.addEventListener('copy', onClipboard);
@@ -792,7 +736,7 @@ export const App: React.FC = () => {
           else document.execCommand(payload);
           return;
         }
-        if (modalOpen()) return;
+        if (anyModalOpen()) return;
         const state = useSlateStore.getState();
         if (payload === 'openSettings') state.setSettingsOpen(true);
         else if (payload === 'selectAll') state.selectAllUnlocked();
@@ -818,16 +762,7 @@ export const App: React.FC = () => {
       const state = useSlateStore.getState();
       const isCurrentBoard = state.captureBoardTarget();
       if (!isCurrentBoard()) return;
-      if (
-        state.settingsOpen ||
-        state.linkModalOpen ||
-        state.appPickerOpen ||
-        state.exportModalOpen ||
-        state.commandPaletteOpen ||
-        state.shortcutsOpen
-      ) {
-        return;
-      }
+      if (anyModalOpen()) return;
 
       // CRITICAL: Snapshot e.clipboardData SYNCHRONOUSLY before any `await`!
       // Chromium/WebView2 clears DataTransfer items as soon as the event handler yields.

@@ -59,7 +59,6 @@ import {
 } from 'lucide-react';
 import {
   applyTextCase,
-  computeFanOutPositions,
   cycleListFormat,
   extractDocumentColors,
   formatCompactKeybind,
@@ -68,10 +67,12 @@ import {
   normalizeHexColor,
 } from '../geometry';
 import { ipc } from '../ipc';
-import { makeId, useSlateStore } from '../store';
+import { insertFilesAt, insertFolderAt, insertImagesAt } from '../insertActions';
+import { useSlateStore } from '../store';
 import {
   FILL_COLORS,
   FONT_FAMILIES,
+  fontCss,
   FONT_SIZES,
   isShapeType,
   STROKE_COLORS,
@@ -95,22 +96,6 @@ const SHAPE_OPTIONS: { kind: ShapeKind; label: string; icon: React.ReactNode }[]
   { kind: 'line', label: 'Line', icon: <Slash size={15} /> },
   { kind: 'section', label: 'Section Frame', icon: <Frame size={15} /> },
 ];
-
-export async function measureDataUrl(dataUrl: string): Promise<{ width: number; height: number }> {
-  return new Promise((resolve) => {
-    const img = new window.Image();
-    img.onload = () => {
-      const maxW = 460;
-      const scale = img.naturalWidth > maxW ? maxW / img.naturalWidth : 1;
-      resolve({
-        width: Math.max(80, Math.round(img.naturalWidth * scale)),
-        height: Math.max(60, Math.round(img.naturalHeight * scale)),
-      });
-    };
-    img.onerror = () => resolve({ width: 320, height: 220 });
-    img.src = dataUrl;
-  });
-}
 
 const EMPTY_RECENT_COLORS: string[] = [];
 
@@ -348,6 +333,7 @@ export const Toolbar: React.FC = () => {
   const edges = useSlateStore((s) => s.edges);
   const strokes = useSlateStore((s) => s.strokes);
   const selectedIds = useSlateStore((s) => s.selectedIds);
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const minimapOpen = useSlateStore((s) => s.minimapOpen);
   const editingNodeId = useSlateStore((s) => s.editingNodeId);
   const pastLen = useSlateStore((s) => s.past.length);
@@ -389,8 +375,17 @@ export const Toolbar: React.FC = () => {
   const updateNodes = useSlateStore((s) => s.updateNodes);
   const updateEdge = useSlateStore((s) => s.updateEdge);
   const updateSelectedStrokes = useSlateStore((s) => s.updateSelectedStrokes);
-  const addNode = useSlateStore((s) => s.addNode);
   const pushHistory = useSlateStore((s) => s.pushHistory);
+  // Sliders record one undo step per gesture, and only once the value actually changes.
+  const sliderArmedRef = useRef(false);
+  const armSlider = () => {
+    sliderArmedRef.current = true;
+  };
+  const sliderHistory = () => {
+    if (!sliderArmedRef.current) return;
+    sliderArmedRef.current = false;
+    pushHistory();
+  };
   const showToast = useSlateStore((s) => s.showToast);
 
   const kb = settings.keybindings;
@@ -509,106 +504,12 @@ export const Toolbar: React.FC = () => {
     return () => window.removeEventListener('resize', computeNudge);
   }, [settings.uiScale, sidebarOpen, showKbd, selectedIds.length, activeBoardId, kb]);
 
-  const getCenterWorld = (): [number, number] => {
-    const vp = useSlateStore.getState().viewport;
-    return [
-      (window.innerWidth / 2 - vp.x) / vp.scale,
-      (window.innerHeight / 2 - vp.y) / vp.scale,
-    ];
-  };
+  const handleInsertImages = () => insertImagesAt();
+  const handleInsertFiles = () => insertFilesAt();
+  const handleInsertFolder = () => insertFolderAt();
 
-  const handleInsertImages = async () => {
-    const isCurrentBoard = useSlateStore.getState().captureBoardTarget();
-    try {
-      const assets = await ipc.pickImageFiles();
-      if (assets.length === 0 || !isCurrentBoard()) return;
-      const [cx, cy] = getCenterWorld();
-      const loaded = await Promise.all(
-        assets.map(async (a) => {
-          const dataUrl = await ipc.readImageDataUrl(a.relativePath);
-          const dims = await measureDataUrl(dataUrl);
-          return { a, dims };
-        }),
-      );
-      if (!isCurrentBoard()) return;
-      const maxW = Math.max(...loaded.map((l) => l.dims.width));
-      const maxH = Math.max(...loaded.map((l) => l.dims.height));
-      const positions = computeFanOutPositions(loaded.length, { x: cx, y: cy }, maxW, maxH, 24);
-      loaded.forEach(({ a, dims }, i) => {
-        const id = makeId('img');
-        addNode({
-          id,
-          type: 'image',
-          x: positions[i].x,
-          y: positions[i].y,
-          width: dims.width,
-          height: dims.height,
-          file: a.relativePath,
-          sourcePath: a.sourcePath,
-          label: a.name,
-        });
-        if (i === 0) pulseNode(id);
-      });
-    } catch (err) {
-      showToast(`Insert image failed: ${String(err)}`);
-    }
-  };
-
-  const handleInsertFiles = async () => {
-    const isCurrentBoard = useSlateStore.getState().captureBoardTarget();
-    try {
-      const infos = await ipc.pickLocalFiles();
-      if (infos.length === 0 || !isCurrentBoard()) return;
-      const [cx, cy] = getCenterWorld();
-      const positions = computeFanOutPositions(infos.length, { x: cx, y: cy }, 280, 122, 24);
-      infos.forEach((info, i) => {
-        const id = makeId('file');
-        addNode({
-          id,
-          type: 'file',
-          x: positions[i].x,
-          y: positions[i].y,
-          width: 280,
-          height: 122,
-          file: info.path,
-          label: info.name,
-          isDir: info.isDir,
-          extension: info.extension,
-          color: '#171c26',
-        });
-        if (i === 0) pulseNode(id);
-      });
-    } catch (err) {
-      showToast(`Insert file failed: ${String(err)}`);
-    }
-  };
-
-  const handleInsertFolder = async () => {
-    const isCurrentBoard = useSlateStore.getState().captureBoardTarget();
-    try {
-      const info = await ipc.pickLocalFolder();
-      if (!info || !isCurrentBoard()) return;
-      const [cx, cy] = getCenterWorld();
-      addNode({
-        id: makeId('file'),
-        type: 'file',
-        x: Math.round(cx - 140),
-        y: Math.round(cy - 60),
-        width: 280,
-        height: 122,
-        file: info.path,
-        label: info.name,
-        isDir: true,
-        extension: '',
-        color: '#171c26',
-      });
-    } catch (err) {
-      showToast(`Insert folder failed: ${String(err)}`);
-    }
-  };
-
-  const selectedNodes = nodes.filter((n) => selectedIds.includes(n.id));
-  const selectedStrokes = strokes.filter((st) => selectedIds.includes(st.id) && !st.locked);
+  const selectedNodes = nodes.filter((n) => selectedSet.has(n.id));
+  const selectedStrokes = strokes.filter((st) => selectedSet.has(st.id) && !st.locked);
   const unlockedSelectedNodes = selectedNodes.filter((n) => !n.locked);
   const selectedTextTargets = editingNodeId
     ? nodes.filter((n) => n.id === editingNodeId)
@@ -632,8 +533,8 @@ export const Toolbar: React.FC = () => {
   const showArrowBar = Boolean(primaryEdge) || tool === 'arrow';
   const anySelectedLocked =
     selectedNodes.some((n) => n.locked) ||
-    edges.some((e) => selectedIds.includes(e.id) && e.locked) ||
-    strokes.some((st) => selectedIds.includes(st.id) && st.locked);
+    edges.some((e) => selectedSet.has(e.id) && e.locked) ||
+    strokes.some((st) => selectedSet.has(st.id) && st.locked);
   const showAlignBar = unlockedSelectedNodes.length >= 2 && !editingNodeId;
   const showUnlockBar = anySelectedLocked && !editingNodeId;
   const showImageBar = Boolean(
@@ -659,12 +560,12 @@ export const Toolbar: React.FC = () => {
       const patch = typeof change === 'function' ? change(node) : change;
       const nextNode = { ...node, ...patch };
       if (nextNode.type === 'text') {
-        const fontCss = FONT_FAMILIES[nextNode.fontFamily || 'sans'].css;
+        const nodeFont = fontCss(nextNode.fontFamily);
         const nextH = measureTightTextHeight(
           applyTextCase(nextNode.text || '', nextNode.textCase),
           nextNode.width,
           nextNode.fontSize || 16,
-          fontCss,
+          nodeFont,
           nextNode.lineHeight || 1.4,
           nextNode.letterSpacing || 0,
           Boolean(nextNode.hasBackground),
@@ -1259,15 +1160,17 @@ export const Toolbar: React.FC = () => {
                   </div>
                   <input
                     type="range"
-                    onPointerDown={pushHistory}
+                    onPointerDown={armSlider}
+                    onKeyDown={armSlider}
                     min={0.8}
                     max={2.5}
                     step={0.05}
                     className="spacing-slider"
                     value={primaryNode.lineHeight ?? 1.38}
-                    onChange={(e) =>
-                      updateTextNode({ lineHeight: Number(e.target.value) }, false)
-                    }
+                    onChange={(e) => {
+                      sliderHistory();
+                      updateTextNode({ lineHeight: Number(e.target.value) }, false);
+                    }}
                   />
                   <div className="spacing-row">
                     <span>Letter spacing</span>
@@ -1277,15 +1180,17 @@ export const Toolbar: React.FC = () => {
                   </div>
                   <input
                     type="range"
-                    onPointerDown={pushHistory}
+                    onPointerDown={armSlider}
+                    onKeyDown={armSlider}
                     min={-5}
                     max={20}
                     step={0.5}
                     className="spacing-slider"
                     value={primaryNode.letterSpacing ?? 0}
-                    onChange={(e) =>
-                      updateTextNode({ letterSpacing: Number(e.target.value) }, false)
-                    }
+                    onChange={(e) => {
+                      sliderHistory();
+                      updateTextNode({ letterSpacing: Number(e.target.value) }, false);
+                    }}
                   />
                 </div>
               )}
@@ -1343,16 +1248,18 @@ export const Toolbar: React.FC = () => {
                     ))}
                     <input
                       type="range"
-                    onPointerDown={pushHistory}
+                      onPointerDown={armSlider}
+                      onKeyDown={armSlider}
                       min={0.15}
                       max={1}
                       step={0.05}
                       className="mini-slider"
                       title="Background Opacity"
                       value={primaryNode.bgOpacity ?? 1}
-                      onChange={(e) =>
-                        updateNode(primaryNode.id, { bgOpacity: Number(e.target.value) }, false)
-                      }
+                      onChange={(e) => {
+                        sliderHistory();
+                        updateNode(primaryNode.id, { bgOpacity: Number(e.target.value) }, false);
+                      }}
                     />
                   </>
                 )}
@@ -1438,16 +1345,18 @@ export const Toolbar: React.FC = () => {
             <div className="divider" />
             <input
               type="range"
-                    onPointerDown={pushHistory}
+              onPointerDown={armSlider}
+              onKeyDown={armSlider}
               min={0.15}
               max={1}
               step={0.05}
               className="mini-slider"
               title="Opacity"
               value={primaryNode.opacity ?? 1}
-              onChange={(e) =>
-                updateShapeTargets({ opacity: Number(e.target.value) }, false)
-              }
+              onChange={(e) => {
+                sliderHistory();
+                updateShapeTargets({ opacity: Number(e.target.value) }, false);
+              }}
             />
           </div>
         )}
@@ -1695,15 +1604,17 @@ export const Toolbar: React.FC = () => {
             <span className="sub-label">Radius</span>
             <input
               type="range"
-                    onPointerDown={pushHistory}
+              onPointerDown={armSlider}
+              onKeyDown={armSlider}
               min={0}
               max={48}
               step={2}
               className="mini-slider"
               value={primaryNode.cornerRadius ?? 8}
-              onChange={(e) =>
-                updateNode(primaryNode.id, { cornerRadius: Number(e.target.value) }, false)
-              }
+              onChange={(e) => {
+                sliderHistory();
+                updateNode(primaryNode.id, { cornerRadius: Number(e.target.value) }, false);
+              }}
             />
           </div>
         )}
@@ -1736,16 +1647,18 @@ export const Toolbar: React.FC = () => {
             <span className="sub-label">Opacity</span>
             <input
               type="range"
-                    onPointerDown={pushHistory}
+              onPointerDown={armSlider}
+              onKeyDown={armSlider}
               min={0.1}
               max={1}
               step={0.05}
               className="mini-slider"
               title="Stroke Opacity"
               value={selectedStrokes[0]?.opacity ?? 1}
-              onChange={(e) =>
-                updateSelectedStrokes({ opacity: Number(e.target.value) }, false)
-              }
+              onChange={(e) => {
+                sliderHistory();
+                updateSelectedStrokes({ opacity: Number(e.target.value) }, false);
+              }}
             />
           </div>
         )}
@@ -1806,7 +1719,7 @@ export const Toolbar: React.FC = () => {
         </button>
         <button
           className="zoom-readout"
-          title={`Reset View (${formatKeybinding(kb.resetView)})`}
+          title={`Zoom to 100%, again to recenter (${formatKeybinding(kb.resetView)})`}
           onClick={resetViewport}
         >
           {zoomPct}%

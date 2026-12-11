@@ -1,31 +1,32 @@
-import { formatPlatformHint, isMacOS } from '../platform.ts';
+import { formatPlatformHint } from '../platform.ts';
 import React from 'react';
 import { X } from 'lucide-react';
 import { formatKeybinding } from '../geometry';
 import { useSlateStore } from '../store';
 import type { ActionId } from '../types';
 
-const GROUPS: { title: string; items: { label: string; action?: ActionId; staticKey?: string }[] }[] = [
+// `actions` always show the user's current bindings; `staticKey` is only for fixed keys and gestures.
+const GROUPS: { title: string; items: { label: string; actions?: ActionId[]; staticKey?: string }[] }[] = [
   {
     title: 'Tools',
     items: [
-      { label: 'Select / Pan', action: 'toolSelect' },
-      { label: 'Shapes (dbl-click to lock)', action: 'toolShapes' },
-      { label: 'Pen', action: 'toolPen' },
-      { label: 'Highlighter', action: 'toolHighlighter' },
-      { label: 'Eraser', action: 'toolEraser' },
-      { label: 'Plain Text', action: 'toolText' },
-      { label: 'Smart Arrow', action: 'toolArrow' },
+      { label: 'Select / Pan', actions: ['toolSelect'] },
+      { label: 'Shapes (dbl-click to lock)', actions: ['toolShapes'] },
+      { label: 'Pen', actions: ['toolPen'] },
+      { label: 'Highlighter', actions: ['toolHighlighter'] },
+      { label: 'Eraser', actions: ['toolEraser'] },
+      { label: 'Plain Text', actions: ['toolText'] },
+      { label: 'Smart Arrow', actions: ['toolArrow'] },
     ],
   },
   {
     title: 'Edit & Clipboard',
     items: [
-      { label: 'Copy / Cut / Paste', staticKey: 'Ctrl+C / X / V' },
-      { label: 'Copy as PNG', action: 'copyAsPng' },
-      { label: 'Duplicate / Alt+Drag', action: 'duplicate' },
-      { label: 'Select All', action: 'selectAll' },
-      { label: 'Undo / Redo', staticKey: isMacOS() ? 'Cmd+Z / Cmd+Shift+Z' : 'Ctrl+Z / Ctrl+Y' },
+      { label: 'Copy / Cut / Paste', actions: ['copy', 'cut', 'paste'] },
+      { label: 'Copy as PNG', actions: ['copyAsPng'] },
+      { label: 'Duplicate / Alt+Drag', actions: ['duplicate'] },
+      { label: 'Select All', actions: ['selectAll'] },
+      { label: 'Undo / Redo', actions: ['undo', 'redo'] },
       { label: 'Commit Text / Plain Paste', staticKey: 'Ctrl+Enter / Ctrl+Shift+V' },
       { label: 'Indent / Outdent List', staticKey: 'Tab / Shift+Tab' },
       { label: 'Edit Selected / Rename Card', staticKey: 'Enter / F2' },
@@ -37,15 +38,16 @@ const GROUPS: { title: string; items: { label: string; action?: ActionId; static
   {
     title: 'Arrange & View',
     items: [
-      { label: 'Group / Ungroup', staticKey: 'Ctrl+G / Ctrl+Shift+G' },
-      { label: 'Forward / Backward', staticKey: 'Ctrl+] / Ctrl+[' },
-      { label: 'Front / Back', staticKey: 'Ctrl+Shift+] / [' },
-      { label: 'Lock / Unlock', action: 'toggleLock' },
-      { label: 'Zoom to Fit All / Sel', staticKey: 'Shift+1 / Shift+2' },
-      { label: 'Reset View', action: 'resetView' },
-      { label: 'Find on Board / Palette', staticKey: 'Ctrl+F / Ctrl+K' },
-      { label: 'Zen Mode', action: 'toggleZenMode' },
-      { label: 'Cycle Grid / Sidebar / Settings', staticKey: 'G / Ctrl+B / Ctrl+,' },
+      { label: 'Group / Ungroup', actions: ['group', 'ungroup'] },
+      { label: 'Forward / Backward', actions: ['bringForward', 'sendBackward'] },
+      { label: 'Front / Back', actions: ['bringToFront', 'sendToBack'] },
+      { label: 'Lock / Unlock', actions: ['toggleLock'] },
+      { label: 'Zoom to Fit All / Sel', actions: ['zoomFitAll', 'zoomFitSelection'] },
+      { label: 'Zoom 100% / again: recenter', actions: ['resetView'] },
+      { label: 'Find on Board / Palette', actions: ['findInBoard', 'commandPalette'] },
+      { label: 'Zen Mode', actions: ['toggleZenMode'] },
+      { label: 'Cycle Grid / Sidebar / Settings', actions: ['toggleGrid', 'toggleSidebar', 'openSettings'] },
+      { label: 'New Board / Previous Board', actions: ['newBoard', 'previousBoard'] },
     ],
   },
   {
@@ -53,7 +55,7 @@ const GROUPS: { title: string; items: { label: string; action?: ActionId; static
     items: [
       { label: 'Pan canvas', staticKey: 'Left-drag / Space+drag' },
       { label: 'Pan sideways', staticKey: 'Shift+Wheel' },
-      { label: 'Cancel drawing / shape / arrow', staticKey: 'Esc' },
+      { label: 'Cancel drawing / resize / rotate', staticKey: 'Esc' },
       { label: 'Dot with pen', staticKey: 'Click' },
       { label: 'Marquee select', staticKey: 'Right-drag / Shift+drag' },
       { label: 'Straight Pen / Highlighter line', staticKey: 'Shift+Draw' },
@@ -93,7 +95,9 @@ export const ShortcutsModal: React.FC = () => {
                 <div key={it.label} className="shortcut-row">
                   <span>{formatPlatformHint(it.label)}</span>
                   <kbd>
-                    {it.action ? formatKeybinding(kb[it.action]) : formatPlatformHint(it.staticKey || '')}
+                    {it.actions
+                      ? it.actions.map((a) => formatKeybinding(kb[a])).join(' / ')
+                      : formatPlatformHint(it.staticKey || '')}
                   </kbd>
                 </div>
               ))}

@@ -3,11 +3,15 @@ import assert from 'node:assert/strict';
 import {
   composeCropRect,
   computeCroppedFrame,
+  fitImageSize,
   formatRelativeTime,
   fuzzyScore,
   localToWorld,
+  normalizeNode,
+  normalizeStroke,
   selectionPlainText,
 } from '../src/geometry.ts';
+import { fontCss } from '../src/types.ts';
 import type { CanvasEdge, CanvasNode } from '../src/types.ts';
 
 const img = (patch: Partial<CanvasNode> = {}): CanvasNode => ({
@@ -76,4 +80,27 @@ test('relative edit time reads naturally', () => {
   assert.equal(formatRelativeTime(sec - 86400 * 3, now), '3 d ago');
   assert.equal(formatRelativeTime(0, now), '');
   assert.equal(formatRelativeTime(sec + 50, now), 'just now');
+});
+
+test('nodes from hand-edited files are made safe to render', () => {
+  const bad = normalizeNode({ id: 'a', type: 'text', x: NaN, y: 5, width: undefined as unknown as number, height: -4, fontFamily: 'Inter' as never });
+  assert.equal(bad.x, 0);
+  assert.equal(bad.y, 5);
+  assert.equal(bad.width, 240);
+  assert.equal(bad.height, 1);
+  assert.equal(bad.fontFamily, undefined);
+  const group = normalizeNode({ id: 'g', type: 'group' as never, x: 0, y: 0, width: 400, height: 300, label: 'Ideas' });
+  assert.equal(group.type, 'section');
+  assert.equal(group.text, 'Ideas');
+  const good = { id: 'ok', type: 'rect' as const, x: 1, y: 2, width: 3, height: 4, fontFamily: 'mono' as const };
+  assert.equal(normalizeNode(good), good);
+  assert.equal(fontCss('nope'), fontCss('sans'));
+  assert.deepEqual(normalizeStroke({ id: 's', tool: 'pen', points: [0, 0, NaN, 5, 10, 10, 3], color: '#fff', strokeWidth: 2, opacity: 1 }).points.length % 2, 0);
+});
+
+test('inserted images fit the board without ever being stretched', () => {
+  assert.deepEqual(fitImageSize(1000, 20), { width: 460, height: 9 });
+  assert.deepEqual(fitImageSize(400, 8000), { width: 23, height: 460 });
+  assert.deepEqual(fitImageSize(64, 32), { width: 64, height: 32 });
+  assert.deepEqual(fitImageSize(0, 0), { width: 320, height: 220 });
 });

@@ -1,4 +1,5 @@
 import { formatPlatformHint, isMacOS } from './platform.ts';
+import { isFontFamilyKey } from './types.ts';
 import type {
   AlignMode,
   AnchorSide,
@@ -360,7 +361,44 @@ export function computeEdgeGeometry(
   };
 }
 
+const finiteOr = (v: unknown, fallback: number) =>
+  typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+
+/**
+ * Make a node read from disk safe to render: finite geometry, a known font, and
+ * JSON Canvas "group" nodes shown as Slate sections instead of invisible boxes.
+ */
+export function normalizeNode(node: CanvasNode): CanvasNode {
+  const raw = node as unknown as { type: string; label?: string };
+  let out: CanvasNode = node;
+  const patch = (p: Partial<CanvasNode>) => {
+    out = { ...out, ...p };
+  };
+  if (raw.type === 'group') patch({ type: 'section', text: node.text ?? raw.label ?? 'Section' });
+  const x = finiteOr(node.x, 0);
+  const y = finiteOr(node.y, 0);
+  const width = finiteOr(node.width, 240);
+  const height = finiteOr(node.height, 120);
+  if (x !== node.x || y !== node.y || width !== node.width || height !== node.height) {
+    patch({ x, y, width: Math.max(1, width), height: Math.max(1, height) });
+  } else if (width <= 0 || height <= 0) {
+    patch({ width: Math.max(1, width), height: Math.max(1, height) });
+  }
+  if (node.rotation !== undefined && !Number.isFinite(node.rotation)) patch({ rotation: 0 });
+  if (node.fontFamily !== undefined && !isFontFamilyKey(node.fontFamily)) {
+    const { fontFamily: _drop, ...rest } = out;
+    void _drop;
+    out = rest;
+  }
+  return out;
+}
+
 export function normalizeStroke(stroke: Stroke): Stroke {
+  // Files edited by hand or other tools may carry missing or non-numeric points.
+  if (!Array.isArray(stroke.points) || stroke.points.some((v) => !Number.isFinite(v))) {
+    const clean = Array.isArray(stroke.points) ? stroke.points.filter((v) => Number.isFinite(v)) : [];
+    stroke = { ...stroke, points: clean.length % 2 ? clean.slice(0, -1) : clean };
+  }
   const pts = stroke.points;
   if (pts.length < 2) {
     return {
@@ -1664,97 +1702,6 @@ export function measureTightTextHeight(
   );
 }
 
-export function computeTextResize(
-  node: CanvasNode,
-  rawW: number,
-  rawH: number,
-  anchor: string | null,
-  fontCss: string,
-): { width: number; height: number; fontSize: number } {
-  const curFont = node.fontSize || 16;
-  const lh = node.lineHeight || 1.4;
-  const ls = node.letterSpacing || 0;
-  const hasBg = Boolean(node.hasBackground);
-  const text = applyTextCase(node.text || '', node.textCase);
-
-  const isCorner =
-    anchor === 'top-left' ||
-    anchor === 'top-right' ||
-    anchor === 'bottom-left' ||
-    anchor === 'bottom-right';
-
-  if (isCorner) {
-    const ratioW = rawW / Math.max(1, node.width);
-    const ratioH = rawH / Math.max(1, node.height);
-    const ratio = Math.abs(ratioW - 1) >= Math.abs(ratioH - 1) ? ratioW : ratioH;
-    const clampedRatio = Math.max(0.1, ratio);
-    const nextFont = Math.max(8, Number((curFont * clampedRatio).toFixed(1)));
-    const actualRatio = nextFont / curFont;
-    const nextW = Math.max(48, Math.round(node.width * actualRatio));
-    const nextH = measureTightTextHeight(
-      text,
-      nextW,
-      nextFont,
-      fontCss,
-      lh,
-      ls,
-      hasBg,
-      node.fontWeight,
-      node.fontStyle,
-    );
-    return { width: nextW, height: nextH, fontSize: nextFont };
-  }
-
-  // Side handle: reflow wrapping width, keep fontSize unchanged, hug tight height
-  const nextW = Math.max(48, Math.round(rawW));
-  const nextH = measureTightTextHeight(
-    text,
-    nextW,
-    curFont,
-    fontCss,
-    lh,
-    ls,
-    hasBg,
-    node.fontWeight,
-    node.fontStyle,
-  );
-  return { width: nextW, height: nextH, fontSize: curFont };
-}
-
-export function computeCardResize(
-  node: CanvasNode,
-  rawW: number,
-  rawH: number,
-  anchor: string | null,
-): { width: number; height: number; cardScale: number } {
-  const curScale = node.cardScale || 1;
-  const baseH = node.type === 'file' ? 122 : 114;
-  const isCorner =
-    anchor === 'top-left' ||
-    anchor === 'top-right' ||
-    anchor === 'bottom-left' ||
-    anchor === 'bottom-right';
-
-  if (isCorner) {
-    const ratioW = rawW / Math.max(1, node.width);
-    const ratioH = rawH / Math.max(1, node.height);
-    const ratio = Math.abs(ratioW - 1) >= Math.abs(ratioH - 1) ? ratioW : ratioH;
-    const nextScale = Math.max(0.5, Number((curScale * ratio).toFixed(3)));
-    const actualRatio = nextScale / curScale;
-    const nextW = Math.max(Math.round(220 * nextScale), Math.round(node.width * actualRatio));
-    const nextH = Math.round(baseH * nextScale);
-    return { width: nextW, height: nextH, cardScale: nextScale };
-  }
-
-  // Side handle: reflow width only, enforce min width so buttons never collide
-  const minW = Math.round(220 * curScale);
-  return {
-    width: Math.max(minW, Math.round(rawW)),
-    height: Math.round(baseH * curScale),
-    cardScale: curScale,
-  };
-}
-
 export type TransformHandleId =
   | 'nw'
   | 'n'
@@ -2677,4 +2624,21 @@ export function normalizeRotation(deg: number): number {
   let norm = ((deg + 180) % 360 + 360) % 360 - 180;
   if (norm === -180) norm = 180;
   return Number(norm.toFixed(1));
+}
+
+/**
+ * On-board size for an inserted image: fits inside max x max and never stretches it.
+ * Tiny images keep their real size; only a degenerate 0-size image gets a placeholder.
+ */
+export function fitImageSize(
+  naturalW: number,
+  naturalH: number,
+  max = 460,
+): { width: number; height: number } {
+  if (!(naturalW > 0) || !(naturalH > 0)) return { width: 320, height: 220 };
+  const scale = Math.min(1, max / naturalW, max / naturalH);
+  return {
+    width: Math.max(4, Math.round(naturalW * scale)),
+    height: Math.max(4, Math.round(naturalH * scale)),
+  };
 }

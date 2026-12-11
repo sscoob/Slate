@@ -1,4 +1,4 @@
-import { formatPlatformHint } from '../platform.ts';
+import { effectiveMouseButton, formatPlatformHint } from '../platform.ts';
 import React, { useEffect, useRef, useState } from 'react';
 import { RotateCw } from 'lucide-react';
 import {
@@ -18,7 +18,7 @@ import {
   type TransformSnapshot,
 } from '../geometry';
 import { useSlateStore } from '../store';
-import { FONT_FAMILIES, type CanvasNode, type Stroke } from '../types';
+import { fontCss, type CanvasNode, type Stroke } from '../types';
 
 interface ResizeFeedback {
   width: number;
@@ -96,10 +96,26 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
   const [resizeFeedback, setResizeFeedback] = useState<ResizeFeedback | null>(null);
 
   useEffect(() => {
+    // Esc mid-resize/rotate puts everything back where it was.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !sessionRef.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+      sessionRef.current = null;
+      latestEvtRef.current = null;
+      setResizeFeedback(null);
+      onRotationFeedback(null);
+      onTransformingChange(false);
+      useSlateStore.getState().cancelHistoryGesture();
+    };
+    window.addEventListener('keydown', onKey, true);
     return () => {
+      window.removeEventListener('keydown', onKey, true);
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
-  }, []);
+  }, [onRotationFeedback, onTransformingChange]);
 
   if (
     disabled ||
@@ -328,7 +344,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
         minWidth: minW,
         minHeight: minH,
         node: n,
-        fontCss: FONT_FAMILIES[n.fontFamily || 'sans'].css,
+        fontCss: fontCss(n.fontFamily),
       });
 
       let finalX = res.x;
@@ -371,7 +387,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
               applyTextCase(n.text || '', n.textCase),
               finalW + 1,
               finalFont ?? (n.fontSize || 16),
-              FONT_FAMILIES[n.fontFamily || 'sans'].css,
+              fontCss(n.fontFamily),
               n.lineHeight || 1.4,
               n.letterSpacing || 0,
               Boolean(n.hasBackground),
@@ -474,7 +490,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
             applyTextCase(n.text || '', n.textCase),
             nw,
             nextFs,
-            FONT_FAMILIES[n.fontFamily || 'sans'].css,
+            fontCss(n.fontFamily),
             n.lineHeight || 1.4,
             n.letterSpacing || 0,
             Boolean(n.hasBackground),
@@ -527,6 +543,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
   ) => {
     e.stopPropagation();
     e.preventDefault();
+    if (effectiveMouseButton(e) !== 0 || sessionRef.current) return;
     e.currentTarget.setPointerCapture(e.pointerId);
 
     useSlateStore.getState().setContextMenu(null);
@@ -585,6 +602,8 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
     setResizeFeedback(null);
     onRotationFeedback(null);
     onTransformingChange(false);
+    // A press on a handle without moving must not leave an empty undo step (or wipe redo).
+    useSlateStore.getState().discardHistoryIfUnchanged();
     commitTransform();
   };
 

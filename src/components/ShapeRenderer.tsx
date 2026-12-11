@@ -1,7 +1,7 @@
 import React from 'react';
 import { Ellipse, Line, Rect, Text } from 'react-konva';
 import { applyTextCase, calloutPolygonPoints, starPolygonPoints } from '../geometry';
-import { FONT_FAMILIES, type CanvasNode } from '../types';
+import { fontCss, type CanvasNode } from '../types';
 
 interface ShapeRendererProps {
   node: CanvasNode;
@@ -24,7 +24,7 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
   const dash = node.strokeStyle === 'dashed' ? [8, 6] : undefined;
   const opacity = node.opacity ?? 1;
 
-  const fontSpec = FONT_FAMILIES[node.fontFamily || 'sans'].css;
+  const fontSpec = fontCss(node.fontFamily);
   const fontStyleStr =
     `${node.fontWeight === 'bold' ? 'bold ' : ''}${node.fontStyle === 'italic' ? 'italic' : ''}`.trim() ||
     'normal';

@@ -28,8 +28,8 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { ipc } from '../ipc';
-import { exportStageToPngDataUrl, makeId, useSlateStore } from '../store';
-import { measureDataUrl } from './Toolbar';
+import { clipboardToast, exportStageToPngDataUrl, makeId, useSlateStore } from '../store';
+import { insertFilesAt, insertFolderAt, insertImagesAt } from '../insertActions';
 
 export async function copyPngToSystemClipboard(selectionOnly: boolean): Promise<boolean> {
   const state = useSlateStore.getState();
@@ -111,83 +111,18 @@ export const ContextMenu: React.FC = () => {
     ? nodes.find((n) => n.id === menu.targetId && n.type === 'image')
     : undefined;
 
-  const insertImageHere = async () => {
-    const isCurrentBoard = useSlateStore.getState().captureBoardTarget();
+  const here = () => ({ x: menu.worldX, y: menu.worldY });
+  const insertImageHere = () => {
     close();
-    try {
-      const assets = await ipc.pickImageFiles();
-      for (let i = 0; i < assets.length; i++) {
-        if (!isCurrentBoard()) return;
-        const a = assets[i];
-        const dataUrl = await ipc.readImageDataUrl(a.relativePath);
-        const dims = await measureDataUrl(dataUrl);
-        if (!isCurrentBoard()) return;
-        addNode({
-          id: makeId('img'),
-          type: 'image',
-          x: Math.round(menu.worldX + i * 24),
-          y: Math.round(menu.worldY + i * 24),
-          width: dims.width,
-          height: dims.height,
-          file: a.relativePath,
-          sourcePath: a.sourcePath,
-          label: a.name,
-        });
-      }
-    } catch (err) {
-      showToast(`Insert image failed: ${String(err)}`);
-    }
+    void insertImagesAt(here());
   };
-
-  const insertFileHere = async () => {
-    const isCurrentBoard = useSlateStore.getState().captureBoardTarget();
+  const insertFileHere = () => {
     close();
-    try {
-      const infos = await ipc.pickLocalFiles();
-      if (!isCurrentBoard()) return;
-      for (let i = 0; i < infos.length; i++) {
-        const info = infos[i];
-        addNode({
-          id: makeId('file'),
-          type: 'file',
-          x: Math.round(menu.worldX + i * 24),
-          y: Math.round(menu.worldY + i * 24),
-          width: 280,
-          height: 122,
-          file: info.path,
-          label: info.name,
-          isDir: info.isDir,
-          extension: info.extension,
-          color: '#171c26',
-        });
-      }
-    } catch (err) {
-      showToast(`Insert file failed: ${String(err)}`);
-    }
+    void insertFilesAt(here());
   };
-
-  const insertFolderHere = async () => {
-    const isCurrentBoard = useSlateStore.getState().captureBoardTarget();
+  const insertFolderHere = () => {
     close();
-    try {
-      const info = await ipc.pickLocalFolder();
-      if (!info || !isCurrentBoard()) return;
-      addNode({
-        id: makeId('file'),
-        type: 'file',
-        x: Math.round(menu.worldX),
-        y: Math.round(menu.worldY),
-        width: 280,
-        height: 122,
-        file: info.path,
-        label: info.name,
-        isDir: true,
-        extension: '',
-        color: '#171c26',
-      });
-    } catch (err) {
-      showToast(`Insert folder failed: ${String(err)}`);
-    }
+    void insertFolderAt(here());
   };
 
   const slateText = () => useSlateStore.getState().clipboardText || '__SLATE_V3__';
@@ -331,10 +266,10 @@ export const ContextMenu: React.FC = () => {
               <div className="menu-sep" />
             </>
           )}
-          <button onClick={() => { if (copySelection()) { navigator.clipboard?.writeText(slateText()).catch(() => {}); showToast('Copied'); } close(); }}>
+          <button onClick={() => { if (copySelection()) { navigator.clipboard?.writeText(slateText()).catch(() => {}); showToast(clipboardToast('Copied')); } close(); }}>
             <Copy size={14} /> Copy
           </button>
-          <button onClick={() => { if (cutSelection()) { navigator.clipboard?.writeText(slateText()).catch(() => {}); showToast('Cut'); } close(); }}>
+          <button onClick={() => { if (cutSelection()) { navigator.clipboard?.writeText(slateText()).catch(() => {}); showToast(clipboardToast('Cut')); } close(); }}>
             <Scissors size={14} /> Cut
           </button>
           <button onClick={() => { duplicateSelected(); close(); }}>
@@ -445,7 +380,7 @@ export const ContextMenu: React.FC = () => {
             <Maximize2 size={14} /> Zoom to Fit
           </button>
           <button onClick={() => { resetViewport(); close(); }}>
-            <RotateCcw size={14} /> Reset View
+            <RotateCcw size={14} /> Zoom to 100%
           </button>
         </>
       )}

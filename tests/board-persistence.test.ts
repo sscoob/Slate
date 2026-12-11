@@ -403,3 +403,57 @@ test('copying items stores readable text for other apps', () => {
   assert.equal(useSlateStore.getState().copySelection(), true);
   assert.equal(useSlateStore.getState().clipboardText, 'Hello world');
 });
+
+test('pressing a handle without moving leaves no undo step and keeps redo', async () => {
+  ipc.saveBoard = async () => {};
+  useSlateStore.setState({ nodes: [{ id: 'n', type: 'rect', x: 0, y: 0, width: 50, height: 50 }] });
+  const store = useSlateStore.getState();
+  store.pushHistory();
+  store.updateNode('n', { x: 10 }, false);
+  store.undo();
+  assert.equal(useSlateStore.getState().future.length, 1);
+  store.pushHistory();
+  store.discardHistoryIfUnchanged();
+  assert.equal(useSlateStore.getState().past.length, 0);
+  assert.equal(useSlateStore.getState().future.length, 1);
+  store.redo();
+  assert.equal(useSlateStore.getState().nodes[0].x, 10);
+  // A real change is kept.
+  store.pushHistory();
+  store.updateNode('n', { x: 20 }, false);
+  store.discardHistoryIfUnchanged();
+  assert.equal(useSlateStore.getState().past.length, 2);
+  await store.flushSaveNow();
+});
+
+test('Esc mid-gesture restores the board and leaves no redo step', async () => {
+  ipc.saveBoard = async () => {};
+  useSlateStore.setState({ nodes: [{ id: 'n', type: 'rect', x: 0, y: 0, width: 50, height: 50 }] });
+  const store = useSlateStore.getState();
+  store.pushHistory();
+  store.applyLiveTransform(new Map([['n', { width: 300 }]]), new Map());
+  store.cancelHistoryGesture();
+  const s = useSlateStore.getState();
+  assert.equal(s.nodes[0].width, 50);
+  assert.equal(s.past.length, 0);
+  assert.equal(s.future.length, 0);
+  await store.flushSaveNow();
+});
+
+test('previous board toggles between the last two boards and survives a rename', async () => {
+  ipc.loadBoard = async () => '{}';
+  ipc.saveBoard = async () => {};
+  ipc.saveSettings = async () => {};
+  const meta = (id: string) => ({ id, name: id, path: `${id}.canvas`, updatedAt: 0 });
+  useSlateStore.setState({ boards: [meta('A'), meta('B')] });
+  const store = useSlateStore.getState();
+  await store.selectPreviousBoard();
+  assert.equal(useSlateStore.getState().activeBoardId, 'A');
+  assert.match(useSlateStore.getState().toast ?? '', /No previous board/);
+  await store.selectBoard('B');
+  await store.selectPreviousBoard();
+  assert.equal(useSlateStore.getState().activeBoardId, 'A');
+  await store.selectPreviousBoard();
+  assert.equal(useSlateStore.getState().activeBoardId, 'B');
+  await store.flushSettingsNow();
+});

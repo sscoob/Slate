@@ -87,7 +87,7 @@ const KEYBIND_GROUPS: KeybindGroup[] = [
     title: 'Viewport & App',
     items: [
       { id: 'toggleGrid', label: 'Cycle Grid Style' },
-      { id: 'resetView', label: 'Reset View (100%)' },
+      { id: 'resetView', label: 'Zoom to 100% (again to recenter)' },
       { id: 'zoomFitAll', label: 'Zoom to Fit All' },
       { id: 'zoomFitSelection', label: 'Zoom to Fit Selection' },
       { id: 'zoomIn', label: 'Zoom In' },
@@ -98,6 +98,8 @@ const KEYBIND_GROUPS: KeybindGroup[] = [
       { id: 'commandPalette', label: 'Command Palette' },
       { id: 'findInBoard', label: 'Find on Board' },
       { id: 'showShortcuts', label: 'Shortcuts Cheat Sheet' },
+      { id: 'newBoard', label: 'New Board' },
+      { id: 'previousBoard', label: 'Jump to Previous Board' },
     ],
   },
 ];
@@ -235,20 +237,7 @@ export const SettingsModal: React.FC = () => {
               type="text"
               placeholder="Filter settings or shortcuts..."
               value={query}
-              onChange={(e) => {
-                const v = e.target.value;
-                setQuery(v);
-                if (v.trim()) {
-                  const hasKeyMatch = KEYBIND_GROUPS.some((g) =>
-                    g.items.some((i) =>
-                      i.label.toLowerCase().includes(v.trim().toLowerCase()),
-                    ),
-                  );
-                  if (hasKeyMatch && tab !== 'keys') {
-                    // Keep user on current tab unless they only match keybindings
-                  }
-                }
-              }}
+              onChange={(e) => setQuery(e.target.value)}
             />
             {query && (
               <button

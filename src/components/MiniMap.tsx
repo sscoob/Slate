@@ -1,5 +1,5 @@
 import { effectiveMouseButton } from '../platform';
-import React, { useRef } from 'react';
+import React, { useMemo, useRef } from 'react';
 import { computeBoundsForItems } from '../geometry';
 import { useSlateStore } from '../store';
 
@@ -19,8 +19,11 @@ const MiniMapInner: React.FC = () => {
   const viewport = useSlateStore((s) => s.viewport);
   const setViewport = useSlateStore((s) => s.setViewport);
 
-  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
-  const contentBounds = computeBoundsForItems(nodes, edges, strokes, nodeMap);
+  // Content bounds only change with the board, not on every pan/zoom frame.
+  const contentBounds = useMemo(
+    () => computeBoundsForItems(nodes, edges, strokes, new Map(nodes.map((n) => [n.id, n]))),
+    [nodes, edges, strokes],
+  );
 
   const vpWorldX = -viewport.x / viewport.scale;
   const vpWorldY = -viewport.y / viewport.scale;

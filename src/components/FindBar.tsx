@@ -81,7 +81,7 @@ const FindBarInner: React.FC = () => {
       <span className="find-count">
         {query.trim()
           ? matches.length > 0
-            ? safeIdx < 0 ? `${matches.length} matches` : `${safeIdx + 1} / ${matches.length}`
+            ? safeIdx < 0 ? `${matches.length} match${matches.length === 1 ? '' : 'es'}` : `${safeIdx + 1} / ${matches.length}`
             : '0 / 0'
           : ''}
       </span>

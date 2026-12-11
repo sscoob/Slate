@@ -47,6 +47,15 @@ export const FONT_FAMILIES: Record<FontFamilyKey, { label: string; css: string }
   hand: { label: 'Casual', css: '"Segoe Print", "Comic Sans MS", cursive' },
 };
 
+export function isFontFamilyKey(v: unknown): v is FontFamilyKey {
+  return typeof v === 'string' && Object.prototype.hasOwnProperty.call(FONT_FAMILIES, v);
+}
+
+/** CSS font stack for a node's font; unknown keys (hand-edited files) fall back to Sans. */
+export function fontCss(family?: string): string {
+  return FONT_FAMILIES[isFontFamilyKey(family) ? family : 'sans'].css;
+}
+
 export interface CanvasNode {
   id: string;
   type: NodeType;
@@ -283,7 +292,9 @@ export type ActionId =
   | 'openSettings'
   | 'commandPalette'
   | 'findInBoard'
-  | 'showShortcuts';
+  | 'showShortcuts'
+  | 'newBoard'
+  | 'previousBoard';
 
 export type MatchSizeMode = 'width' | 'height' | 'both';
 
@@ -358,6 +369,8 @@ export const DEFAULT_KEYBINDINGS: Record<ActionId, string> = {
   commandPalette: 'ctrl+k',
   findInBoard: 'ctrl+f',
   showShortcuts: 'shift+/',
+  newBoard: 'ctrl+n',
+  previousBoard: 'ctrl+e',
 };
 
 export const DEFAULT_SETTINGS: SlateSettings = {
