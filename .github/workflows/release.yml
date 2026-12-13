@@ -13,11 +13,12 @@ on:
       macos_runner:
         description: "Primary macOS runner"
         required: false
-        default: "macos-15-intel"
+        default: "macos-26-intel"
         type: choice
         options:
-          - macos-15-intel
+          - macos-26-intel
           - macos-15
+          - macos-15-intel
           - macos-latest
 
 permissions:
@@ -160,7 +161,7 @@ jobs:
   build-macos:
     name: Build (macOS Universal)
     needs: resolve-tag
-    runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-26-intel' }}
     outputs:
       started: ${{ steps.runner.outputs.started }}
     steps:
@@ -248,7 +249,7 @@ jobs:
     name: Build (macOS Universal Fallback)
     needs: [resolve-tag, build-macos]
     if: always() && needs.resolve-tag.result == 'success' && needs.build-macos.result != 'success' && needs.build-macos.outputs.started != 'true'
-    runs-on: ${{ (inputs.macos_runner || 'macos-15-intel') == 'macos-15' && 'macos-15-intel' || 'macos-15' }}
+    runs-on: ${{ (inputs.macos_runner || 'macos-26-intel') == 'macos-15' && 'macos-26-intel' || 'macos-15' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
