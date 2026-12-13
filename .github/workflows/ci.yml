@@ -53,6 +53,20 @@ jobs:
       - name: Run frontend unit tests
         run: node --test tests/geometry.test.ts tests/board-persistence.test.ts tests/microfeatures.test.ts
 
+      - name: Warm up macOS pasteboard service
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          for i in 1 2 3 4 5; do
+            printf 'slate-ci' | pbcopy || true
+            if [ "$(pbpaste 2>/dev/null || true)" = "slate-ci" ]; then
+              echo "macOS pasteboard ready (attempt $i)"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::warning::macOS pasteboard warmup did not echo back"
+
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 

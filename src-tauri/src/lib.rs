@@ -2155,12 +2155,13 @@ fn read_macos_clipboard_file_paths() -> Vec<String> {
 ObjC.import('AppKit');
 function run() {
   var pb = $.NSPasteboard.generalPasteboard;
+  var fileUrlType = $.NSPasteboardTypeFileURL || $('public.file-url');
   var items = pb.pasteboardItems;
   var out = [];
   if (items) {
     var n = Math.min(items.count, 64);
     for (var i = 0; i < n; i++) {
-      var s = items.objectAtIndex(i).stringForType($.NSPasteboardTypeFileURL);
+      var s = items.objectAtIndex(i).stringForType(fileUrlType);
       if (s && s.js) {
         var u = $.NSURL.URLWithString(s);
         if (u) {
@@ -3013,20 +3014,32 @@ mod tests {
 ObjC.import('AppKit');
 function run(argv) {
   var pb = $.NSPasteboard.generalPasteboard;
+  var fileUrlType = $.NSPasteboardTypeFileURL || $('public.file-url');
   pb.clearContents;
   var url = $.NSURL.fileURLWithPath(argv[0]);
   pb.writeObjects($([url]));
+  // Force synchronous pasteboard commit before osascript exits
+  pb.stringForType(fileUrlType);
   return 'ok';
 }
 "#;
-        let status = Command::new("/usr/bin/osascript")
-            .args(["-l", "JavaScript", "-e", set_script])
-            .arg(&canonical_probe)
-            .status()
-            .expect("osascript should run on macOS");
-        assert!(status.success(), "Failed to populate NSPasteboard in test");
-        let pasted = read_clipboard_file_paths();
         let expected = canonical_probe.to_string_lossy().to_string();
+        let mut pasted = Vec::new();
+        for attempt in 0..3 {
+            let status = Command::new("/usr/bin/osascript")
+                .args(["-l", "JavaScript", "-e", set_script])
+                .arg(&canonical_probe)
+                .status()
+                .expect("osascript should run on macOS");
+            assert!(status.success(), "Failed to populate NSPasteboard in test");
+            pasted = read_clipboard_file_paths();
+            if pasted.iter().any(|p| p == &expected) {
+                break;
+            }
+            if attempt < 2 {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
         assert!(
             pasted.iter().any(|p| p == &expected),
             "Expected clipboard paths {:?} to contain {}",
