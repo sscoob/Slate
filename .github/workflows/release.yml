@@ -7,15 +7,24 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag matching package.json (e.g. v11.1.0). Leave empty to use v<package.json version>."
+        description: "Existing release tag (e.g. v11.3.0). Leave empty to use v<package.json version>."
         required: false
         default: ""
+      macos_runner:
+        description: "Primary macOS runner"
+        required: false
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-latest
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -25,6 +34,7 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      commit: ${{ steps.meta.outputs.commit }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -38,65 +48,61 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          git fetch --tags --force origin
+
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="v$(node -p "require('./package.json').version")"
+          fi
+
+          if ! TAG_COMMIT=$(git rev-parse --verify "refs/tags/${TAG}^{commit}" 2>/dev/null); then
+            echo "::error::Tag '${TAG}' does not exist on origin. Create and push the tag before dispatching."
+            exit 1
+          fi
+
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            HEAD_COMMIT=$(git rev-parse HEAD)
+            if [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
+              echo "::error::Tag '${TAG}' points to ${TAG_COMMIT}, but workflow checked out ${HEAD_COMMIT}"
+              exit 1
+            fi
+          else
+            git checkout --detach "$TAG_COMMIT"
+          fi
+
           PKG_VER=$(node -p "require('./package.json').version")
           LOCK_VER=$(node -p "require('./package-lock.json').version")
           LOCK_ROOT_VER=$(node -p "require('./package-lock.json').packages[''].version")
           TAURI_VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
           CARGO_VER=$(grep -m1 '^version = ' src-tauri/Cargo.toml | sed -E 's/version = "(.*)"/\1/')
-          echo "package.json=$PKG_VER package-lock=$LOCK_VER/$LOCK_ROOT_VER tauri.conf.json=$TAURI_VER Cargo.toml=$CARGO_VER"
+          echo "tag=$TAG commit=$TAG_COMMIT package.json=$PKG_VER package-lock=$LOCK_VER/$LOCK_ROOT_VER tauri.conf.json=$TAURI_VER Cargo.toml=$CARGO_VER"
           if [ "$PKG_VER" != "$LOCK_VER" ] || [ "$PKG_VER" != "$LOCK_ROOT_VER" ] || [ "$PKG_VER" != "$TAURI_VER" ] || [ "$PKG_VER" != "$CARGO_VER" ]; then
             echo "::error::Version mismatch across manifests (package.json=$PKG_VER, package-lock=$LOCK_VER/$LOCK_ROOT_VER, tauri.conf.json=$TAURI_VER, Cargo.toml=$CARGO_VER)"
             exit 1
           fi
 
           EXPECTED_TAG="v$PKG_VER"
-          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            TAG="${GITHUB_REF_NAME}"
-          elif [ -n "${INPUT_TAG}" ]; then
-            TAG="${INPUT_TAG}"
-          else
-            TAG="${EXPECTED_TAG}"
-          fi
-
           if [ "$TAG" != "$EXPECTED_TAG" ]; then
             echo "::error::Release tag '$TAG' must match package version '$EXPECTED_TAG'"
             exit 1
           fi
 
-          git fetch --tags --force origin
-          if ! TAG_COMMIT=$(git rev-parse --verify "refs/tags/${TAG}^{commit}" 2>/dev/null); then
-            echo "::error::Tag '${TAG}' does not exist on origin. Create and push the tag before dispatching."
-            exit 1
-          fi
-          HEAD_COMMIT=$(git rev-parse HEAD)
-          if [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
-            echo "::error::Tag '${TAG}' points to ${TAG_COMMIT}, but workflow checked out ${HEAD_COMMIT}"
-            exit 1
-          fi
-
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$PKG_VER" >> "$GITHUB_OUTPUT"
+          echo "commit=$TAG_COMMIT" >> "$GITHUB_OUTPUT"
 
-  build:
-    name: Build (${{ matrix.label }})
+  build-windows:
+    name: Build (Windows x64)
     needs: resolve-tag
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: Windows x64
-            os: windows-latest
-            artifact_name: slate-windows
-            targets: "x86_64-pc-windows-msvc"
-          - label: macOS Universal
-            os: macos-latest
-            artifact_name: slate-macos
-            targets: "aarch64-apple-darwin,x86_64-apple-darwin"
-
+    runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-tag.outputs.commit }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -107,7 +113,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.targets }}
+          targets: x86_64-pc-windows-msvc
           components: clippy
 
       - name: Rust cache
@@ -122,7 +128,8 @@ jobs:
         run: npm run typecheck
 
       - name: Run frontend unit tests
-        run: node --test tests/geometry.test.ts tests/board-persistence.test.ts tests/microfeatures.test.ts
+        shell: bash
+        run: node --test tests/*.test.ts
 
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
@@ -131,15 +138,9 @@ jobs:
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
       - name: Build Windows installer
-        if: runner.os == 'Windows'
         run: npm run tauri -- build
 
-      - name: Build macOS Universal app & DMG
-        if: runner.os == 'macOS'
-        run: npm run tauri -- build --target universal-apple-darwin --bundles app,dmg
-
       - name: Collect Windows artifacts
-        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -149,8 +150,79 @@ jobs:
           Copy-Item $files.FullName -Destination release-assets/
           Get-ChildItem release-assets
 
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: slate-windows
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-macos:
+    name: Build (macOS Universal)
+    needs: resolve-tag
+    runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
+    outputs:
+      started: ${{ steps.runner.outputs.started }}
+    steps:
+      - name: Mark runner acquired
+        id: runner
+        shell: bash
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-tag.outputs.commit }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          components: clippy
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Typecheck frontend
+        run: npm run typecheck
+
+      - name: Run frontend unit tests
+        shell: bash
+        run: node --test tests/*.test.ts
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Run Rust Clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Build macOS Universal app & DMG
+        run: npm run tauri -- build --target universal-apple-darwin --bundles app,dmg
+
+      - name: Verify Universal binary architectures
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="src-tauri/target/universal-apple-darwin/release/slate"
+          ARCHS=$(lipo -archs "$BIN")
+          echo "Universal binary ($BIN) architectures: $ARCHS"
+          if [[ "$ARCHS" != *"arm64"* || "$ARCHS" != *"x86_64"* ]]; then
+            echo "::error::Expected arm64 and x86_64 slices in universal binary, got: $ARCHS"
+            exit 1
+          fi
+
       - name: Collect macOS artifacts
-        if: runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
@@ -165,21 +237,104 @@ jobs:
           cp "${DMGS[@]}" release-assets/
           ls -lh release-assets
 
-      - name: Upload build artifact
+      - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact_name }}
+          name: slate-macos
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-macos-fallback:
+    name: Build (macOS Universal Fallback)
+    needs: [resolve-tag, build-macos]
+    if: always() && needs.resolve-tag.result == 'success' && needs.build-macos.result != 'success' && needs.build-macos.outputs.started != 'true'
+    runs-on: ${{ (inputs.macos_runner || 'macos-15-intel') == 'macos-15' && 'macos-15-intel' || 'macos-15' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-tag.outputs.commit }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          components: clippy
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Typecheck frontend
+        run: npm run typecheck
+
+      - name: Run frontend unit tests
+        shell: bash
+        run: node --test tests/*.test.ts
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Run Rust Clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Build macOS Universal app & DMG
+        run: npm run tauri -- build --target universal-apple-darwin --bundles app,dmg
+
+      - name: Verify Universal binary architectures
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="src-tauri/target/universal-apple-darwin/release/slate"
+          ARCHS=$(lipo -archs "$BIN")
+          echo "Universal binary ($BIN) architectures: $ARCHS"
+          if [[ "$ARCHS" != *"arm64"* || "$ARCHS" != *"x86_64"* ]]; then
+            echo "::error::Expected arm64 and x86_64 slices in universal binary, got: $ARCHS"
+            exit 1
+          fi
+
+      - name: Collect macOS artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          shopt -s nullglob
+          DMGS=(src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg)
+          if [ ${#DMGS[@]} -eq 0 ]; then
+            echo "::error::No macOS universal DMG found!"
+            ls -la src-tauri/target/universal-apple-darwin/release/bundle/ || true
+            exit 1
+          fi
+          cp "${DMGS[@]}" release-assets/
+          ls -lh release-assets
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: slate-macos
           path: release-assets/*
           if-no-files-found: error
 
   publish:
     name: Publish Synced Release
-    needs: [resolve-tag, build]
+    needs: [resolve-tag, build-windows, build-macos, build-macos-fallback]
+    if: always() && needs.resolve-tag.result == 'success' && needs.build-windows.result == 'success' && (needs.build-macos.result == 'success' || needs.build-macos-fallback.result == 'success')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          ref: ${{ needs.resolve-tag.outputs.commit }}
           fetch-depth: 0
 
       - name: Download Windows artifact
@@ -195,12 +350,14 @@ jobs:
           path: dist-release
 
       - name: Verify both Windows and macOS installers exist
+        env:
+          VERSION: ${{ needs.resolve-tag.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
           ls -lh dist-release
-          ls dist-release/*.exe >/dev/null
-          ls dist-release/*.dmg >/dev/null
+          ls dist-release/*_"${VERSION}"_*.exe >/dev/null
+          ls dist-release/*_"${VERSION}"_*.dmg >/dev/null
 
       - name: Create or update GitHub Release
         env:
