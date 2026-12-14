@@ -346,6 +346,12 @@ function mergeSettings(raw: string): SlateSettings {
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      navigationMode:
+        parsed.navigationMode === 'auto' ||
+        parsed.navigationMode === 'trackpad' ||
+        parsed.navigationMode === 'mouse'
+          ? parsed.navigationMode
+          : DEFAULT_SETTINGS.navigationMode,
       // In-app motion setting wins over the OS. First run (no saved value) starts from the OS preference.
       reducedMotion:
         typeof parsed.reducedMotion === 'boolean'

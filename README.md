@@ -48,6 +48,13 @@
   </tr>
 </table>
 
+## What's new in v11.4 — Laptop & Trackpad Support
+
+- **Smooth pinch-to-zoom everywhere:** Windows Precision Touchpads, macOS trackpads, and 2-in-1 touchscreens now pinch-zoom smoothly at the cursor — even when hovering over selection handles — without triggering native WebView page zoom or accidentally inverting pinch direction.
+- **True 2D two-finger trackpad panning:** Slide two fingers in any direction (up, down, sideways, diagonally) to pan smoothly across the canvas without jittering into accidental zoom.
+- **Navigation mode (`Auto` / `Trackpad` / `Mouse`):** Auto-detects trackpad 2-finger pan vs notched mouse-wheel zoom out of the box, with manual overrides in *Settings → Canvas & Controls* and the Command Palette (`Ctrl+K`).
+- **Laptop keyboard & gesture polish:** `Ctrl+Shift+=` (`Ctrl++`) now zooms in on numpadless laptops, two-finger swipe back/forward navigation and overscroll bounce are disabled, and the `?` cheat sheet includes trackpad gestures.
+
 ## What's new in v11.3 — Steady Hands Pass
 
 - **New board in one key:** `Ctrl+N` makes a new board, and `Ctrl+E` jumps back to the board you were just on (press again to bounce back).

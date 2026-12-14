@@ -298,8 +298,11 @@ export type ActionId =
 
 export type MatchSizeMode = 'width' | 'height' | 'both';
 
+export type NavigationMode = 'auto' | 'trackpad' | 'mouse';
+
 export interface SlateSettings {
   keybindings: Record<ActionId, string>;
+  navigationMode: NavigationMode;
   emptyDragMode: 'pan' | 'marquee';
   zoomSpeed: number;
   invertZoom: boolean;
@@ -375,6 +378,7 @@ export const DEFAULT_KEYBINDINGS: Record<ActionId, string> = {
 
 export const DEFAULT_SETTINGS: SlateSettings = {
   keybindings: { ...DEFAULT_KEYBINDINGS },
+  navigationMode: 'auto',
   emptyDragMode: 'pan',
   zoomSpeed: 1.0,
   invertZoom: false,

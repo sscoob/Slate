@@ -1,6 +1,12 @@
 import { flushSync } from 'react-dom';
 import { dataUrlToBlob } from '../imageData';
 import { revealFileLabel, isMacOS, effectiveMouseButton } from '../platform.ts';
+import {
+  classifyWheelEvent,
+  computeTwoFingerTouchTransform,
+  createWheelClassifierState,
+  type TouchPoint,
+} from '../trackpad.ts';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Konva from 'konva';
 import { useCanvasMotion, skipSpawnFx, suppressSpawnFx } from '../canvasMotion';
@@ -435,9 +441,10 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
   );
 });
 
-function zoomAtPoint(x: number, y: number, factor: number) {
+function zoomAtPoint(x: number, y: number, factor: number, isPinch = false) {
   const { viewport, settings, setViewport } = useSlateStore.getState();
-  const speed = settings.zoomSpeed * (settings.invertZoom ? -1 : 1);
+  // Physical pinch-to-zoom should never be inverted by the mouse-wheel invert toggle.
+  const speed = settings.zoomSpeed * (!isPinch && settings.invertZoom ? -1 : 1);
   const scale = Math.min(5, Math.max(0.1, viewport.scale * Math.pow(factor, speed)));
   const ratio = scale / viewport.scale;
   setViewport({ x: x - (x - viewport.x) * ratio, y: y - (y - viewport.y) * ratio, scale });
@@ -448,6 +455,7 @@ interface CanvasStageProps {
 }
 
 export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<Konva.Stage | null>(null);
   useCanvasMotion(stageRef);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -798,51 +806,140 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   };
 
   const gestureScale = useRef<number | null>(null);
+  const wheelClassifierRef = useRef(createWheelClassifierState());
+  const touchPairRef = useRef<{ a: TouchPoint; b: TouchPoint } | null>(null);
 
   useEffect(() => {
-    const stage = stageRef.current;
-    if (!stage || !isMacOS()) return;
-    const container = stage.container();
-    const start = () => { gestureScale.current = 1; };
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return;
+
+    // Non-passive native wheel listener on the full canvas wrapper so trackpad pinch-to-zoom
+    // and two-finger 2D pan work everywhere (including over TransformOverlay handles) and
+    // never leak to WebView2/WKWebView page zoom.
+    const onWheel = (evt: WheelEvent) => {
+      const target = evt.target;
+      if (
+        !evt.ctrlKey &&
+        !evt.metaKey &&
+        target instanceof HTMLTextAreaElement &&
+        target.classList.contains('inline-node-editor') &&
+        target.scrollHeight > target.clientHeight + 1
+      ) {
+        return;
+      }
+      evt.preventDefault();
+      if (gestureScale.current !== null) return;
+
+      const state = useSlateStore.getState();
+      state.stopViewportMotion();
+      const action = classifyWheelEvent(
+        evt,
+        state.settings.navigationMode,
+        wheelClassifierRef.current,
+        performance.now(),
+        window.innerHeight,
+      );
+      if (action.kind === 'ignore') return;
+      if (action.kind === 'pan') {
+        const vp = useSlateStore.getState().viewport;
+        setViewport({ ...vp, x: vp.x - action.dx, y: vp.y - action.dy });
+        return;
+      }
+      const rect = wrapper.getBoundingClientRect();
+      zoomAtPoint(evt.clientX - rect.left, evt.clientY - rect.top, action.factor, action.isPinch);
+    };
+
+    // Two-finger touchscreen pinch-to-zoom + pan for 2-in-1 laptops.
+    const onTouchStart = (evt: TouchEvent) => {
+      if (evt.touches.length === 2) {
+        evt.preventDefault();
+        useSlateStore.getState().stopViewportMotion();
+        touchPairRef.current = {
+          a: { x: evt.touches[0].clientX, y: evt.touches[0].clientY },
+          b: { x: evt.touches[1].clientX, y: evt.touches[1].clientY },
+        };
+      } else {
+        touchPairRef.current = null;
+      }
+    };
+    const onTouchMove = (evt: TouchEvent) => {
+      if (evt.touches.length !== 2 || !touchPairRef.current) return;
+      evt.preventDefault();
+      const nextA = { x: evt.touches[0].clientX, y: evt.touches[0].clientY };
+      const nextB = { x: evt.touches[1].clientX, y: evt.touches[1].clientY };
+      const tf = computeTwoFingerTouchTransform(
+        touchPairRef.current.a,
+        touchPairRef.current.b,
+        nextA,
+        nextB,
+      );
+      touchPairRef.current = { a: nextA, b: nextB };
+      const { viewport: vp, settings: st, setViewport: applyVp } = useSlateStore.getState();
+      const nextScale = Math.min(5, Math.max(0.1, vp.scale * Math.pow(tf.scaleFactor, st.zoomSpeed)));
+      const ratio = nextScale / vp.scale;
+      const rect = wrapper.getBoundingClientRect();
+      const cx = tf.centerX - rect.left;
+      const cy = tf.centerY - rect.top;
+      const shiftedX = vp.x + tf.panDx;
+      const shiftedY = vp.y + tf.panDy;
+      applyVp({
+        x: cx - (cx - shiftedX) * ratio,
+        y: cy - (cy - shiftedY) * ratio,
+        scale: nextScale,
+      });
+    };
+    const onTouchEnd = (evt: TouchEvent) => {
+      if (evt.touches.length < 2) touchPairRef.current = null;
+    };
+
+    wrapper.addEventListener('wheel', onWheel, { passive: false });
+    wrapper.addEventListener('touchstart', onTouchStart, { passive: false });
+    wrapper.addEventListener('touchmove', onTouchMove, { passive: false });
+    wrapper.addEventListener('touchend', onTouchEnd);
+    wrapper.addEventListener('touchcancel', onTouchEnd);
+
+    // macOS WKWebView native trackpad pinch gestures.
+    const start = (event: Event) => {
+      event.preventDefault();
+      useSlateStore.getState().stopViewportMotion();
+      gestureScale.current = 1;
+    };
     const change = (event: Event) => {
+      event.preventDefault();
       const gesture = event as MouseEvent & { scale: number };
       const previous = gestureScale.current;
       if (previous === null || !Number.isFinite(gesture.scale) || gesture.scale <= 0) return;
       gestureScale.current = gesture.scale;
-      const bounds = container.getBoundingClientRect();
-      zoomAtPoint(gesture.clientX - bounds.left, gesture.clientY - bounds.top, gesture.scale / previous);
+      const bounds = wrapper.getBoundingClientRect();
+      zoomAtPoint(
+        gesture.clientX - bounds.left,
+        gesture.clientY - bounds.top,
+        gesture.scale / previous,
+        true,
+      );
     };
-    const end = () => { gestureScale.current = null; };
-    container.addEventListener('gesturestart', start);
-    container.addEventListener('gesturechange', change);
-    window.addEventListener('gestureend', end);
+    const end = () => {
+      gestureScale.current = null;
+    };
+    if (isMacOS()) {
+      wrapper.addEventListener('gesturestart', start, { passive: false });
+      wrapper.addEventListener('gesturechange', change, { passive: false });
+      window.addEventListener('gestureend', end);
+    }
     return () => {
-      container.removeEventListener('gesturestart', start);
-      container.removeEventListener('gesturechange', change);
-      window.removeEventListener('gestureend', end);
+      wrapper.removeEventListener('wheel', onWheel);
+      wrapper.removeEventListener('touchstart', onTouchStart);
+      wrapper.removeEventListener('touchmove', onTouchMove);
+      wrapper.removeEventListener('touchend', onTouchEnd);
+      wrapper.removeEventListener('touchcancel', onTouchEnd);
+      if (isMacOS()) {
+        wrapper.removeEventListener('gesturestart', start);
+        wrapper.removeEventListener('gesturechange', change);
+        window.removeEventListener('gestureend', end);
+      }
       end();
     };
-  }, []);
-
-  const handleWheel = (e: Konva.KonvaEventObject<WheelEvent>) => {
-    e.evt.preventDefault();
-    if (gestureScale.current !== null) return;
-    // Shift+wheel or a sideways scroll (tilt wheel, trackpad swipe) pans horizontally.
-    const horizontal = !e.evt.ctrlKey && (e.evt.shiftKey || Math.abs(e.evt.deltaX) > Math.abs(e.evt.deltaY));
-    if (horizontal) {
-      const dx = e.evt.shiftKey && Math.abs(e.evt.deltaX) < 0.01 ? e.evt.deltaY : e.evt.deltaX;
-      if (Math.abs(dx) < 0.01) return;
-      const vp = useSlateStore.getState().viewport;
-      setViewport({ ...vp, x: vp.x - Math.max(-240, Math.min(240, dx)) });
-      return;
-    }
-    if (Math.abs(e.evt.deltaY) < 0.01) return;
-    const pointer = stageRef.current?.getPointerPosition();
-    if (!pointer) return;
-    const pinchGain = isMacOS() && e.evt.ctrlKey ? 10 : 1;
-    const delta = Math.max(-180, Math.min(180, e.evt.deltaY * pinchGain));
-    zoomAtPoint(pointer.x, pointer.y, Math.pow(1.001, -delta));
-  };
+  }, [setViewport]);
 
   const handleMouseDown = (e: Konva.KonvaEventObject<MouseEvent>) => {
     const evt = e.evt;
@@ -1827,6 +1924,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
 
   return (
     <div
+      ref={wrapperRef}
       className="canvas-wrapper"
       style={{ ...bgStyle, cursor: stageCursor }}
       onContextMenu={(e) => e.preventDefault()}
@@ -1844,7 +1942,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         y={viewport.y}
         scaleX={viewport.scale}
         scaleY={viewport.scale}
-        onWheel={handleWheel}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}

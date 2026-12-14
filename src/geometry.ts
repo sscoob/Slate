@@ -575,13 +575,18 @@ export function normalizeKeyEvent(
   isMac = isMacOS(),
 ): string {
   const parts: string[] = [];
-  if (e.ctrlKey || e.metaKey) parts.push('ctrl');
+  const hasMod = Boolean(e.ctrlKey || e.metaKey);
+  if (hasMod) parts.push('ctrl');
   if (e.altKey) parts.push('alt');
-  if (e.shiftKey) parts.push('shift');
+  // On US/laptop keyboards without a numpad, '+' is Shift+'='; treat Ctrl/Cmd++ the same as Ctrl/Cmd+=.
+  const isShiftedPlus = hasMod && !e.altKey && e.key === '+';
+  if (e.shiftKey && !isShiftedPlus) parts.push('shift');
 
   let key = e.key.toLowerCase();
   if (key === ' ') key = 'space';
-  else if (key === '+') key = '=';
+  else if (key === '+' || e.code === 'NumpadAdd') key = '=';
+  else if (e.code === 'NumpadSubtract') key = '-';
+  else if (e.code && /^Numpad[0-9]$/.test(e.code)) key = e.code.slice(6);
   else if (key === '?') key = '/';
   else if (key === '{') key = '[';
   else if (key === '}') key = ']';

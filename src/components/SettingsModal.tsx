@@ -402,6 +402,32 @@ export const SettingsModal: React.FC = () => {
               <div className="settings-sections">
                 <section className="settings-section">
                   <div className="settings-section-title">Navigation</div>
+                  {matches('navigation mode trackpad mouse laptop pinch scroll two finger pan auto') && (
+                    <div className="setting-row">
+                      <div className="setting-meta">
+                        <span>Navigation mode</span>
+                        <small>
+                          {settings.navigationMode === 'trackpad'
+                            ? '2-finger scroll pans in 2D · Pinch or Ctrl+scroll zooms'
+                            : settings.navigationMode === 'mouse'
+                              ? 'Wheel zooms · Pinch still zooms · Shift+wheel pans sideways'
+                              : 'Auto-detects trackpad 2-finger pan vs mouse wheel zoom · Pinch always zooms'}
+                        </small>
+                      </div>
+                      <select
+                        value={settings.navigationMode}
+                        onChange={(e) =>
+                          updateSettings({
+                            navigationMode: e.target.value as 'auto' | 'trackpad' | 'mouse',
+                          })
+                        }
+                      >
+                        <option value="auto">Auto (Trackpad + Mouse)</option>
+                        <option value="trackpad">Trackpad</option>
+                        <option value="mouse">Mouse</option>
+                      </select>
+                    </div>
+                  )}
                   {matches('empty canvas left drag pan marquee') && (
                     <div className="setting-row">
                       <span>Empty-canvas left-drag</span>
@@ -418,7 +444,7 @@ export const SettingsModal: React.FC = () => {
                       </select>
                     </div>
                   )}
-                  {matches('zoom speed wheel') && (
+                  {matches('zoom speed wheel pinch trackpad') && (
                     <div className="setting-row">
                       <span>Zoom speed ({settings.zoomSpeed.toFixed(1)}x)</span>
                       <input

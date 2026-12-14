@@ -721,6 +721,11 @@ export const App: React.FC = () => {
     window.addEventListener('copy', onClipboard);
     window.addEventListener('cut', onClipboard);
     const preventPageZoom = (event: Event) => event.preventDefault();
+    // Block native WebView2/WKWebView browser zoom when pinching over chrome or modals.
+    const preventWheelPageZoom = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) event.preventDefault();
+    };
+    window.addEventListener('wheel', preventWheelPageZoom, { passive: false });
     if (isMacOS()) {
       window.addEventListener('gesturestart', preventPageZoom, { passive: false });
       window.addEventListener('gesturechange', preventPageZoom, { passive: false });
@@ -750,6 +755,7 @@ export const App: React.FC = () => {
       void menu?.then(unlisten => unlisten?.());
       window.removeEventListener('copy', onClipboard);
       window.removeEventListener('cut', onClipboard);
+      window.removeEventListener('wheel', preventWheelPageZoom);
       window.removeEventListener('gesturestart', preventPageZoom);
       window.removeEventListener('gesturechange', preventPageZoom);
     };

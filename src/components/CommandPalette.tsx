@@ -268,6 +268,37 @@ const CommandPaletteInner: React.FC = () => {
         run: () => { close(); useSlateStore.getState().setSidebarOpen(!sidebarOpen); },
       },
       {
+        id: 'act-nav-mode',
+        group: 'Actions',
+        label: `Switch Navigation Mode (${
+          settings.navigationMode === 'trackpad'
+            ? 'Trackpad -> Mouse'
+            : settings.navigationMode === 'mouse'
+              ? 'Mouse -> Auto'
+              : 'Auto -> Trackpad'
+        })`,
+        hint: `Current: ${settings.navigationMode}`,
+        icon: <MousePointer2 size={14} />,
+        run: () => {
+          close();
+          const next =
+            settings.navigationMode === 'auto'
+              ? 'trackpad'
+              : settings.navigationMode === 'trackpad'
+                ? 'mouse'
+                : 'auto';
+          const st = useSlateStore.getState();
+          st.updateSettings({ navigationMode: next });
+          st.showToast(
+            next === 'trackpad'
+              ? 'Navigation: Trackpad (2-finger pan, pinch zoom)'
+              : next === 'mouse'
+                ? 'Navigation: Mouse (wheel zoom)'
+                : 'Navigation: Auto (Trackpad + Mouse)',
+          );
+        },
+      },
+      {
         id: 'act-snap-grid',
         group: 'Actions',
         label: settings.snapToGrid ? 'Turn Off Snap to Grid' : 'Turn On Snap to Grid',
