@@ -51,7 +51,7 @@ jobs:
         run: npm run build
 
       - name: Run frontend unit tests
-        run: node --test tests/geometry.test.ts tests/board-persistence.test.ts tests/microfeatures.test.ts tests/trackpad.test.ts
+        run: node --test tests/geometry.test.ts tests/board-persistence.test.ts tests/microfeatures.test.ts tests/trackpad.test.ts tests/stroke-smoothing.test.ts
 
       - name: Warm up macOS pasteboard service
         if: runner.os == 'macOS'

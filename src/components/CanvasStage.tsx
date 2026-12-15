@@ -7,6 +7,11 @@ import {
   createWheelClassifierState,
   type TouchPoint,
 } from '../trackpad.ts';
+import {
+  appendSmoothedPoint,
+  finalizeStrokePoints,
+  traceSmoothStrokePath,
+} from '../strokeSmoothing.ts';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Konva from 'konva';
 import { useCanvasMotion, skipSpawnFx, suppressSpawnFx } from '../canvasMotion';
@@ -19,6 +24,7 @@ import {
   Layer,
   Line,
   Rect,
+  Shape,
   Stage,
   Text,
 } from 'react-konva';
@@ -67,10 +73,10 @@ import { SelectionOverlay } from './SelectionOverlay';
 import { ShapeRenderer } from './ShapeRenderer';
 import { TransformOverlay } from './TransformOverlay';
 
-// Cap Konva backing-store pixelRatio at 2x to keep HiDPI sharpness without 3x/4x VRAM bloat
+// Always supersample at 2x so thin freehand strokes stay crisp on 100%/125%/150% displays without 3x/4x VRAM bloat
 Konva.hitOnDragEnabled = false;
 if (typeof window !== 'undefined') {
-  Konva.pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  Konva.pixelRatio = 2;
 }
 
 const MAX_IMAGE_CACHE = 48;
@@ -535,6 +541,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   const [hoveredSectionId, setHoveredSectionId] = useState<string | null>(null);
 
   const [draftStroke, setDraftStroke] = useState<Stroke | null>(null);
+  const draftStrokePointsRef = useRef<number[]>([]);
+  const draftShapeRef = useRef<Konva.Shape | null>(null);
+  const draftPointerMoveSeenRef = useRef(false);
   const [draftShape, setDraftShape] = useState<{
     type: ShapeKind;
     startX: number;
@@ -707,7 +716,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   useEffect(() => {
     let mq: MediaQueryList | null = null;
     const onDprChange = () => {
-      Konva.pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+      Konva.pixelRatio = 2;
       setStageSize({ width: window.innerWidth, height: window.innerHeight });
       stageRef.current?.batchDraw();
       bind();
@@ -1006,6 +1015,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       setSelectedIds([]);
       const col =
         tool === 'highlighter' ? settings.defaultHighlighterColor : strokeColor;
+      draftStrokePointsRef.current = [wx, wy];
+      draftPointerMoveSeenRef.current = false;
       setDraftStroke({
         id: makeId('stroke'),
         tool,
@@ -1232,16 +1243,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     }
 
     if (draftStroke) {
-      if (evt.shiftKey && draftStroke.points.length >= 2) {
-        const startPt = { x: draftStroke.points[0], y: draftStroke.points[1] };
-        const endPt = constrainStraightLinePoint(startPt, { x: wx, y: wy });
-        setDraftStroke((prev) =>
-          prev ? { ...prev, points: [startPt.x, startPt.y, endPt.x, endPt.y] } : null,
-        );
-      } else {
-        setDraftStroke((prev) =>
-          prev ? { ...prev, points: [...prev.points, wx, wy] } : null,
-        );
+      // High-frequency pointermove handles real mouse/trackpad/stylus input; keep fallback for synthetic MouseEvents
+      if (!draftPointerMoveSeenRef.current) {
+        const pts = draftStrokePointsRef.current;
+        if (evt.shiftKey && pts.length >= 2) {
+          const startPt = { x: pts[0], y: pts[1] };
+          const endPt = constrainStraightLinePoint(startPt, { x: wx, y: wy });
+          draftStrokePointsRef.current = [startPt.x, startPt.y, endPt.x, endPt.y];
+          draftShapeRef.current?.getLayer()?.batchDraw();
+        } else if (appendSmoothedPoint(pts, wx, wy, viewport.scale)) {
+          draftShapeRef.current?.getLayer()?.batchDraw();
+        }
       }
       return;
     }
@@ -1346,9 +1358,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       return;
     }
     if (draftStroke) {
-      const pts = draftStroke.points;
-      // A plain click leaves a dot instead of nothing.
-      addStroke(pts.length >= 4 ? draftStroke : { ...draftStroke, points: [pts[0], pts[1], pts[0] + 0.01, pts[1]] });
+      const rawPts = draftStrokePointsRef.current.length >= 2 ? draftStrokePointsRef.current : draftStroke.points;
+      const finalPts = finalizeStrokePoints(rawPts, viewport.scale);
+      if (finalPts.length >= 4) {
+        addStroke({ ...draftStroke, points: finalPts });
+      }
+      draftStrokePointsRef.current = [];
+      draftPointerMoveSeenRef.current = false;
       setDraftStroke(null);
       return;
     }
@@ -1492,6 +1508,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       erasingRef.current = false;
       quickFlowDragRef.current = null;
       clickIntentRef.current.isDown = false;
+      draftStrokePointsRef.current = [];
+      draftPointerMoveSeenRef.current = false;
       setDraftStroke(null);
       setDraftShape(null);
       setDraftArrow(null);
@@ -1507,6 +1525,48 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     };
   }, []);
 
+  // High-frequency coalesced pointer sampling for silky-smooth live drawing without per-pixel React re-renders
+  useEffect(() => {
+    if (!draftStroke) return;
+    const onPointerMove = (evt: PointerEvent) => {
+      const wrapper = wrapperRef.current;
+      if (!wrapper) return;
+      draftPointerMoveSeenRef.current = true;
+      const rect = wrapper.getBoundingClientRect();
+      const vp = useSlateStore.getState().viewport;
+      const pts = draftStrokePointsRef.current;
+
+      if (evt.shiftKey && pts.length >= 2) {
+        const wx = (evt.clientX - rect.left - vp.x) / vp.scale;
+        const wy = (evt.clientY - rect.top - vp.y) / vp.scale;
+        const startPt = { x: pts[0], y: pts[1] };
+        const endPt = constrainStraightLinePoint(startPt, { x: wx, y: wy });
+        draftStrokePointsRef.current = [startPt.x, startPt.y, endPt.x, endPt.y];
+        draftShapeRef.current?.getLayer()?.batchDraw();
+        return;
+      }
+
+      const coalesced =
+        typeof evt.getCoalescedEvents === 'function' ? evt.getCoalescedEvents() : [];
+      const samples = coalesced.length > 0 ? coalesced : [evt];
+      let changed = false;
+      for (const sample of samples) {
+        const wx = (sample.clientX - rect.left - vp.x) / vp.scale;
+        const wy = (sample.clientY - rect.top - vp.y) / vp.scale;
+        if (appendSmoothedPoint(pts, wx, wy, vp.scale)) {
+          changed = true;
+        }
+      }
+      if (changed) {
+        draftShapeRef.current?.getLayer()?.batchDraw();
+      }
+    };
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+    };
+  }, [draftStroke]);
+
   // Esc while drawing a stroke, shape, arrow, or marquee cancels it without placing anything.
   const draftActiveRef = useRef(false);
   draftActiveRef.current = Boolean(draftStroke || draftShape || draftArrow || marquee);
@@ -1516,6 +1576,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       e.preventDefault();
       clickIntentRef.current.isDown = false;
       quickFlowDragRef.current = null;
+      draftStrokePointsRef.current = [];
+      draftPointerMoveSeenRef.current = false;
       setDraftStroke(null);
       setDraftShape(null);
       setDraftArrow(null);
@@ -1982,29 +2044,44 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                 onDragMove={(e) => handleStrokeDragMove(st, e)}
                 onDragEnd={handleNodeDragEnd}
               >
-                <Line
-                  points={st.points}
+                <Shape
+                  sceneFunc={(ctx, shape) => {
+                    ctx.beginPath();
+                    traceSmoothStrokePath(ctx, st.points);
+                    ctx.strokeShape(shape);
+                  }}
+                  hitFunc={(ctx, shape) => {
+                    ctx.beginPath();
+                    traceSmoothStrokePath(ctx, st.points);
+                    ctx.strokeShape(shape);
+                  }}
                   stroke={st.color}
                   strokeWidth={st.strokeWidth}
                   opacity={isHovered && !isSelected ? Math.min(0.6, st.opacity + 0.16) : st.opacity}
-                  tension={0.5}
                   lineCap="round"
                   lineJoin="round"
                   hitStrokeWidth={hitW}
+                  perfectDrawEnabled={false}
                 />
               </Group>
             );
           })}
 
           {draftStroke && draftStroke.tool === 'highlighter' && (
-            <Line
-              points={draftStroke.points}
+            <Shape
+              ref={draftShapeRef}
+              sceneFunc={(ctx, shape) => {
+                ctx.beginPath();
+                traceSmoothStrokePath(ctx, draftStrokePointsRef.current);
+                ctx.strokeShape(shape);
+              }}
               stroke={draftStroke.color}
               strokeWidth={draftStroke.strokeWidth}
               opacity={draftStroke.opacity}
-              tension={0.5}
               lineCap="round"
               lineJoin="round"
+              listening={false}
+              perfectDrawEnabled={false}
             />
           )}
 
@@ -2812,29 +2889,44 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                 onDragMove={(e) => handleStrokeDragMove(st, e)}
                 onDragEnd={handleNodeDragEnd}
               >
-                <Line
-                  points={st.points}
+                <Shape
+                  sceneFunc={(ctx, shape) => {
+                    ctx.beginPath();
+                    traceSmoothStrokePath(ctx, st.points);
+                    ctx.strokeShape(shape);
+                  }}
+                  hitFunc={(ctx, shape) => {
+                    ctx.beginPath();
+                    traceSmoothStrokePath(ctx, st.points);
+                    ctx.strokeShape(shape);
+                  }}
                   stroke={isSelected || isHovered ? settings.accentColor : st.color}
                   strokeWidth={isHovered && !isSelected ? st.strokeWidth + 1.5 : st.strokeWidth}
                   opacity={st.opacity}
-                  tension={0.45}
                   lineCap="round"
                   lineJoin="round"
                   hitStrokeWidth={hitW}
+                  perfectDrawEnabled={false}
                 />
               </Group>
             );
           })}
 
           {draftStroke && draftStroke.tool !== 'highlighter' && (
-            <Line
-              points={draftStroke.points}
+            <Shape
+              ref={draftShapeRef}
+              sceneFunc={(ctx, shape) => {
+                ctx.beginPath();
+                traceSmoothStrokePath(ctx, draftStrokePointsRef.current);
+                ctx.strokeShape(shape);
+              }}
               stroke={draftStroke.color}
               strokeWidth={draftStroke.strokeWidth}
               opacity={draftStroke.opacity}
-              tension={0.45}
               lineCap="round"
               lineJoin="round"
+              listening={false}
+              perfectDrawEnabled={false}
             />
           )}
 

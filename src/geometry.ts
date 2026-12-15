@@ -1,4 +1,5 @@
 import { formatPlatformHint, isMacOS } from './platform.ts';
+import { buildSmoothSvgPath } from './strokeSmoothing.ts';
 import { isFontFamilyKey } from './types.ts';
 import type {
   AlignMode,
@@ -1168,11 +1169,12 @@ export function buildSvgExport(
 
   for (const st of strokes.filter((s) => s.tool === 'highlighter')) {
     const wpts = getStrokeWorldPoints(st);
-    const pts = [];
-    for (let i = 0; i < wpts.length; i += 2) pts.push(`${wpts[i]},${wpts[i + 1]}`);
-    parts.push(
-      `<polyline points="${pts.join(' ')}" fill="none" stroke="${escapeXml(st.color)}" stroke-width="${st.strokeWidth}" opacity="${st.opacity}" stroke-linecap="round" stroke-linejoin="round" />`,
-    );
+    const d = buildSmoothSvgPath(wpts);
+    if (d) {
+      parts.push(
+        `<path d="${d}" fill="none" stroke="${escapeXml(st.color)}" stroke-width="${st.strokeWidth}" opacity="${st.opacity}" stroke-linecap="round" stroke-linejoin="round" />`,
+      );
+    }
   }
 
   for (const n of nodes) {
@@ -1328,11 +1330,12 @@ export function buildSvgExport(
 
   for (const st of strokes.filter((s) => s.tool !== 'highlighter')) {
     const wpts = getStrokeWorldPoints(st);
-    const pts = [];
-    for (let i = 0; i < wpts.length; i += 2) pts.push(`${wpts[i]},${wpts[i + 1]}`);
-    parts.push(
-      `<polyline points="${pts.join(' ')}" fill="none" stroke="${escapeXml(st.color)}" stroke-width="${st.strokeWidth}" opacity="${st.opacity}" stroke-linecap="round" stroke-linejoin="round" />`,
-    );
+    const d = buildSmoothSvgPath(wpts);
+    if (d) {
+      parts.push(
+        `<path d="${d}" fill="none" stroke="${escapeXml(st.color)}" stroke-width="${st.strokeWidth}" opacity="${st.opacity}" stroke-linecap="round" stroke-linejoin="round" />`,
+      );
+    }
   }
 
   parts.push(`</svg>`);

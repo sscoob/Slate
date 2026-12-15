@@ -440,12 +440,23 @@ export const Toolbar: React.FC = () => {
   };
 
   useLayoutEffect(() => {
+    const groupEl = toolGroupRef.current;
     const btnEl = toolBtnRefs.current[tool];
-    if (!btnEl) return;
+    if (!groupEl || !btnEl) return;
     const measure = () => {
+      // Walk offsetParent up to toolGroupRef so wrapped buttons (like Shapes inside .popover-anchor)
+      // resolve their true offset inside .tool-group instead of (0, 0) inside the wrapper.
+      let left = 0;
+      let top = 0;
+      let cur: HTMLElement | null = btnEl;
+      while (cur && cur !== groupEl) {
+        left += cur.offsetLeft;
+        top += cur.offsetTop;
+        cur = cur.offsetParent as HTMLElement | null;
+      }
       setPillGeom({
-        left: btnEl.offsetLeft,
-        top: btnEl.offsetTop,
+        left,
+        top,
         width: btnEl.offsetWidth,
         height: btnEl.offsetHeight,
       });
