@@ -46,6 +46,8 @@ export const ContextMenu: React.FC = () => {
   const menu = useSlateStore((s) => s.contextMenu);
   const selectedIds = useSlateStore((s) => s.selectedIds);
   const nodes = useSlateStore((s) => s.nodes);
+  const strokes = useSlateStore((s) => s.strokes);
+  const edges = useSlateStore((s) => s.edges);
   const clipboard = useSlateStore((s) => s.clipboard);
   const uiScale = useSlateStore((s) => s.settings.uiScale || 1);
 
@@ -100,7 +102,11 @@ export const ContextMenu: React.FC = () => {
 
   const close = () => setContextMenu(null);
 
-  const hasGrouped = nodes.some((n) => selectedIds.includes(n.id) && Boolean(n.groupId));
+  const selSet = new Set(selectedIds);
+  const hasGrouped =
+    nodes.some((n) => selSet.has(n.id) && Boolean(n.groupId)) ||
+    strokes.some((st) => selSet.has(st.id) && Boolean(st.groupId)) ||
+    edges.some((ed) => selSet.has(ed.id) && Boolean(ed.groupId));
   const targetAppNode = menu.targetId
     ? nodes.find((n) => n.id === menu.targetId && n.type === 'app')
     : undefined;

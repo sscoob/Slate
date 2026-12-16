@@ -978,6 +978,11 @@ export const useSlateStore = create<SlateState>((set, get) => {
         viewportAnimFrame = null;
         viewportAnimTarget = null;
       }
+      if (get().settings.reducedMotion) {
+        set({ viewport: target });
+        scheduleSave();
+        return;
+      }
       viewportAnimTarget = target;
       const start = { ...get().viewport };
       const t0 = performance.now();
@@ -1799,32 +1804,50 @@ export const useSlateStore = create<SlateState>((set, get) => {
     bringSelectedForward: () => {
       const idSet = new Set(get().selectedIds);
       if (idSet.size === 0) return;
-      get().pushHistory();
-      set((s) => {
-        const arr = [...s.nodes];
-        for (let i = arr.length - 2; i >= 0; i--) {
-          if (idSet.has(arr[i].id) && !idSet.has(arr[i + 1].id)) {
-            [arr[i], arr[i + 1]] = [arr[i + 1], arr[i]];
-          }
+      const { nodes, strokes } = get();
+      const nextNodes = [...nodes];
+      const nextStrokes = [...strokes];
+      let moved = false;
+      for (let i = nextNodes.length - 2; i >= 0; i--) {
+        if (idSet.has(nextNodes[i].id) && !idSet.has(nextNodes[i + 1].id)) {
+          [nextNodes[i], nextNodes[i + 1]] = [nextNodes[i + 1], nextNodes[i]];
+          moved = true;
         }
-        return { nodes: arr };
-      });
+      }
+      for (let i = nextStrokes.length - 2; i >= 0; i--) {
+        if (idSet.has(nextStrokes[i].id) && !idSet.has(nextStrokes[i + 1].id)) {
+          [nextStrokes[i], nextStrokes[i + 1]] = [nextStrokes[i + 1], nextStrokes[i]];
+          moved = true;
+        }
+      }
+      if (!moved) return;
+      get().pushHistory();
+      set({ nodes: nextNodes, strokes: nextStrokes });
       scheduleSave();
     },
 
     sendSelectedBackward: () => {
       const idSet = new Set(get().selectedIds);
       if (idSet.size === 0) return;
-      get().pushHistory();
-      set((s) => {
-        const arr = [...s.nodes];
-        for (let i = 1; i < arr.length; i++) {
-          if (idSet.has(arr[i].id) && !idSet.has(arr[i - 1].id)) {
-            [arr[i], arr[i - 1]] = [arr[i - 1], arr[i]];
-          }
+      const { nodes, strokes } = get();
+      const nextNodes = [...nodes];
+      const nextStrokes = [...strokes];
+      let moved = false;
+      for (let i = 1; i < nextNodes.length; i++) {
+        if (idSet.has(nextNodes[i].id) && !idSet.has(nextNodes[i - 1].id)) {
+          [nextNodes[i], nextNodes[i - 1]] = [nextNodes[i - 1], nextNodes[i]];
+          moved = true;
         }
-        return { nodes: arr };
-      });
+      }
+      for (let i = 1; i < nextStrokes.length; i++) {
+        if (idSet.has(nextStrokes[i].id) && !idSet.has(nextStrokes[i - 1].id)) {
+          [nextStrokes[i], nextStrokes[i - 1]] = [nextStrokes[i - 1], nextStrokes[i]];
+          moved = true;
+        }
+      }
+      if (!moved) return;
+      get().pushHistory();
+      set({ nodes: nextNodes, strokes: nextStrokes });
       scheduleSave();
     },
 

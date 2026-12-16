@@ -2034,8 +2034,8 @@ body,
 .slate-app.zen-mode .minimap-panel {
   opacity: 0;
   pointer-events: none;
-  transform: translateY(-10px);
-  transition: opacity 180ms ease, transform 180ms ease;
+  translate: 0 -10px;
+  transition: opacity 180ms ease, translate 180ms ease;
 }
 
 .zen-reveal-zone {
@@ -2087,11 +2087,20 @@ body,
 }
 
 .color-hex-popover {
-  min-width: 186px;
+  position: absolute;
+  top: 34px;
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: 196px;
   padding: 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  background: var(--panel-solid);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  z-index: 48;
 }
 
 .color-hex-row {

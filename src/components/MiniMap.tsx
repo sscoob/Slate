@@ -1,6 +1,6 @@
 import { effectiveMouseButton } from '../platform';
 import React, { useMemo, useRef } from 'react';
-import { computeBoundsForItems } from '../geometry';
+import { computeBoundsForItems, getStrokeWorldPoints } from '../geometry';
 import { useSlateStore } from '../store';
 
 const MAP_W = 196;
@@ -101,6 +101,44 @@ const MiniMapInner: React.FC = () => {
             opacity={n.type === 'section' ? 0.8 : 0.7}
           />
         ))}
+        {strokes.map((st) => {
+          const wpts = getStrokeWorldPoints(st);
+          if (wpts.length < 2) return null;
+          if (wpts.length === 2) {
+            return (
+              <circle
+                key={st.id}
+                cx={toMapX(wpts[0])}
+                cy={toMapY(wpts[1])}
+                r={Math.max(1, (st.strokeWidth * mapScale) / 2)}
+                fill={st.color}
+                opacity={st.tool === 'highlighter' ? 0.35 : 0.75}
+              />
+            );
+          }
+          const ptsAttr: string[] = [];
+          const step = Math.max(2, Math.floor(wpts.length / 64) * 2);
+          for (let i = 0; i < wpts.length; i += step) {
+            ptsAttr.push(`${toMapX(wpts[i]).toFixed(1)},${toMapY(wpts[i + 1]).toFixed(1)}`);
+          }
+          if ((wpts.length - 2) % step !== 0) {
+            ptsAttr.push(
+              `${toMapX(wpts[wpts.length - 2]).toFixed(1)},${toMapY(wpts[wpts.length - 1]).toFixed(1)}`,
+            );
+          }
+          return (
+            <polyline
+              key={st.id}
+              points={ptsAttr.join(' ')}
+              fill="none"
+              stroke={st.color}
+              strokeWidth={Math.max(1, Math.min(3, st.strokeWidth * mapScale))}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              opacity={st.tool === 'highlighter' ? 0.35 : 0.75}
+            />
+          );
+        })}
         <rect
           x={toMapX(vpWorldX)}
           y={toMapY(vpWorldY)}

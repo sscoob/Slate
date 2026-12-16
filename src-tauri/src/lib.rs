@@ -343,7 +343,13 @@ fn read_board_list(base: &Path) -> Result<Vec<BoardMeta>, String> {
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("canvas") {
+        if path.is_file()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|ext| ext.eq_ignore_ascii_case("canvas"))
+                .unwrap_or(false)
+        {
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
                 boards.push(BoardMeta {
                     id: stem.to_string(),
@@ -902,15 +908,23 @@ fn rename_board(
     let meta = rename_board_in(&base, &old_id, &new_name)?;
     let old_key = sanitize_board_name(&old_id);
     let new_key = meta.id.clone();
+    let mut resolved_hash: Option<u64> = None;
     if let Ok(mut map) = state.known.lock() {
         if let Some(h) = map.remove(&old_key) {
+            resolved_hash = Some(h);
             map.insert(new_key.clone(), h);
         } else if let Ok(raw) = load_board_in(&base, &new_key) {
-            map.insert(new_key.clone(), hash_str(&raw));
+            let h = hash_str(&raw);
+            resolved_hash = Some(h);
+            map.insert(new_key.clone(), h);
         }
     }
     if let Ok(mut map) = state.watcher_own.lock() {
-        if let Some(h) = map.remove(&old_key) {
+        let h = map
+            .remove(&old_key)
+            .or(resolved_hash)
+            .or_else(|| load_board_in(&base, &new_key).ok().map(|raw| hash_str(&raw)));
+        if let Some(h) = h {
             map.insert(new_key, h);
         }
     }

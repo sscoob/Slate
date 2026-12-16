@@ -50,9 +50,9 @@ import {
   getRotatedAABB,
   getSectionChildren,
   getStrokeBounds,
-  getStrokeWorldPoints,
   localToWorld,
   measureTightTextHeight,
+  pointNearStroke,
   rectsIntersect,
   shouldAllowEmptyCanvasDblClick,
   worldToLocal,
@@ -154,17 +154,6 @@ function fileBadge(node: CanvasNode): { tag: string; accent: string } {
   if (['zip', '7z', 'rar', 'tar', 'gz'].includes(ext))
     return { tag: ext.toUpperCase(), accent: '#fb923c' };
   return { tag: ext ? ext.toUpperCase().slice(0, 5) : 'FILE', accent: '#94a3b8' };
-}
-
-function pointNearStroke(px: number, py: number, stroke: Stroke, radius: number): boolean {
-  const pts = getStrokeWorldPoints(stroke);
-  const r2 = (radius + stroke.strokeWidth / 2) ** 2;
-  for (let i = 0; i < pts.length; i += 2) {
-    const dx = pts[i] - px;
-    const dy = pts[i + 1] - py;
-    if (dx * dx + dy * dy <= r2) return true;
-  }
-  return false;
 }
 
 const ImageNodeView: React.FC<{ node: CanvasNode; isSelected: boolean; accentColor: string; exportImages: ExportImages | null }> = ({
@@ -569,6 +558,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     width: number;
     height: number;
     fromRightClick: boolean;
+    additive?: boolean;
     startClientX: number;
     startClientY: number;
   } | null>(null);
@@ -606,6 +596,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     wasAltClone: boolean;
     extraChildIds: string[];
     recorded: boolean;
+    konvaNode?: Konva.Node;
   } | null>(null);
   const quickFlowDragRef = useRef<{
     nodeId: string;
@@ -1104,6 +1095,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
           width: 0,
           height: 0,
           fromRightClick: false,
+          additive: evt.shiftKey,
           startClientX: evt.clientX,
           startClientY: evt.clientY,
         });
@@ -1479,7 +1471,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
             hitIds.push(ed.id);
           }
         }
-        setSelectedIds(expandGroupSelection(hitIds));
+        const combined = marquee.additive
+          ? Array.from(new Set([...useSlateStore.getState().selectedIds, ...hitIds]))
+          : hitIds;
+        setSelectedIds(expandGroupSelection(combined));
       }
       setMarquee(null);
     }
@@ -1567,12 +1562,26 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     };
   }, [draftStroke]);
 
-  // Esc while drawing a stroke, shape, arrow, or marquee cancels it without placing anything.
+  // Esc while drawing a stroke, shape, arrow, marquee, or dragging cancels cleanly.
   const draftActiveRef = useRef(false);
   draftActiveRef.current = Boolean(draftStroke || draftShape || draftArrow || marquee);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || !draftActiveRef.current) return;
+      if (e.key !== 'Escape') return;
+      if (groupDragRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        const drag = groupDragRef.current;
+        groupDragRef.current = null;
+        drag.konvaNode?.stopDrag();
+        setIsDraggingNode(false);
+        setHoveredSectionId(null);
+        setGuides([]);
+        setSpacingGuides([]);
+        useSlateStore.getState().cancelHistoryGesture();
+        return;
+      }
+      if (!draftActiveRef.current) return;
       e.preventDefault();
       clickIntentRef.current.isDown = false;
       quickFlowDragRef.current = null;
@@ -1768,6 +1777,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       wasAltClone: Boolean(e.evt.altKey),
       extraChildIds,
       recorded: true,
+      konvaNode: e.target,
     };
   };
 
@@ -1870,9 +1880,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     setGuides([]);
     setSpacingGuides([]);
     clickIntentRef.current.lastInteractionEndMs = performance.now();
+    // A click-drag that didn't move must not leave an empty undo step or wipe redo.
+    if (drag) {
+      useSlateStore.getState().discardHistoryIfUnchanged();
+    }
   };
 
-  const handleStrokeDragStart = (st: Stroke) => {
+  const handleStrokeDragStart = (
+    st: Stroke,
+    e: Konva.KonvaEventObject<DragEvent>,
+  ) => {
     const curSel = useSlateStore.getState().selectedIds;
     if (!curSel.includes(st.id)) {
       setSelectedIds(expandGroupSelection([st.id]));
@@ -1888,6 +1905,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       wasAltClone: false,
       extraChildIds: [],
       recorded: true,
+      konvaNode: e.target,
     };
   };
 
@@ -2040,7 +2058,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                   }
                 }}
                 onContextMenu={(e) => openObjectContextMenu(e, st.id)}
-                onDragStart={() => handleStrokeDragStart(st)}
+                onDragStart={(e) => handleStrokeDragStart(st, e)}
                 onDragMove={(e) => handleStrokeDragMove(st, e)}
                 onDragEnd={handleNodeDragEnd}
               >
@@ -2885,7 +2903,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                   }
                 }}
                 onContextMenu={(e) => openObjectContextMenu(e, st.id)}
-                onDragStart={() => handleStrokeDragStart(st)}
+                onDragStart={(e) => handleStrokeDragStart(st, e)}
                 onDragMove={(e) => handleStrokeDragMove(st, e)}
                 onDragEnd={handleNodeDragEnd}
               >

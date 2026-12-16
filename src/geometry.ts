@@ -1161,7 +1161,7 @@ export function buildSvgExport(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${vw}" height="${vh}" viewBox="${vx} ${vy} ${vw} ${vh}">`,
   );
   parts.push(
-    `<defs><marker id="slate-arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="context-stroke" /></marker></defs>`,
+    `<defs><marker id="slate-arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="context-stroke" /></marker><marker id="slate-arrow-start" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto-start-reverse"><path d="M0,0 L8,3 L0,6 Z" fill="context-stroke" /></marker></defs>`,
   );
   if (!transparentBg) {
     parts.push(`<rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="${escapeXml(bgColor)}" />`);
@@ -1179,7 +1179,7 @@ export function buildSvgExport(
 
   for (const n of nodes) {
     const rot = n.rotation
-      ? ` transform="rotate(${n.rotation} ${n.x + n.width / 2} ${n.y + n.height / 2})"`
+      ? ` transform="rotate(${n.rotation} ${n.x} ${n.y})"`
       : '';
     const fill = n.color === 'transparent' ? 'none' : escapeXml(n.color || '#1b1f27');
     const stroke = escapeXml(n.strokeColor || '#60a5fa');
@@ -1322,10 +1322,21 @@ export function buildSvgExport(
     const col = escapeXml(e.color || '#94a3b8');
     const sw = e.strokeWidth ?? 2.5;
     const dash = e.strokeStyle === 'dashed' ? ' stroke-dasharray="8 6"' : '';
-    const mEnd = (e.arrowHead || 'end') !== 'none' ? ' marker-end="url(#slate-arrow)"' : '';
+    const arrowHead = e.arrowHead || 'end';
+    const mStart = arrowHead === 'both' ? ' marker-start="url(#slate-arrow-start)"' : '';
+    const mEnd = arrowHead !== 'none' ? ' marker-end="url(#slate-arrow)"' : '';
     parts.push(
-      `<polyline points="${pts.join(' ')}" fill="none" stroke="${col}" stroke-width="${sw}"${dash}${mEnd} stroke-linecap="round" stroke-linejoin="round" />`,
+      `<polyline points="${pts.join(' ')}" fill="none" stroke="${col}" stroke-width="${sw}"${dash}${mStart}${mEnd} stroke-linecap="round" stroke-linejoin="round" />`,
     );
+    if (e.label) {
+      const labelW = Math.max(44, e.label.length * 7.5 + 18);
+      parts.push(
+        `<rect x="${geom.mid.x - labelW / 2}" y="${geom.mid.y - 11}" width="${labelW}" height="22" rx="6" fill="#161a22" stroke="${col}" stroke-width="1" />`,
+      );
+      parts.push(
+        `<text x="${geom.mid.x}" y="${geom.mid.y}" fill="#e2e8f0" font-size="12" font-family="Segoe UI, sans-serif" text-anchor="middle" dominant-baseline="middle">${escapeXml(e.label)}</text>`,
+      );
+    }
   }
 
   for (const st of strokes.filter((s) => s.tool !== 'highlighter')) {
@@ -2649,4 +2660,45 @@ export function fitImageSize(
     width: Math.max(4, Math.round(naturalW * scale)),
     height: Math.max(4, Math.round(naturalH * scale)),
   };
+}
+
+/**
+ * True if world point (px, py) lies within `radius + strokeWidth / 2` of any
+ * segment (or single-point dot) of the stroke. Checking segments rather than
+ * only vertices ensures RDP-simplified strokes and 2-point Shift straight lines
+ * erase cleanly anywhere along their body.
+ */
+export function pointNearStroke(
+  px: number,
+  py: number,
+  stroke: Stroke,
+  radius: number,
+): boolean {
+  const pts = getStrokeWorldPoints(stroke);
+  if (pts.length < 2) return false;
+  const r2 = (radius + stroke.strokeWidth / 2) ** 2;
+  if (pts.length === 2) {
+    const dx = pts[0] - px;
+    const dy = pts[1] - py;
+    return dx * dx + dy * dy <= r2;
+  }
+  for (let i = 0; i < pts.length - 2; i += 2) {
+    const ax = pts[i];
+    const ay = pts[i + 1];
+    const bx = pts[i + 2];
+    const by = pts[i + 3];
+    const abx = bx - ax;
+    const aby = by - ay;
+    const len2 = abx * abx + aby * aby;
+    let t = 0;
+    if (len2 > 1e-6) {
+      t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / len2));
+    }
+    const cx = ax + abx * t;
+    const cy = ay + aby * t;
+    const dx = px - cx;
+    const dy = py - cy;
+    if (dx * dx + dy * dy <= r2) return true;
+  }
+  return false;
 }

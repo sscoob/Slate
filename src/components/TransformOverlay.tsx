@@ -117,14 +117,43 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
     };
   }, [onRotationFeedback, onTransformingChange]);
 
-  if (
+  const isHidden =
     disabled ||
     tool !== 'select' ||
-    editingNodeId ||
-    editingEdgeId ||
-    croppingNodeId ||
-    selectedIds.length === 0
-  ) {
+    Boolean(editingNodeId) ||
+    Boolean(editingEdgeId) ||
+    Boolean(croppingNodeId) ||
+    selectedIds.length === 0;
+
+  // If the overlay hides or unmounts mid-drag (e.g. external reload, tool change), cancel cleanly so
+  // `isTransforming` never gets stuck true and hides the SelectionOverlay pill.
+  useEffect(() => {
+    if (!isHidden || !sessionRef.current) return;
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    sessionRef.current = null;
+    latestEvtRef.current = null;
+    setResizeFeedback(null);
+    onRotationFeedback(null);
+    onTransformingChange(false);
+    useSlateStore.getState().cancelHistoryGesture();
+  }, [isHidden, onRotationFeedback, onTransformingChange]);
+
+  useEffect(() => {
+    return () => {
+      if (sessionRef.current) {
+        sessionRef.current = null;
+        latestEvtRef.current = null;
+        onRotationFeedback(null);
+        onTransformingChange(false);
+        useSlateStore.getState().cancelHistoryGesture();
+      }
+    };
+  }, [onRotationFeedback, onTransformingChange]);
+
+  if (isHidden) {
     return null;
   }
 
@@ -607,6 +636,47 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
     commitTransform();
   };
 
+  // Double-clicking the rotate handle resets rotation of selected item(s) to 0° around their center.
+  const resetRotationToZero = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const anyRotated =
+      selNodes.some((n) => (n.rotation || 0) !== 0) ||
+      selStrokes.some((st) => (st.rotation || 0) !== 0);
+    if (!anyRotated) return;
+
+    const nodesPatch = new Map<string, Partial<CanvasNode>>();
+    const strokesPatch = new Map<string, Partial<Stroke>>();
+
+    for (const n of selNodes) {
+      if ((n.rotation || 0) === 0) continue;
+      const center = localToWorld(n.width / 2, n.height / 2, n.x, n.y, n.rotation || 0);
+      nodesPatch.set(n.id, {
+        x: Math.round(center.x - n.width / 2),
+        y: Math.round(center.y - n.height / 2),
+        rotation: 0,
+      });
+    }
+    for (const st of selStrokes) {
+      if ((st.rotation || 0) === 0) continue;
+      const sx = st.x ?? 0;
+      const sy = st.y ?? 0;
+      const sw = Math.max(8, st.width ?? 8);
+      const sh = Math.max(8, st.height ?? 8);
+      const center = localToWorld(sw / 2, sh / 2, sx, sy, st.rotation || 0);
+      strokesPatch.set(st.id, {
+        x: Math.round(center.x - sw / 2),
+        y: Math.round(center.y - sh / 2),
+        rotation: 0,
+      });
+    }
+
+    pushHistory();
+    applyLiveTransform(nodesPatch, strokesPatch);
+    commitTransform();
+    useSlateStore.getState().showToast('Rotation reset to 0°');
+  };
+
   return (
     <div className="transform-overlay" aria-hidden="true">
       {/* Crisp Vector Selection Box, Single Bottom Rotate Stalk, & Live Resize Guides */}
@@ -741,7 +811,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       {/* Single Clean Circular Rotate Handle Below Bottom Edge */}
       <div
         className="transform-handle rotate-handle"
-        title={formatPlatformHint('Drag to rotate (Shift: 15° snap, Alt: free)')}
+        title={formatPlatformHint('Drag to rotate (Shift: 15° snap, Alt: free) — double-click to reset 0°')}
         style={{
           left: rotatePos.x,
           top: rotatePos.y,
@@ -751,6 +821,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={endHandleTransform}
         onPointerCancel={endHandleTransform}
+        onDoubleClick={resetRotationToZero}
       >
         <RotateCw size={11} />
       </div>

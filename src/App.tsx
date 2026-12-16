@@ -664,18 +664,6 @@ export const App: React.FC = () => {
         return;
       }
 
-      // Universal fallbacks for Redo (Ctrl+Shift+Z) and Delete (Backspace)
-      if (combo === 'ctrl+shift+z') {
-        e.preventDefault();
-        state.redo();
-        return;
-      }
-      if (combo === 'backspace' && state.selectedIds.length > 0) {
-        e.preventDefault();
-        state.deleteSelected();
-        return;
-      }
-
       const entries = Object.entries(state.settings.keybindings) as [ActionId, string][];
       for (const [action, bound] of entries) {
         if (bound && bound === combo) {
@@ -688,6 +676,18 @@ export const App: React.FC = () => {
           void runAction(action).catch((err) => state.showToast(`Action failed: ${String(err)}`));
           return;
         }
+      }
+
+      // Universal fallbacks for Redo (Ctrl+Shift+Z) and Delete (Backspace) when not rebound
+      if (combo === 'ctrl+shift+z') {
+        e.preventDefault();
+        state.redo();
+        return;
+      }
+      if (combo === 'backspace' && state.selectedIds.length > 0) {
+        e.preventDefault();
+        state.deleteSelected();
+        return;
       }
     };
 

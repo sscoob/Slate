@@ -457,3 +457,33 @@ test('previous board toggles between the last two boards and survives a rename',
   assert.equal(useSlateStore.getState().activeBoardId, 'B');
   await store.flushSettingsNow();
 });
+
+test('bringSelectedForward/sendSelectedBackward reorder strokes and skip no-op undo steps', async () => {
+  ipc.saveBoard = async () => {};
+  const st = (id: string) => ({
+    id, tool: 'pen' as const, x: 0, y: 0, width: 10, height: 10, points: [0, 0, 5, 5], color: '#fff', strokeWidth: 2, opacity: 1,
+  });
+  useSlateStore.setState({ strokes: [st('s1'), st('s2')], selectedIds: ['s1'], past: [], future: [] });
+  const store = useSlateStore.getState();
+  store.bringSelectedForward();
+  assert.deepEqual(useSlateStore.getState().strokes.map((s) => s.id), ['s2', 's1']);
+  assert.equal(useSlateStore.getState().past.length, 1);
+  // Already at top: calling again must not push a no-op undo entry
+  store.bringSelectedForward();
+  assert.equal(useSlateStore.getState().past.length, 1);
+  store.sendSelectedBackward();
+  assert.deepEqual(useSlateStore.getState().strokes.map((s) => s.id), ['s1', 's2']);
+  assert.equal(useSlateStore.getState().past.length, 2);
+  await store.flushSaveNow();
+});
+
+test('animateViewportTo snaps immediately when reducedMotion is enabled', async () => {
+  ipc.saveBoard = async () => {};
+  useSlateStore.setState((s) => ({
+    settings: { ...s.settings, reducedMotion: true },
+    viewport: { x: 0, y: 0, scale: 1 },
+  }));
+  useSlateStore.getState().animateViewportTo({ x: 250, y: -120, scale: 1.5 });
+  assert.deepEqual(useSlateStore.getState().viewport, { x: 250, y: -120, scale: 1.5 });
+  await useSlateStore.getState().flushSaveNow();
+});

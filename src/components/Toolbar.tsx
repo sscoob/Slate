@@ -776,7 +776,7 @@ export const Toolbar: React.FC = () => {
               className={`icon-btn tool-btn ${tool === 'text' ? 'active' : ''} ${tool === 'text' && toolLocked ? 'tool-locked' : ''}`}
               title={`Plain Text (${formatKeybinding(kb.toolText)}) — double-click to keep active`}
               onClick={() => {
-                setTool('text', false);
+                setTool('text', tool === 'text' ? toolLocked : false);
                 setShapesOpen(false);
               }}
               onDoubleClick={() => {
@@ -795,7 +795,7 @@ export const Toolbar: React.FC = () => {
               className={`icon-btn tool-btn ${tool === 'arrow' ? 'active' : ''} ${tool === 'arrow' && toolLocked ? 'tool-locked' : ''}`}
               title={`Smart Arrow (${formatKeybinding(kb.toolArrow)}) — double-click to keep active`}
               onClick={() => {
-                setTool('arrow', false);
+                setTool('arrow', tool === 'arrow' ? toolLocked : false);
                 setShapesOpen(false);
               }}
               onDoubleClick={() => {
@@ -1254,7 +1254,7 @@ export const Toolbar: React.FC = () => {
                         className={`swatch sm ${(primaryNode.color || '#1b1f27') === c ? 'selected' : ''}`}
                         style={{ background: c }}
                         title={`Background ${c}`}
-                        onClick={() => updateNode(primaryNode.id, { color: c }, true)}
+                        onClick={() => updateTextNode({ color: c }, true)}
                       />
                     ))}
                     <input
@@ -1269,7 +1269,7 @@ export const Toolbar: React.FC = () => {
                       value={primaryNode.bgOpacity ?? 1}
                       onChange={(e) => {
                         sliderHistory();
-                        updateNode(primaryNode.id, { bgOpacity: Number(e.target.value) }, false);
+                        updateTextNode({ bgOpacity: Number(e.target.value) }, false);
                       }}
                     />
                   </>

@@ -137,6 +137,13 @@ export function useCanvasMotion(stageRef: React.RefObject<Konva.Stage | null>) {
 
     const unsub = useSlateStore.subscribe((next, prev) => {
       if (next.activeBoardId !== prev.activeBoardId) {
+        // Immediately settle any in-flight ghosts/tweens so they never leak onto the new board.
+        if (raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+        pending = [];
+        finishAll();
         // Soft crossfade when switching boards (opacity only: canvas stays 1:1).
         const wrap = stageRef.current?.container().closest('.canvas-wrapper');
         if (wrap && prev.activeBoardId && !motionReduced()) {

@@ -462,3 +462,58 @@ test('Mac Option shortcuts match their base key for symbols and dead keys', () =
   assert.equal(normalizeKeyEvent({ ...modifiers, key: 'ç', code: 'KeyC' }, true), 'ctrl+alt+c');
   assert.equal(normalizeKeyEvent({ ...modifiers, key: 'Dead', code: 'KeyE' }, true), 'ctrl+alt+e');
 });
+
+test('V11.5: pointNearStroke hits anywhere along simplified/straight stroke segments', async () => {
+  const { pointNearStroke } = await import('../src/geometry.ts');
+  // 2-point Shift straight line spanning 400px horizontally
+  const line = {
+    id: 'st-line',
+    tool: 'pen' as const,
+    x: 100,
+    y: 200,
+    width: 400,
+    height: 1,
+    points: [0, 0, 400, 0],
+    color: '#fff',
+    strokeWidth: 4,
+    opacity: 1,
+  };
+  assert.equal(pointNearStroke(300, 200, line, 10), true); // dead center of 400px segment
+  assert.equal(pointNearStroke(300, 211, line, 10), true); // within radius + strokeWidth/2 = 12
+  assert.equal(pointNearStroke(300, 225, line, 10), false); // outside radius
+  assert.equal(pointNearStroke(50, 200, line, 10), false); // past endpoint
+
+  // Single-point dot stroke
+  const dot = {
+    id: 'st-dot',
+    tool: 'pen' as const,
+    x: 50,
+    y: 60,
+    width: 1,
+    height: 1,
+    points: [0, 0],
+    color: '#fff',
+    strokeWidth: 6,
+    opacity: 1,
+  };
+  assert.equal(pointNearStroke(55, 60, dot, 10), true);
+  assert.equal(pointNearStroke(80, 60, dot, 10), false);
+});
+
+test('V11.5: buildSvgExport uses top-left rotation pivot and renders double-headed arrows + labels', async () => {
+  const { buildSvgExport } = await import('../src/geometry.ts');
+  const a: CanvasNode = { id: 'a', type: 'rect', x: 100, y: 200, width: 120, height: 80, rotation: 45 };
+  const b: CanvasNode = { id: 'b', type: 'rect', x: 400, y: 200, width: 120, height: 80 };
+  const edge: CanvasEdge = {
+    id: 'e1',
+    fromNode: 'a',
+    toNode: 'b',
+    arrowHead: 'both',
+    label: 'Syncs',
+  };
+  const svg = buildSvgExport([a, b], [edge], [], new Map([['a', a], ['b', b]]), '#0f1115', false);
+  assert.match(svg, /transform="rotate\(45 100 200\)"/);
+  assert.match(svg, /marker-start="url\(#slate-arrow-start\)"/);
+  assert.match(svg, /marker-end="url\(#slate-arrow\)"/);
+  assert.match(svg, />Syncs<\/text>/);
+});
