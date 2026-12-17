@@ -70,7 +70,7 @@ def _write_rolling_backup(base: Path, board_id: str, src: Path, min_interval_sec
     backups_dir = base / ".backups"
     backups_dir.mkdir(parents=True, exist_ok=True)
     safe = sanitize_board_name(board_id)
-    prefix = f"{safe}."
+    prefix = f"{safe}_"
     existing = sorted(
         [p for p in backups_dir.iterdir() if p.is_file() and p.name.startswith(prefix) and p.name.endswith(".canvas")],
         key=lambda p: p.stat().st_mtime,
@@ -78,7 +78,7 @@ def _write_rolling_backup(base: Path, board_id: str, src: Path, min_interval_sec
     now = time.time()
     if existing and (now - existing[-1].stat().st_mtime) < min_interval_sec:
         return
-    backup_path = backups_dir / f"{safe}.{int(now * 1000)}.canvas"
+    backup_path = backups_dir / f"{safe}_{int(now * 1000)}.canvas"
     try:
         shutil.copy2(src, backup_path)
     except OSError:
@@ -133,7 +133,7 @@ def list_boards(storage_dir: Path | None = None) -> list[dict[str, Any]]:
     base = get_storage_dir(storage_dir)
     items: list[dict[str, Any]] = []
     for p in base.iterdir():
-        if p.is_file() and p.suffix == ".canvas":
+        if p.is_file() and p.suffix.lower() == ".canvas":
             stat = p.stat()
             items.append(
                 {
@@ -382,7 +382,5 @@ def load_settings(storage_dir: Path | None = None) -> dict[str, Any]:
 def save_settings(data: dict[str, Any], storage_dir: Path | None = None) -> Path:
     base = get_storage_dir(storage_dir)
     p = base / "settings.json"
-    tmp = base / f".settings.json.tmp.{os.getpid()}.{int(time.time() * 1000)}"
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, p)
+    _atomic_write_text(p, json.dumps(data, indent=2, ensure_ascii=False))
     return p

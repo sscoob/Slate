@@ -18,6 +18,9 @@ export const LinkModal: React.FC = () => {
   if (!open) return null;
 
   const otherBoards = boards.filter((b) => b.id !== activeBoardId);
+  const chosenBoard = otherBoards.some((b) => b.id === targetBoard)
+    ? targetBoard
+    : otherBoards[0]?.id || '';
 
   const getCenter = (): [number, number] => [
     Math.round((window.innerWidth / 2 - viewport.x) / viewport.scale - 130),
@@ -46,8 +49,7 @@ export const LinkModal: React.FC = () => {
         label: label.trim() || cleanUrl.replace(/^https?:\/\//, ''),
       });
     } else {
-      const chosen = targetBoard || otherBoards[0]?.id;
-      if (!chosen) return;
+      if (!chosenBoard) return;
       addNode({
         id: makeId('board'),
         type: 'board',
@@ -55,12 +57,13 @@ export const LinkModal: React.FC = () => {
         y,
         width: 240,
         height: 108,
-        boardTarget: chosen,
-        label: label.trim() || otherBoards.find((b) => b.id === chosen)?.name || chosen,
+        boardTarget: chosenBoard,
+        label: label.trim() || otherBoards.find((b) => b.id === chosenBoard)?.name || chosenBoard,
       });
     }
     setUrl('https://');
     setLabel('');
+    setTargetBoard('');
     setLinkModalOpen(false);
   };
 
@@ -123,7 +126,7 @@ export const LinkModal: React.FC = () => {
           <>
             <label className="field-label">Target Board</label>
             <select
-              value={targetBoard || otherBoards[0]?.id || ''}
+              value={chosenBoard}
               onChange={(e) => setTargetBoard(e.target.value)}
             >
               {otherBoards.map((b) => (

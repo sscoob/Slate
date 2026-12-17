@@ -511,7 +511,7 @@ test('V11.5: buildSvgExport uses top-left rotation pivot and renders double-head
     arrowHead: 'both',
     label: 'Syncs',
   };
-  const svg = buildSvgExport([a, b], [edge], [], new Map([['a', a], ['b', b]]), '#0f1115', false);
+  const svg = buildSvgExport([a, b], [edge], [], new Map([['a', a], ['b', b]]), false, '#0f1115');
   assert.match(svg, /transform="rotate\(45 100 200\)"/);
   assert.match(svg, /marker-start="url\(#slate-arrow-start\)"/);
   assert.match(svg, /marker-end="url\(#slate-arrow\)"/);

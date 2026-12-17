@@ -217,7 +217,10 @@ def add_shape(
         "fontFamily": "sans",
         "textAlign": "center",
     }
-    doc["nodes"].append(node)
+    if kind == "section":
+        doc["nodes"].insert(0, node)
+    else:
+        doc["nodes"].append(node)
     return node
 
 
@@ -574,7 +577,9 @@ def duplicate_items(
     for e in doc["edges"]:
         fn = e.get("fromNode")
         tn = e.get("toNode")
-        if (fn in node_map and tn in node_map) or (e["id"] in id_set and not fn and not tn):
+        if (fn in node_map and tn in node_map) or (
+            e["id"] in id_set and not fn and not tn and not e.get("locked")
+        ):
             c = copy.deepcopy(e)
             c["id"] = make_id("edge")
             if fn:
@@ -595,7 +600,7 @@ def duplicate_items(
 
     new_strokes = []
     for st in doc["slate"].get("strokes", []):
-        if st["id"] in id_set:
+        if st["id"] in id_set and not st.get("locked"):
             c = copy.deepcopy(st)
             c["id"] = make_id(st.get("tool", "stroke"))
             if "x" in c or "y" in c:
@@ -684,15 +689,17 @@ def zorder_nodes(doc: dict[str, Any], ids: list[str], action: str) -> list[str]:
 
 def create_group(doc: dict[str, Any], ids: list[str]) -> dict[str, Any]:
     id_set = set(ids)
-    gid = make_id("grp")
-    members = []
-    for item in (*doc["nodes"], *doc["edges"], *doc["slate"]["strokes"]):
-        if item["id"] in id_set:
-            item["groupId"] = gid
-            members.append(item["id"])
-    if len(members) < 2:
+    matched = [
+        item
+        for item in (*doc["nodes"], *doc["edges"], *doc["slate"]["strokes"])
+        if item["id"] in id_set
+    ]
+    if len(matched) < 2:
         raise ValueError("Need at least 2 existing items to create a group")
-    return {"groupId": gid, "members": members}
+    gid = make_id("grp")
+    for item in matched:
+        item["groupId"] = gid
+    return {"groupId": gid, "members": [item["id"] for item in matched]}
 
 
 def ungroup(doc: dict[str, Any], group_or_item_ids: list[str]) -> int:

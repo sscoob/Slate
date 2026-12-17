@@ -487,3 +487,44 @@ test('animateViewportTo snaps immediately when reducedMotion is enabled', async 
   assert.deepEqual(useSlateStore.getState().viewport, { x: 250, y: -120, scale: 1.5 });
   await useSlateStore.getState().flushSaveNow();
 });
+
+test('failed settings save stays dirty and retries on next flush', async (t) => {
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    documentElement: { style: { setProperty() {} }, setAttribute() {} },
+  } });
+  t.after(() => Reflect.deleteProperty(globalThis, 'document'));
+  let attempts = 0;
+  ipc.saveSettings = async () => {
+    attempts += 1;
+    if (attempts === 1) throw new Error('disk busy');
+  };
+  const store = useSlateStore.getState();
+  store.updateSettings({ uiScale: 1.25 });
+  await store.flushSettingsNow();
+  assert.equal(attempts, 1);
+  // Second flush must retry because the first failed
+  await store.flushSettingsNow();
+  assert.equal(attempts, 2);
+});
+
+test('cutSelection returns false on locked items and no-op ungroup/z-order skip undo', async () => {
+  ipc.saveBoard = async () => {};
+  useSlateStore.setState({
+    nodes: [{ id: 'n1', type: 'rect', x: 0, y: 0, width: 50, height: 50, locked: true }],
+    selectedIds: ['n1'],
+    clipboard: null,
+    past: [],
+    future: [],
+  });
+  const store = useSlateStore.getState();
+  assert.equal(store.cutSelection(), false);
+  assert.equal(useSlateStore.getState().clipboard, null);
+  assert.equal(useSlateStore.getState().nodes.length, 1);
+
+  // No-op ungroup, bringToFront, sendToBack on a single ungrouped node push 0 undo steps
+  store.ungroupSelected();
+  store.bringSelectedToFront();
+  store.sendSelectedToBack();
+  assert.equal(useSlateStore.getState().past.length, 0);
+  await store.flushSaveNow();
+});

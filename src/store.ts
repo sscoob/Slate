@@ -881,6 +881,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
       try {
         await ipc.saveSettings(JSON.stringify(get().settings, null, 2));
       } catch (err) {
+        settingsDirty = true;
         get().showToast(`Settings save failed: ${String(err)}`);
       }
     },
@@ -1489,6 +1490,17 @@ export const useSlateStore = create<SlateState>((set, get) => {
     },
 
     cutSelection: () => {
+      const s = get();
+      const idSet = new Set(s.selectedIds);
+      if (idSet.size === 0) return false;
+      const anyUnlocked =
+        s.nodes.some((n) => idSet.has(n.id) && !n.locked) ||
+        s.strokes.some((st) => idSet.has(st.id) && !st.locked) ||
+        s.edges.some((e) => idSet.has(e.id) && !e.locked);
+      if (!anyUnlocked) {
+        s.showToast('Locked items cannot be cut');
+        return false;
+      }
       const copied = get().copySelection();
       if (!copied) return false;
       get().deleteSelected();
@@ -1547,6 +1559,11 @@ export const useSlateStore = create<SlateState>((set, get) => {
       const s = get();
       const idSet = new Set(s.selectedIds);
       if (idSet.size === 0) return;
+      const hasGrouped =
+        s.nodes.some((n) => idSet.has(n.id) && Boolean(n.groupId)) ||
+        s.strokes.some((k) => idSet.has(k.id) && Boolean(k.groupId)) ||
+        s.edges.some((e) => idSet.has(e.id) && Boolean(e.groupId));
+      if (!hasGrouped) return;
       get().pushHistory();
       set((st) => ({
         nodes: st.nodes.map((n) => (idSet.has(n.id) ? { ...n, groupId: undefined } : n)),
@@ -1854,34 +1871,42 @@ export const useSlateStore = create<SlateState>((set, get) => {
     bringSelectedToFront: () => {
       const idSet = new Set(get().selectedIds);
       if (idSet.size === 0) return;
+      const { nodes, strokes } = get();
+      const nextNodes = [
+        ...nodes.filter((n) => !idSet.has(n.id)),
+        ...nodes.filter((n) => idSet.has(n.id)),
+      ];
+      const nextStrokes = [
+        ...strokes.filter((st) => !idSet.has(st.id)),
+        ...strokes.filter((st) => idSet.has(st.id)),
+      ];
+      const changed =
+        nextNodes.some((n, i) => n.id !== nodes[i].id) ||
+        nextStrokes.some((st, i) => st.id !== strokes[i].id);
+      if (!changed) return;
       get().pushHistory();
-      set((s) => ({
-        nodes: [
-          ...s.nodes.filter((n) => !idSet.has(n.id)),
-          ...s.nodes.filter((n) => idSet.has(n.id)),
-        ],
-        strokes: [
-          ...s.strokes.filter((st) => !idSet.has(st.id)),
-          ...s.strokes.filter((st) => idSet.has(st.id)),
-        ],
-      }));
+      set({ nodes: nextNodes, strokes: nextStrokes });
       scheduleSave();
     },
 
     sendSelectedToBack: () => {
       const idSet = new Set(get().selectedIds);
       if (idSet.size === 0) return;
+      const { nodes, strokes } = get();
+      const nextNodes = [
+        ...nodes.filter((n) => idSet.has(n.id)),
+        ...nodes.filter((n) => !idSet.has(n.id)),
+      ];
+      const nextStrokes = [
+        ...strokes.filter((st) => idSet.has(st.id)),
+        ...strokes.filter((st) => !idSet.has(st.id)),
+      ];
+      const changed =
+        nextNodes.some((n, i) => n.id !== nodes[i].id) ||
+        nextStrokes.some((st, i) => st.id !== strokes[i].id);
+      if (!changed) return;
       get().pushHistory();
-      set((s) => ({
-        nodes: [
-          ...s.nodes.filter((n) => idSet.has(n.id)),
-          ...s.nodes.filter((n) => !idSet.has(n.id)),
-        ],
-        strokes: [
-          ...s.strokes.filter((st) => idSet.has(st.id)),
-          ...s.strokes.filter((st) => !idSet.has(st.id)),
-        ],
-      }));
+      set({ nodes: nextNodes, strokes: nextStrokes });
       scheduleSave();
     },
 

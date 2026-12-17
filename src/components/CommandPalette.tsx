@@ -1,4 +1,3 @@
-import { formatPlatformHint } from '../platform.ts';
 import { formatKeybinding, fuzzyScore } from '../geometry';
 import { copyPngToSystemClipboard } from './ContextMenu';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -188,7 +187,7 @@ const CommandPaletteInner: React.FC = () => {
         id: 'act-fit',
         group: 'Actions',
         label: 'Zoom to Fit All',
-        hint: 'Shift+1',
+        hint: formatKeybinding(settings.keybindings.zoomFitAll),
         icon: <Maximize2 size={14} />,
         run: () => {
           close();
@@ -231,7 +230,7 @@ const CommandPaletteInner: React.FC = () => {
         id: 'act-grid',
         group: 'Actions',
         label: 'Cycle Grid Style',
-        hint: 'G',
+        hint: formatKeybinding(settings.keybindings.toggleGrid),
         icon: <Grid3X3 size={14} />,
         run: () => {
           close();
@@ -242,7 +241,7 @@ const CommandPaletteInner: React.FC = () => {
         id: 'act-zen',
         group: 'Actions',
         label: zenMode ? 'Exit Zen Mode' : 'Enter Zen Mode',
-        hint: formatPlatformHint('Ctrl+\\'),
+        hint: formatKeybinding(settings.keybindings.toggleZenMode),
         icon: <Maximize2 size={14} />,
         run: () => {
           close();
@@ -336,7 +335,7 @@ const CommandPaletteInner: React.FC = () => {
         id: 'act-settings',
         group: 'Actions',
         label: 'Open Settings',
-        hint: formatPlatformHint('Ctrl+,'),
+        hint: formatKeybinding(settings.keybindings.openSettings),
         icon: <Settings size={14} />,
         run: () => {
           close();
@@ -347,7 +346,7 @@ const CommandPaletteInner: React.FC = () => {
         id: 'act-shortcuts',
         group: 'Actions',
         label: 'Keyboard Shortcuts',
-        hint: '?',
+        hint: formatKeybinding(settings.keybindings.showShortcuts),
         icon: <Keyboard size={14} />,
         run: () => {
           close();
