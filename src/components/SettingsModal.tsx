@@ -40,6 +40,7 @@ const KEYBIND_GROUPS: KeybindGroup[] = [
       { id: 'toolEraser', label: 'Eraser Tool' },
       { id: 'toolText', label: 'Plain Text Tool' },
       { id: 'toolArrow', label: 'Smart Arrow Tool' },
+      { id: 'toolLaser', label: 'Laser Pointer Tool' },
     ],
   },
   {
@@ -79,6 +80,8 @@ const KEYBIND_GROUPS: KeybindGroup[] = [
       { id: 'sendBackward', label: 'Send Backward' },
       { id: 'bringToFront', label: 'Bring to Front' },
       { id: 'sendToBack', label: 'Send to Back' },
+      { id: 'flipHorizontal', label: 'Flip Horizontal' },
+      { id: 'flipVertical', label: 'Flip Vertical' },
       { id: 'toggleLock', label: 'Lock / Unlock' },
     ],
   },

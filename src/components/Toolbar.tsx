@@ -19,6 +19,7 @@ import {
   Circle,
   Copy,
   Crop,
+  Crosshair,
   Diamond,
   Eraser,
   ExternalLink,
@@ -65,6 +66,7 @@ import {
   formatKeybinding,
   measureTightTextHeight,
   normalizeHexColor,
+  SWAPPABLE_SHAPE_KINDS,
 } from '../geometry';
 import { ipc } from '../ipc';
 import { insertFilesAt, insertFolderAt, insertImagesAt } from '../insertActions';
@@ -96,6 +98,10 @@ const SHAPE_OPTIONS: { kind: ShapeKind; label: string; icon: React.ReactNode }[]
   { kind: 'line', label: 'Line', icon: <Slash size={15} /> },
   { kind: 'section', label: 'Section Frame', icon: <Frame size={15} /> },
 ];
+
+const SWAPPABLE_SHAPE_OPTIONS = SHAPE_OPTIONS.filter((opt) =>
+  SWAPPABLE_SHAPE_KINDS.includes(opt.kind),
+);
 
 const EMPTY_RECENT_COLORS: string[] = [];
 
@@ -309,6 +315,7 @@ const ColorPopoverButton: React.FC<ColorPopoverProps> = ({
 
 export const Toolbar: React.FC = () => {
   const [shapesOpen, setShapesOpen] = useState(false);
+  const [swapShapeOpen, setSwapShapeOpen] = useState(false);
   const [spacingOpen, setSpacingOpen] = useState(false);
   const toolGroupRef = useRef<HTMLDivElement | null>(null);
   const toolBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -319,8 +326,10 @@ export const Toolbar: React.FC = () => {
   const [toolbarMaxW, setToolbarMaxW] = useState<number | null>(null);
   const toolbarNudgeRef = useRef(0);
   const shapesAnchorRef = useRef<HTMLDivElement | null>(null);
+  const swapShapeAnchorRef = useRef<HTMLDivElement | null>(null);
   const spacingAnchorRef = useRef<HTMLDivElement | null>(null);
   useDismiss(shapesOpen, shapesAnchorRef, () => setShapesOpen(false));
+  useDismiss(swapShapeOpen, swapShapeAnchorRef, () => setSwapShapeOpen(false));
   useDismiss(spacingOpen, spacingAnchorRef, () => setSpacingOpen(false));
 
   const tool = useSlateStore((s) => s.tool);
@@ -375,6 +384,7 @@ export const Toolbar: React.FC = () => {
   const updateNodes = useSlateStore((s) => s.updateNodes);
   const updateEdge = useSlateStore((s) => s.updateEdge);
   const updateSelectedStrokes = useSlateStore((s) => s.updateSelectedStrokes);
+  const convertSelectedShapes = useSlateStore((s) => s.convertSelectedShapes);
   const pushHistory = useSlateStore((s) => s.pushHistory);
   // Sliders record one undo step per gesture, and only once the value actually changes.
   const sliderArmedRef = useRef(false);
@@ -805,6 +815,21 @@ export const Toolbar: React.FC = () => {
             >
               <ArrowUpRight size={16} />
               {showKbd && <span className="tool-kbd">{formatCompactKeybind(kb.toolArrow)}</span>}
+            </button>
+
+            <button
+              ref={(el) => {
+                toolBtnRefs.current.laser = el;
+              }}
+              className={`icon-btn tool-btn ${tool === 'laser' ? 'active' : ''}`}
+              title={`Laser Pointer (${formatKeybinding(kb.toolLaser)}) — temporary spotlight trail`}
+              onClick={() => {
+                setTool('laser');
+                setShapesOpen(false);
+              }}
+            >
+              <Crosshair size={16} />
+              {showKbd && <span className="tool-kbd">{formatCompactKeybind(kb.toolLaser)}</span>}
             </button>
           </div>
 
@@ -1282,6 +1307,39 @@ export const Toolbar: React.FC = () => {
         {/* Contextual Pill: Shape Styling */}
         {showShapeBar && primaryNode && (
           <div className="floating-bar sub-bar">
+            {!primaryNode.locked && SWAPPABLE_SHAPE_KINDS.includes(primaryNode.type as ShapeKind) && (
+              <>
+                <div className="popover-anchor" ref={swapShapeAnchorRef}>
+                  <button
+                    className={`mini-icon-btn ${swapShapeOpen ? 'active' : ''}`}
+                    title="Swap Shape Type"
+                    onClick={() => setSwapShapeOpen((v) => !v)}
+                  >
+                    {SWAPPABLE_SHAPE_OPTIONS.find((o) => o.kind === primaryNode.type)?.icon ?? (
+                      <Shapes size={14} />
+                    )}
+                  </button>
+                  {swapShapeOpen && (
+                    <div className="shape-popover">
+                      {SWAPPABLE_SHAPE_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.kind}
+                          className={`shape-opt ${primaryNode.type === opt.kind ? 'active' : ''}`}
+                          title={`Convert to ${opt.label}`}
+                          onClick={() => {
+                            convertSelectedShapes(opt.kind);
+                            setSwapShapeOpen(false);
+                          }}
+                        >
+                          {opt.icon}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="divider" />
+              </>
+            )}
             <span className="sub-label">Fill</span>
             {FILL_COLORS.slice(0, 6).map((c) => (
               <button

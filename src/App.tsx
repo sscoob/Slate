@@ -358,6 +358,9 @@ export const App: React.FC = () => {
         case 'toolArrow':
           state.setTool('arrow');
           break;
+        case 'toolLaser':
+          state.setTool('laser');
+          break;
         case 'newBoard':
           await state.createNewBoard();
           break;
@@ -445,6 +448,12 @@ export const App: React.FC = () => {
           break;
         case 'sendToBack':
           state.sendSelectedToBack();
+          break;
+        case 'flipHorizontal':
+          state.flipSelected('horizontal');
+          break;
+        case 'flipVertical':
+          state.flipSelected('vertical');
           break;
         case 'toggleLock':
           state.toggleLockSelected();

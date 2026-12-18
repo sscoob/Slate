@@ -190,6 +190,10 @@ const ImageNodeView: React.FC<{ node: CanvasNode; isSelected: boolean; accentCol
       {img ? (
         <KonvaImage
           image={img}
+          x={node.flipX ? node.width : 0}
+          y={node.flipY ? node.height : 0}
+          scaleX={node.flipX ? -1 : 1}
+          scaleY={node.flipY ? -1 : 1}
           width={node.width}
           height={node.height}
           cornerRadius={rad}
@@ -533,6 +537,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   const draftStrokePointsRef = useRef<number[]>([]);
   const draftShapeRef = useRef<Konva.Shape | null>(null);
   const draftPointerMoveSeenRef = useRef(false);
+  const laserLayerRef = useRef<Konva.Layer | null>(null);
+  const laserActiveRef = useRef(false);
+  const laserPointsRef = useRef<{ x: number; y: number; t: number }[]>([]);
+  const laserRafRef = useRef<number | null>(null);
   const [draftShape, setDraftShape] = useState<{
     type: ShapeKind;
     startX: number;
@@ -661,6 +669,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       let bgRect: Konva.Rect | null = null;
 
       try {
+        laserLayerRef.current?.hide();
         for (const item of hidden) item.hide();
         const pad = 28;
         if (!transparentBg && layer) {
@@ -687,6 +696,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         });
       } finally {
         for (const item of hidden) item.show();
+        laserLayerRef.current?.show();
         if (bgRect) bgRect.destroy();
         stage.position(prevPos);
         stage.scale(prevScale);
@@ -1019,6 +1029,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       return;
     }
 
+    if (tool === 'laser') {
+      setEditingNodeId(null);
+      setEditingEdgeId(null);
+      laserActiveRef.current = true;
+      const now = performance.now();
+      laserPointsRef.current.push({ x: wx, y: wy, t: now });
+      startLaserLoop();
+      return;
+    }
+
     if (tool === 'eraser') {
       erasingRef.current = true;
       eraseRecordedRef.current = false;
@@ -1181,6 +1201,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     if (!pointer) return;
     const [wx, wy] = toWorld(pointer.x, pointer.y);
 
+    if (laserActiveRef.current) {
+      laserActiveRef.current = false;
+      startLaserLoop();
+      return;
+    }
     if (draggingEndpoint) {
       const edge = edges.find((ed) => ed.id === draggingEndpoint.edgeId);
       if (!edge) return;
@@ -1337,6 +1362,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       if (clickIntentRef.current.maxTravel > 4) {
         clickIntentRef.current.lastInteractionEndMs = now;
       }
+      return;
+    }
+    if (laserActiveRef.current) {
+      laserActiveRef.current = false;
+      startLaserLoop();
       return;
     }
     if (draggingEndpoint) {
@@ -1501,6 +1531,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         setIsPanning(false);
       }
       erasingRef.current = false;
+      laserActiveRef.current = false;
       quickFlowDragRef.current = null;
       clickIntentRef.current.isDown = false;
       draftStrokePointsRef.current = [];
@@ -1517,6 +1548,87 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     return () => {
       window.removeEventListener('mouseup', onWindowMouseUp);
       window.removeEventListener('blur', onWindowBlur);
+    };
+  }, []);
+
+  // Ephemeral Laser Pointer: fades smoothly via rAF only while points exist (zero idle CPU, zero board mutations)
+  const laserLifetimeMs = () => (motionReduced() ? 350 : 750);
+
+  const startLaserLoop = () => {
+    if (laserRafRef.current !== null) return;
+    const step = () => {
+      const now = performance.now();
+      const cutoff = now - laserLifetimeMs();
+      const pts = laserPointsRef.current;
+      let drop = 0;
+      while (drop < pts.length && pts[drop].t < cutoff) drop++;
+      if (drop > 0) pts.splice(0, drop);
+      laserLayerRef.current?.batchDraw();
+      if (pts.length > 0 || laserActiveRef.current) {
+        laserRafRef.current = requestAnimationFrame(step);
+      } else {
+        laserRafRef.current = null;
+      }
+    };
+    laserRafRef.current = requestAnimationFrame(step);
+  };
+
+  useEffect(() => {
+    // Clear ephemeral laser trail on board switch or when leaving laser tool
+    laserActiveRef.current = false;
+    laserPointsRef.current = [];
+    if (laserRafRef.current !== null) {
+      cancelAnimationFrame(laserRafRef.current);
+      laserRafRef.current = null;
+    }
+    laserLayerRef.current?.batchDraw();
+  }, [activeBoardId, tool]);
+
+  useEffect(() => {
+    if (tool !== 'laser') return;
+    const onPointerMove = (evt: PointerEvent) => {
+      if (!laserActiveRef.current) return;
+      const container = stageRef.current?.container();
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      const vp = useSlateStore.getState().viewport;
+      const coalesced =
+        typeof evt.getCoalescedEvents === 'function' ? evt.getCoalescedEvents() : [evt];
+      const samples = coalesced.length > 0 ? coalesced : [evt];
+      const now = performance.now();
+      const pts = laserPointsRef.current;
+      for (const s of samples) {
+        const wx = (s.clientX - rect.left - vp.x) / vp.scale;
+        const wy = (s.clientY - rect.top - vp.y) / vp.scale;
+        const prev = pts[pts.length - 1];
+        if (!prev || Math.hypot(wx - prev.x, wy - prev.y) >= 1.5 / vp.scale) {
+          pts.push({ x: wx, y: wy, t: now });
+        }
+      }
+      if (pts.length > 240) pts.splice(0, pts.length - 240);
+      startLaserLoop();
+    };
+    const onPointerUp = () => {
+      if (!laserActiveRef.current) return;
+      laserActiveRef.current = false;
+      startLaserLoop();
+    };
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+    };
+  }, [tool]);
+
+  useEffect(() => {
+    return () => {
+      if (laserRafRef.current !== null) {
+        cancelAnimationFrame(laserRafRef.current);
+        laserRafRef.current = null;
+      }
     };
   }, []);
 
@@ -1958,7 +2070,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     ? 'grabbing'
     : spacePressed || (tool === 'select' && settings.emptyDragMode === 'pan' && !hoveredNodeId)
       ? 'grab'
-      : tool === 'pen' || tool === 'highlighter' || tool === 'shapes' || tool === 'arrow'
+      : tool === 'pen' || tool === 'highlighter' || tool === 'shapes' || tool === 'arrow' || tool === 'laser'
         ? 'crosshair'
         : tool === 'eraser'
           ? 'none'
@@ -3161,6 +3273,72 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
             />
           )}
 
+        </Layer>
+
+        {/* Ephemeral Laser Pointer Layer (zero board mutations, excluded from layer[0] export) */}
+        <Layer ref={laserLayerRef} listening={false}>
+          <Shape
+            listening={false}
+            sceneFunc={(ctx) => {
+              const pts = laserPointsRef.current;
+              if (pts.length === 0) return;
+              const now = performance.now();
+              const life = laserLifetimeMs();
+              const invScale = 1 / Math.max(0.05, viewport.scale);
+              const accent = settings.accentColor || '#38bdf8';
+
+              ctx.save();
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
+
+              if (pts.length >= 2) {
+                for (let i = 1; i < pts.length; i++) {
+                  const p0 = pts[i - 1];
+                  const p1 = pts[i];
+                  const age = (now - p1.t) / life;
+                  const alpha = Math.max(0, 1 - age);
+                  if (alpha <= 0.01) continue;
+                  const taper = alpha * alpha;
+
+                  // Outer accent glow ribbon
+                  ctx.beginPath();
+                  ctx.moveTo(p0.x, p0.y);
+                  ctx.lineTo(p1.x, p1.y);
+                  ctx.strokeStyle = accent;
+                  ctx.globalAlpha = alpha * 0.45;
+                  ctx.lineWidth = (2 + 12 * taper) * invScale;
+                  ctx.stroke();
+
+                  // Crisp bright inner core
+                  ctx.beginPath();
+                  ctx.moveTo(p0.x, p0.y);
+                  ctx.lineTo(p1.x, p1.y);
+                  ctx.strokeStyle = '#ffffff';
+                  ctx.globalAlpha = alpha * 0.92;
+                  ctx.lineWidth = (1 + 4 * taper) * invScale;
+                  ctx.stroke();
+                }
+              }
+
+              // Live glowing tip dot at the newest point
+              const tip = pts[pts.length - 1];
+              const tipAlpha = Math.max(0, 1 - (now - tip.t) / life);
+              if (tipAlpha > 0.05) {
+                ctx.beginPath();
+                ctx.arc(tip.x, tip.y, 7 * invScale * tipAlpha, 0, Math.PI * 2);
+                ctx.fillStyle = accent;
+                ctx.globalAlpha = tipAlpha * 0.4;
+                ctx.fill();
+
+                ctx.beginPath();
+                ctx.arc(tip.x, tip.y, 3.2 * invScale * tipAlpha, 0, Math.PI * 2);
+                ctx.fillStyle = '#ffffff';
+                ctx.globalAlpha = tipAlpha * 0.98;
+                ctx.fill();
+              }
+              ctx.restore();
+            }}
+          />
         </Layer>
       </Stage>
 

@@ -1,15 +1,28 @@
 import { formatPlatformHint, isMacOS } from './platform.ts';
 import { buildSmoothSvgPath } from './strokeSmoothing.ts';
-import { isFontFamilyKey } from './types.ts';
+import { isFontFamilyKey, isShapeType } from './types.ts';
 import type {
   AlignMode,
   AnchorSide,
   CanvasEdge,
   CanvasNode,
   ClipboardPayload,
+  ShapeKind,
   Stroke,
   Tool,
 } from './types';
+
+export const SWAPPABLE_SHAPE_KINDS: ShapeKind[] = [
+  'rect',
+  'rounded-rect',
+  'circle',
+  'triangle',
+  'diamond',
+  'pill',
+  'star',
+  'callout',
+  'line',
+];
 
 export interface Point {
   x: number;
@@ -386,6 +399,16 @@ export function normalizeNode(node: CanvasNode): CanvasNode {
     patch({ width: Math.max(1, width), height: Math.max(1, height) });
   }
   if (node.rotation !== undefined && !Number.isFinite(node.rotation)) patch({ rotation: 0 });
+  if (node.flipX !== undefined && typeof node.flipX !== 'boolean') {
+    const { flipX: _dropX, ...rest } = out;
+    void _dropX;
+    out = rest;
+  }
+  if (node.flipY !== undefined && typeof node.flipY !== 'boolean') {
+    const { flipY: _dropY, ...rest } = out;
+    void _dropY;
+    out = rest;
+  }
   if (node.fontFamily !== undefined && !isFontFamilyKey(node.fontFamily)) {
     const { fontFamily: _drop, ...rest } = out;
     void _drop;
@@ -1186,6 +1209,10 @@ export function buildSvgExport(
     const sw = n.strokeWidth ?? 2;
     const dash = n.strokeStyle === 'dashed' ? ' stroke-dasharray="8 6"' : '';
     const op = n.opacity ?? 1;
+    const hasFlip = Boolean(n.flipX || n.flipY);
+    const flipAttr = hasFlip
+      ? ` transform="translate(${n.flipX ? 2 * n.x + n.width : 0} ${n.flipY ? 2 * n.y + n.height : 0}) scale(${n.flipX ? -1 : 1} ${n.flipY ? -1 : 1})"`
+      : '';
 
     parts.push(`<g opacity="${op}"${rot}>`);
     if (n.type === 'rect' || n.type === 'rounded-rect' || n.type === 'pill') {
@@ -1204,7 +1231,7 @@ export function buildSvgExport(
       );
     } else if (n.type === 'triangle') {
       parts.push(
-        `<polygon points="${n.x + n.width / 2},${n.y} ${n.x + n.width},${n.y + n.height} ${n.x},${n.y + n.height}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`,
+        `<polygon points="${n.x + n.width / 2},${n.y} ${n.x + n.width},${n.y + n.height} ${n.x},${n.y + n.height}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}${flipAttr} />`,
       );
     } else if (n.type === 'diamond') {
       parts.push(
@@ -1212,11 +1239,11 @@ export function buildSvgExport(
       );
     } else if (n.type === 'star') {
       parts.push(
-        `<polygon points="${polygonPointsAttr(starPolygonPoints(n.width, n.height), n.x, n.y)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`,
+        `<polygon points="${polygonPointsAttr(starPolygonPoints(n.width, n.height), n.x, n.y)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}${flipAttr} />`,
       );
     } else if (n.type === 'callout') {
       parts.push(
-        `<polygon points="${polygonPointsAttr(calloutPolygonPoints(n.width, n.height), n.x, n.y)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`,
+        `<polygon points="${polygonPointsAttr(calloutPolygonPoints(n.width, n.height), n.x, n.y)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}${flipAttr} />`,
       );
     } else if (n.type === 'section') {
       const title = n.text || 'Section';
@@ -1244,6 +1271,7 @@ export function buildSvgExport(
         const cropH = n.cropHeight ?? 1;
         const hasCrop = cropX !== 0 || cropY !== 0 || cropW !== 1 || cropH !== 1;
         parts.push(`<g clip-path="url(#${clipId})">`);
+        if (hasFlip) parts.push(`<g${flipAttr}>`);
         if (hasCrop) {
           parts.push(
             `<svg x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" viewBox="${cropX} ${cropY} ${cropW} ${cropH}" preserveAspectRatio="none">`,
@@ -1257,6 +1285,7 @@ export function buildSvgExport(
             `<image href="${escapeXml(href)}" x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" preserveAspectRatio="none" />`,
           );
         }
+        if (hasFlip) parts.push(`</g>`);
         parts.push(`</g>`);
       } else {
         parts.push(
@@ -2701,4 +2730,164 @@ export function pointNearStroke(
     if (dx * dx + dy * dy <= r2) return true;
   }
   return false;
+}
+
+function flipAnchorSide(
+  side: AnchorSide | undefined,
+  axis: 'horizontal' | 'vertical',
+): AnchorSide | undefined {
+  if (!side || side === 'auto') return side;
+  if (axis === 'horizontal') {
+    if (side === 'left') return 'right';
+    if (side === 'right') return 'left';
+  } else {
+    if (side === 'top') return 'bottom';
+    if (side === 'bottom') return 'top';
+  }
+  return side;
+}
+
+function topLeftFromVisualCenter(
+  cx: number,
+  cy: number,
+  width: number,
+  height: number,
+  rotationDeg: number,
+): Point {
+  const rad = (rotationDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return {
+    x: cx - (width / 2) * cos + (height / 2) * sin,
+    y: cy - (width / 2) * sin - (height / 2) * cos,
+  };
+}
+
+function canToggleVisualFlip(type: CanvasNode['type']): boolean {
+  return type === 'image' || (isShapeType(type) && type !== 'section');
+}
+
+/**
+ * Mirrors all unlocked selected nodes, strokes, and edges across their combined
+ * visual bounding box center. Preserves Konva's top-left rotation pivot, mirrors
+ * freehand stroke points directly, and updates attached/internal edge anchors.
+ */
+export function flipSelectionItems(
+  nodes: CanvasNode[],
+  strokes: Stroke[],
+  edges: CanvasEdge[],
+  selectedIds: string[],
+  axis: 'horizontal' | 'vertical',
+): { nodes: CanvasNode[]; strokes: Stroke[]; edges: CanvasEdge[]; changed: boolean } {
+  const selSet = new Set(selectedIds);
+  const targetNodes = nodes.filter((n) => selSet.has(n.id) && !n.locked);
+  const targetStrokes = strokes.filter((s) => selSet.has(s.id) && !s.locked);
+  const targetEdges = edges.filter((e) => selSet.has(e.id) && !e.locked);
+
+  if (targetNodes.length === 0 && targetStrokes.length === 0 && targetEdges.length === 0) {
+    return { nodes, strokes, edges, changed: false };
+  }
+
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const bounds = computeBoundsForItems(targetNodes, targetEdges, targetStrokes, nodeMap);
+  if (!bounds) return { nodes, strokes, edges, changed: false };
+
+  const cx = bounds.x + bounds.width / 2;
+  const cy = bounds.y + bounds.height / 2;
+  const wrapDeg = (deg: number) => {
+    const a = (((deg + 180) % 360) + 360) % 360 - 180;
+    return a === -180 ? 180 : a === 0 ? 0 : a;
+  };
+  const flippedNodeIds = new Set(targetNodes.map((n) => n.id));
+  const flippedStrokeIds = new Set(targetStrokes.map((s) => s.id));
+  const flippedEdgeIds = new Set(targetEdges.map((e) => e.id));
+
+  const nextNodes = nodes.map((n) => {
+    if (!flippedNodeIds.has(n.id)) return n;
+    const rot = n.rotation || 0;
+    const c = localToWorld(n.x, n.y, rot, n.width / 2, n.height / 2);
+    const nextC = axis === 'horizontal' ? { x: 2 * cx - c.x, y: c.y } : { x: c.x, y: 2 * cy - c.y };
+    const rawRot = wrapDeg(-rot);
+    const nextRot = Object.is(rawRot, -0) ? 0 : rawRot;
+    const tl = topLeftFromVisualCenter(nextC.x, nextC.y, n.width, n.height, nextRot);
+    const next: CanvasNode = {
+      ...n,
+      x: Math.round(tl.x * 100) / 100,
+      y: Math.round(tl.y * 100) / 100,
+    };
+    if (nextRot !== 0 || n.rotation !== undefined) {
+      next.rotation = nextRot;
+    }
+    if (canToggleVisualFlip(n.type)) {
+      if (axis === 'horizontal') {
+        if (n.flipX) delete next.flipX;
+        else next.flipX = true;
+      } else {
+        if (n.flipY) delete next.flipY;
+        else next.flipY = true;
+      }
+    }
+    return next;
+  });
+
+  const nextStrokes = strokes.map((st) => {
+    if (!flippedStrokeIds.has(st.id)) return st;
+    const ns = normalizeStroke(st);
+    const w = ns.width ?? 10;
+    const h = ns.height ?? 10;
+    const rot = ns.rotation || 0;
+    const c = localToWorld(ns.x ?? 0, ns.y ?? 0, rot, w / 2, h / 2);
+    const nextC = axis === 'horizontal' ? { x: 2 * cx - c.x, y: c.y } : { x: c.x, y: 2 * cy - c.y };
+    const rawRot = wrapDeg(-rot);
+    const nextRot = Object.is(rawRot, -0) ? 0 : rawRot;
+    const tl = topLeftFromVisualCenter(nextC.x, nextC.y, w, h, nextRot);
+    const mirroredPts: number[] = [];
+    for (let i = 0; i < ns.points.length; i += 2) {
+      const px = ns.points[i];
+      const py = ns.points[i + 1];
+      mirroredPts.push(
+        axis === 'horizontal' ? Math.round((w - px) * 100) / 100 : px,
+        axis === 'vertical' ? Math.round((h - py) * 100) / 100 : py,
+      );
+    }
+    return {
+      ...ns,
+      x: Math.round(tl.x * 100) / 100,
+      y: Math.round(tl.y * 100) / 100,
+      rotation: nextRot,
+      points: mirroredPts,
+    };
+  });
+
+  const nextEdges = edges.map((ed) => {
+    const isInternal =
+      !ed.locked &&
+      Boolean(ed.fromNode && flippedNodeIds.has(ed.fromNode)) &&
+      Boolean(ed.toNode && flippedNodeIds.has(ed.toNode));
+    if (!flippedEdgeIds.has(ed.id) && !isInternal) return ed;
+    const patch: Partial<CanvasEdge> = {};
+    if (ed.fromSide) patch.fromSide = flipAnchorSide(ed.fromSide, axis);
+    if (ed.toSide) patch.toSide = flipAnchorSide(ed.toSide, axis);
+    if (!ed.fromNode && ed.fromPoint) {
+      patch.fromPoint =
+        axis === 'horizontal'
+          ? [Math.round((2 * cx - ed.fromPoint[0]) * 100) / 100, ed.fromPoint[1]]
+          : [ed.fromPoint[0], Math.round((2 * cy - ed.fromPoint[1]) * 100) / 100];
+    }
+    if (!ed.toNode && ed.toPoint) {
+      patch.toPoint =
+        axis === 'horizontal'
+          ? [Math.round((2 * cx - ed.toPoint[0]) * 100) / 100, ed.toPoint[1]]
+          : [ed.toPoint[0], Math.round((2 * cy - ed.toPoint[1]) * 100) / 100];
+    }
+    if (ed.bendOffset) {
+      patch.bendOffset =
+        axis === 'horizontal'
+          ? [-ed.bendOffset[0], ed.bendOffset[1]]
+          : [ed.bendOffset[0], -ed.bendOffset[1]];
+    }
+    return { ...ed, ...patch };
+  });
+
+  return { nodes: nextNodes, strokes: nextStrokes, edges: nextEdges, changed: true };
 }

@@ -8,12 +8,14 @@ import {
   computeQuickFlowTarget,
   computeSectionFitBounds,
   distributeNodes,
+  flipSelectionItems,
   getNextCycleSelectionId,
   matchNodesSize,
   normalizeHexColor,
   normalizeNode,
   normalizeStroke,
   selectionPlainText,
+  SWAPPABLE_SHAPE_KINDS,
   swapEdgeEndpoints,
   tidyUpNodes,
 } from './geometry';
@@ -243,6 +245,8 @@ interface SlateState {
   sendSelectedBackward: () => void;
   bringSelectedToFront: () => void;
   sendSelectedToBack: () => void;
+  flipSelected: (axis: 'horizontal' | 'vertical') => void;
+  convertSelectedShapes: (kind: ShapeKind) => void;
   toggleLockSelected: () => void;
   deleteSelected: () => void;
   duplicateSelected: () => void;
@@ -1907,6 +1911,40 @@ export const useSlateStore = create<SlateState>((set, get) => {
       if (!changed) return;
       get().pushHistory();
       set({ nodes: nextNodes, strokes: nextStrokes });
+      scheduleSave();
+    },
+
+    flipSelected: (axis) => {
+      const s = get();
+      if (s.selectedIds.length === 0) return;
+      const res = flipSelectionItems(s.nodes, s.strokes, s.edges, s.selectedIds, axis);
+      if (!res.changed) {
+        get().showToast('Locked items cannot be flipped');
+        return;
+      }
+      get().pushHistory();
+      set({ nodes: res.nodes, strokes: res.strokes, edges: res.edges });
+      scheduleSave();
+      get().showToast(axis === 'horizontal' ? 'Flipped horizontally' : 'Flipped vertically');
+    },
+
+    convertSelectedShapes: (kind) => {
+      if (!SWAPPABLE_SHAPE_KINDS.includes(kind)) return;
+      const s = get();
+      if (s.selectedIds.length === 0) return;
+      const idSet = new Set(s.selectedIds);
+      const swappableSet = new Set<string>(SWAPPABLE_SHAPE_KINDS);
+      let changed = 0;
+      const nextNodes = s.nodes.map((n) => {
+        if (!idSet.has(n.id) || n.locked || !swappableSet.has(n.type) || n.type === kind) {
+          return n;
+        }
+        changed++;
+        return { ...n, type: kind };
+      });
+      if (changed === 0) return;
+      get().pushHistory();
+      set({ nodes: nextNodes });
       scheduleSave();
     },
 

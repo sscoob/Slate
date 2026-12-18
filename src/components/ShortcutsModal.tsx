@@ -17,6 +17,7 @@ const GROUPS: { title: string; items: { label: string; actions?: ActionId[]; sta
       { label: 'Eraser', actions: ['toolEraser'] },
       { label: 'Plain Text', actions: ['toolText'] },
       { label: 'Smart Arrow', actions: ['toolArrow'] },
+      { label: 'Laser Pointer', actions: ['toolLaser'] },
     ],
   },
   {
@@ -41,6 +42,7 @@ const GROUPS: { title: string; items: { label: string; actions?: ActionId[]; sta
       { label: 'Group / Ungroup', actions: ['group', 'ungroup'] },
       { label: 'Forward / Backward', actions: ['bringForward', 'sendBackward'] },
       { label: 'Front / Back', actions: ['bringToFront', 'sendToBack'] },
+      { label: 'Flip Horizontal / Vertical', actions: ['flipHorizontal', 'flipVertical'] },
       { label: 'Lock / Unlock', actions: ['toggleLock'] },
       { label: 'Zoom to Fit All / Sel', actions: ['zoomFitAll', 'zoomFitSelection'] },
       { label: 'Zoom 100% / again: recenter', actions: ['resetView'] },

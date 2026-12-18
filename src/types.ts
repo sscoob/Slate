@@ -5,7 +5,8 @@ export type Tool =
   | 'highlighter'
   | 'eraser'
   | 'text'
-  | 'arrow';
+  | 'arrow'
+  | 'laser';
 
 export type ShapeKind =
   | 'rect'
@@ -64,6 +65,8 @@ export interface CanvasNode {
   width: number;
   height: number;
   rotation?: number;
+  flipX?: boolean;
+  flipY?: boolean;
   locked?: boolean;
   groupId?: string;
 
@@ -259,6 +262,7 @@ export type ActionId =
   | 'toolEraser'
   | 'toolText'
   | 'toolArrow'
+  | 'toolLaser'
   | 'insertImage'
   | 'insertFile'
   | 'insertFolder'
@@ -280,6 +284,8 @@ export type ActionId =
   | 'sendBackward'
   | 'bringToFront'
   | 'sendToBack'
+  | 'flipHorizontal'
+  | 'flipVertical'
   | 'toggleLock'
   | 'toggleGrid'
   | 'resetView'
@@ -338,6 +344,7 @@ export const DEFAULT_KEYBINDINGS: Record<ActionId, string> = {
   toolEraser: 'e',
   toolText: 't',
   toolArrow: 'a',
+  toolLaser: 'l',
   insertImage: 'ctrl+shift+i',
   insertFile: 'ctrl+shift+f',
   insertFolder: 'ctrl+shift+o',
@@ -359,6 +366,8 @@ export const DEFAULT_KEYBINDINGS: Record<ActionId, string> = {
   sendBackward: 'ctrl+[',
   bringToFront: 'ctrl+shift+]',
   sendToBack: 'ctrl+shift+[',
+  flipHorizontal: 'shift+h',
+  flipVertical: 'shift+v',
   toggleLock: 'ctrl+l',
   toggleGrid: 'g',
   resetView: 'ctrl+0',

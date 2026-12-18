@@ -1,4 +1,4 @@
-import { formatKeybinding, fuzzyScore } from '../geometry';
+import { formatKeybinding, fuzzyScore, SWAPPABLE_SHAPE_KINDS } from '../geometry';
 import { copyPngToSystemClipboard } from './ContextMenu';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -7,6 +7,8 @@ import {
   Crosshair,
   Download,
   FileText,
+  FlipHorizontal2,
+  FlipVertical2,
   Lock,
   Magnet,
   MousePointer2,
@@ -14,6 +16,7 @@ import {
   Pencil,
   Redo2,
   RotateCcw,
+  Shapes,
   Undo2,
   Grid3X3,
   Keyboard,
@@ -173,8 +176,58 @@ const CommandPaletteInner: React.FC = () => {
                   .catch((err) => showToast(`Copy PNG failed: ${String(err)}`));
               },
             },
+            {
+              id: 'act-flip-h',
+              group: 'Actions' as const,
+              label: 'Flip Selection Horizontally',
+              hint: formatKeybinding(settings.keybindings.flipHorizontal),
+              icon: <FlipHorizontal2 size={14} />,
+              run: () => {
+                close();
+                useSlateStore.getState().flipSelected('horizontal');
+              },
+            },
+            {
+              id: 'act-flip-v',
+              group: 'Actions' as const,
+              label: 'Flip Selection Vertically',
+              hint: formatKeybinding(settings.keybindings.flipVertical),
+              icon: <FlipVertical2 size={14} />,
+              run: () => {
+                close();
+                useSlateStore.getState().flipSelected('vertical');
+              },
+            },
+            ...(nodes.some(
+              (n) =>
+                selectedIds.includes(n.id) &&
+                !n.locked &&
+                SWAPPABLE_SHAPE_KINDS.includes(n.type as (typeof SWAPPABLE_SHAPE_KINDS)[number]),
+            )
+              ? SWAPPABLE_SHAPE_KINDS.map((kind) => ({
+                  id: `act-swap-shape-${kind}`,
+                  group: 'Actions' as const,
+                  label: `Convert Shape to ${kind.replace('-', ' ').replace(/\b\w/g, (c) => c.toUpperCase())}`,
+                  icon: <Shapes size={14} />,
+                  run: () => {
+                    close();
+                    useSlateStore.getState().convertSelectedShapes(kind);
+                  },
+                }))
+              : []),
           ]
         : []),
+      {
+        id: 'act-tool-laser',
+        group: 'Actions',
+        label: 'Laser Pointer Tool',
+        hint: formatKeybinding(settings.keybindings.toolLaser),
+        icon: <Crosshair size={14} />,
+        run: () => {
+          close();
+          useSlateStore.getState().setTool('laser');
+        },
+      },
       {
         id: 'act-select-all',
         group: 'Actions',

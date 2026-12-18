@@ -10,6 +10,8 @@ import {
   Download,
   ExternalLink,
   FilePlus,
+  FlipHorizontal2,
+  FlipVertical2,
   FolderOpen,
   FolderPlus,
   Group,
@@ -61,6 +63,7 @@ export const ContextMenu: React.FC = () => {
   const matchSelectedSize = useSlateStore((s) => s.matchSelectedSize);
   const bringSelectedToFront = useSlateStore((s) => s.bringSelectedToFront);
   const sendSelectedToBack = useSlateStore((s) => s.sendSelectedToBack);
+  const flipSelected = useSlateStore((s) => s.flipSelected);
   const toggleLockSelected = useSlateStore((s) => s.toggleLockSelected);
   const deleteSelected = useSlateStore((s) => s.deleteSelected);
   const resetViewport = useSlateStore((s) => s.resetViewport);
@@ -319,6 +322,12 @@ export const ContextMenu: React.FC = () => {
           </button>
           <button onClick={() => { sendSelectedToBack(); close(); }}>
             <ArrowDownToLine size={14} /> Send to Back
+          </button>
+          <button onClick={() => { flipSelected('horizontal'); close(); }}>
+            <FlipHorizontal2 size={14} /> Flip Horizontal
+          </button>
+          <button onClick={() => { flipSelected('vertical'); close(); }}>
+            <FlipVertical2 size={14} /> Flip Vertical
           </button>
           <button onClick={() => { toggleLockSelected(); close(); }}>
             <Lock size={14} /> Lock / Unlock

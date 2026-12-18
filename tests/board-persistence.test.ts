@@ -528,3 +528,38 @@ test('cutSelection returns false on locked items and no-op ungroup/z-order skip 
   assert.equal(useSlateStore.getState().past.length, 0);
   await store.flushSaveNow();
 });
+
+test('convertSelectedShapes swaps unlocked shapes in-place, skips sections/locked, and records one undo', async () => {
+  ipc.saveBoard = async () => {};
+  useSlateStore.setState({
+    nodes: [
+      { id: 'n1', type: 'rect', x: 10, y: 20, width: 120, height: 80, text: 'Decision', color: '#1e293b' },
+      { id: 'sec', type: 'section', x: 0, y: 0, width: 400, height: 300, text: 'Frame' },
+      { id: 'lk', type: 'rect', x: 200, y: 20, width: 80, height: 80, locked: true },
+    ],
+    edges: [{ id: 'e1', fromNode: 'n1', toNode: 'lk' }],
+    selectedIds: ['n1', 'sec', 'lk'],
+    past: [],
+    future: [],
+  });
+  const store = useSlateStore.getState();
+  store.convertSelectedShapes('diamond');
+  const after = useSlateStore.getState();
+  assert.equal(after.nodes[0].type, 'diamond');
+  assert.equal(after.nodes[0].text, 'Decision');
+  assert.equal(after.nodes[0].color, '#1e293b');
+  assert.equal(after.nodes[1].type, 'section');
+  assert.equal(after.nodes[2].type, 'rect');
+  assert.equal(after.edges[0].fromNode, 'n1');
+  assert.equal(after.past.length, 1);
+
+  // Repeating same target shape is a no-op (no extra undo step)
+  store.convertSelectedShapes('diamond');
+  assert.equal(useSlateStore.getState().past.length, 1);
+
+  // Flip selected pushes 1 undo step and toggles flipX
+  store.flipSelected('horizontal');
+  assert.equal(useSlateStore.getState().nodes[0].flipX, true);
+  assert.equal(useSlateStore.getState().past.length, 2);
+  await store.flushSaveNow();
+});

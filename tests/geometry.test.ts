@@ -18,6 +18,7 @@ import {
   constrainStraightLinePoint,
   filterVisibleBoardItems,
   findInBoardItems,
+  flipSelectionItems,
   formatCompactKeybind,
   formatKeybinding,
   getNextCycleSelectionId,
@@ -516,4 +517,74 @@ test('V11.5: buildSvgExport uses top-left rotation pivot and renders double-head
   assert.match(svg, /marker-start="url\(#slate-arrow-start\)"/);
   assert.match(svg, /marker-end="url\(#slate-arrow\)"/);
   assert.match(svg, />Syncs<\/text>/);
+});
+
+test('V11.6: flipSelectionItems mirrors single & multi-selected nodes, strokes, edges and respects locks', async () => {
+  const { buildSvgExport, normalizeNode } = await import('../src/geometry.ts');
+  const a: CanvasNode = { id: 'a', type: 'callout', x: 0, y: 0, width: 100, height: 60, rotation: 30 };
+  const b: CanvasNode = { id: 'b', type: 'triangle', x: 200, y: 0, width: 100, height: 60 };
+  const locked: CanvasNode = { id: 'l', type: 'rect', x: 50, y: 50, width: 40, height: 40, locked: true };
+  const st: Stroke = {
+    id: 's1',
+    tool: 'pen',
+    x: 10,
+    y: 20,
+    width: 40,
+    height: 20,
+    points: [0, 0, 40, 20],
+    color: '#fff',
+    strokeWidth: 3,
+    opacity: 1,
+  };
+  const ed: CanvasEdge = {
+    id: 'e1',
+    fromNode: 'a',
+    fromSide: 'right',
+    toNode: 'b',
+    toSide: 'left',
+    bendOffset: [12, -8],
+  };
+
+  // Single rotated node horizontal flip preserves visual center, negates rotation, sets flipX
+  const cBefore = localToWorld(a.x, a.y, a.rotation || 0, a.width / 2, a.height / 2);
+  const single = flipSelectionItems([a], [], [], ['a'], 'horizontal');
+  assert.equal(single.changed, true);
+  assert.equal(single.nodes[0].flipX, true);
+  assert.equal(single.nodes[0].rotation, -30);
+  const cAfter = localToWorld(
+    single.nodes[0].x,
+    single.nodes[0].y,
+    single.nodes[0].rotation || 0,
+    single.nodes[0].width / 2,
+    single.nodes[0].height / 2,
+  );
+  assertClose(cAfter.x, cBefore.x, 0.1, 'visual center x preserved');
+  assertClose(cAfter.y, cBefore.y, 0.1, 'visual center y preserved');
+
+  // Second horizontal flip clears flipX cleanly
+  const singleTwice = flipSelectionItems(single.nodes, [], [], ['a'], 'horizontal');
+  assert.equal(singleTwice.nodes[0].flipX, undefined);
+  assert.equal(singleTwice.nodes[0].rotation, 30);
+
+  // Multi-select horizontal flip swaps positions, mirrors stroke points, flips internal edge sides & bendOffset
+  const multi = flipSelectionItems([a, b, locked], [st], [ed], ['a', 'b', 'l', 's1'], 'horizontal');
+  assert.equal(multi.changed, true);
+  // Locked node untouched
+  assert.deepEqual(multi.nodes[2], locked);
+  // Stroke local X mirrored: (0,0)->(40,0), (40,20)->(0,20)
+  assert.deepEqual(multi.strokes[0].points, [40, 0, 0, 20]);
+  // Internal edge sides swapped and bendOffset X negated
+  assert.equal(multi.edges[0].fromSide, 'left');
+  assert.equal(multi.edges[0].toSide, 'right');
+  assert.deepEqual(multi.edges[0].bendOffset, [-12, -8]);
+
+  // Locked-only selection returns changed: false
+  const lockedOnly = flipSelectionItems([locked], [], [], ['l'], 'vertical');
+  assert.equal(lockedOnly.changed, false);
+
+  // normalizeNode drops non-boolean flipX/flipY and SVG export includes flip transform
+  const badNode = normalizeNode({ ...a, flipX: 'yes' as unknown as boolean });
+  assert.equal(badNode.flipX, undefined);
+  const flippedSvg = buildSvgExport([single.nodes[0]], [], [], new Map([['a', single.nodes[0]]]), false, '#0f1115');
+  assert.match(flippedSvg, /scale\(-1 1\)/);
 });

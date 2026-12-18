@@ -1,5 +1,5 @@
 import React from 'react';
-import { Ellipse, Line, Rect, Text } from 'react-konva';
+import { Ellipse, Group, Line, Rect, Text } from 'react-konva';
 import { applyTextCase, calloutPolygonPoints, starPolygonPoints } from '../geometry';
 import { fontCss, type CanvasNode } from '../types';
 
@@ -198,12 +198,25 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
   };
 
   const textPadX = node.type === 'diamond' || node.type === 'triangle' ? w * 0.18 : 12;
-  const textPadY = node.type === 'callout' ? 8 : 10;
+  const textPadY =
+    node.type === 'callout' ? (node.flipY ? h * 0.22 + 8 : 8) : 10;
   const textH = node.type === 'callout' ? Math.max(16, h * 0.78 - 16) : Math.max(16, h - 20);
+  const flipped = node.type !== 'section' && Boolean(node.flipX || node.flipY);
 
   return (
     <>
-      {renderGeom()}
+      {flipped ? (
+        <Group
+          x={node.flipX ? w : 0}
+          y={node.flipY ? h : 0}
+          scaleX={node.flipX ? -1 : 1}
+          scaleY={node.flipY ? -1 : 1}
+        >
+          {renderGeom()}
+        </Group>
+      ) : (
+        renderGeom()
+      )}
       {node.type !== 'line' && node.type !== 'section' && node.text && !isEditing && (
         <Text
           x={textPadX}
