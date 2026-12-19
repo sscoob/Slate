@@ -36,7 +36,9 @@ import {
   computeAppCardLayout,
   computeAppTileLayout,
   computeBoundsForItems,
-  computeDistanceBetween,
+  computeDistanceMeasurements,
+  spacingMeasurement,
+  STICKY_STYLE,
   computeEdgeGeometry,
   computeSpacingGuides,
   computeViewportWorldBox,
@@ -1419,6 +1421,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         opacity: 1,
         text: draftShape.type === 'section' ? 'Section' : '',
         textColor: settings.defaultTextColor,
+        ...(draftShape.type === 'sticky' && STICKY_STYLE),
         fontSize: 15,
         fontFamily: 'sans',
         textAlign: 'center',
@@ -3075,6 +3078,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                   strokeColor: settings.defaultShapeStroke,
                   strokeWidth: 2,
                   strokeStyle: 'dashed',
+                  ...(draftShape.type === 'sticky' && STICKY_STYLE),
                   opacity: 0.85,
                 }}
                 isSelected={false}
@@ -3102,41 +3106,42 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
 
           {/* Equal-Spacing & Alt+Hover Distance Guides */}
           {(() => {
-            const hoverDist =
-              altPressed &&
-              !isDraggingNode &&
-              singleSelectedNode &&
-              hoveredNodeId &&
-              hoveredNodeId !== singleSelectedNode.id &&
-              nodeMap.get(hoveredNodeId)
-                ? computeDistanceBetween(singleSelectedNode, nodeMap.get(hoveredNodeId)!)
-                : [];
-            const allSpacings = spacingGuides.length > 0 ? spacingGuides : hoverDist;
-            return allSpacings.map((sg, idx) => {
+            if (exportImages) return null;
+            const target = tool === 'select' && altPressed && selectedIds.length > 0 &&
+              !isDraggingNode && !isTransforming && !isPanning &&
+              hoveredNodeId && !selectedSet.has(hoveredNodeId)
+              ? nodeMap.get(hoveredNodeId)
+              : undefined;
+            const source = target && computeBoundsForItems(
+              nodes.filter((n) => selectedSet.has(n.id)),
+              edges.filter((e) => selectedSet.has(e.id)),
+              strokes.filter((st) => selectedSet.has(st.id)),
+              nodeMap,
+            );
+            const measurements = source && target
+              ? computeDistanceMeasurements(source, getRotatedAABB(target))
+              : spacingGuides.map(spacingMeasurement);
+            const color = source ? settings.accentColor : '#f472b6';
+            return measurements.map(({ x1, y1, x2, y2, label }, idx) => {
               const s = viewport.scale;
-              const pts =
-                sg.orientation === 'h'
-                  ? [sg.from, sg.crossPos, sg.to, sg.crossPos]
-                  : [sg.crossPos, sg.from, sg.crossPos, sg.to];
-              const midX = sg.orientation === 'h' ? (sg.from + sg.to) / 2 : sg.crossPos;
-              const midY = sg.orientation === 'h' ? sg.crossPos : (sg.from + sg.to) / 2;
-              const label = `${sg.gapPx}px`;
+              const midX = (x1 + x2) / 2;
+              const midY = (y1 + y2) / 2;
               const bw = (label.length * 6.5 + 10) / s;
               const bh = 18 / s;
               return (
                 <Group key={`sg-${idx}`} listening={false}>
                   <Line
-                    points={pts}
-                    stroke="#f472b6"
-                    strokeWidth={1.2 / s}
+                    points={[x1, y1, x2, y2]}
+                    stroke={color}
+                    strokeWidth={1 / s}
                   />
                   <Rect
                     x={midX - bw / 2}
                     y={midY - bh / 2}
                     width={bw}
                     height={bh}
-                    fill="#f472b6"
-                    cornerRadius={4 / s}
+                    fill={color}
+                    cornerRadius={9 / s}
                   />
                   <Text
                     x={midX - bw / 2}
@@ -3399,8 +3404,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         const appCardL = isApp && editingNode.appStyle === 'card'
           ? computeAppCardLayout(editingNode.width, editingNode.height)
           : null;
-        const padX = isPlainText ? (editingNode.hasBackground ? 12 : 4) : 12;
-        const padY = isPlainText ? (editingNode.hasBackground ? 10 : 4) : 10;
+        const padX = editingNode.type === 'sticky' ? 16 : isPlainText ? (editingNode.hasBackground ? 12 : 4) : 12;
+        const padY = editingNode.type === 'sticky' ? 16 : isPlainText ? (editingNode.hasBackground ? 10 : 4) : 10;
         const labelCardBadgeW = editingNode.type === 'link' ? 46 * sc : 54 * sc;
         const labelCardX = 14 * sc + labelCardBadgeW + 10 * sc;
         const localStart = isSection

@@ -3,6 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   alignNodes,
+  buildSvgExport,
+  computeDistanceMeasurements,
+  findSimilarItemIds,
   clampUiScale,
   collectSectionSubtree,
   computeAnchoredResize,
@@ -587,4 +590,83 @@ test('V11.6: flipSelectionItems mirrors single & multi-selected nodes, strokes, 
   assert.equal(badNode.flipX, undefined);
   const flippedSvg = buildSvgExport([single.nodes[0]], [], [], new Map([['a', single.nodes[0]]]), false, '#0f1115');
   assert.match(flippedSvg, /scale\(-1 1\)/);
+});
+
+test('sticky SVG shares the card fold, defaults and independent text transform', () => {
+  const note: CanvasNode = {
+    id: 'n', type: 'sticky', x: 10, y: 20, width: 210, height: 180,
+    flipX: true, flipY: true, text: 'A & B',
+  };
+  const svg = (n: CanvasNode) => buildSvgExport([n], [], [], new Map([[n.id, n]]), true, '#000');
+  const result = svg(note);
+  assert.match(result, /translate\(230 220\) scale\(-1 -1\)/);
+  assert.ok(result.includes('points="10,20 220,20 220,178 198,200 10,200" fill="#2b2416" stroke="#f59e0b"'));
+  assert.ok(result.includes('points="220,178 198,178 198,200"'));
+  assert.ok(result.includes('filter="url(#sticky-shadow)"'));
+  assert.match(result, /<\/g>\s*<text [^>]*fill="#fef3c7"[^>]*>A &amp; B<\/text>/);
+  const custom = svg({ ...note, color: '#111111', strokeColor: '#222222', textColor: '#333333' });
+  assert.ok(custom.includes('fill="#111111" stroke="#222222"'));
+  assert.ok(custom.includes('fill="#333333"'));
+  const wrapped = buildSvgExport(
+    [{ ...note, textAlign: 'right', verticalAlign: 'top' }], [], [], new Map(), true, '#000', undefined,
+    (layout) => {
+      assert.equal(layout.width, 178);
+      return ['one', 'two'];
+    },
+  );
+  assert.ok(wrapped.includes('<text x="204" y="46.125"'));
+  assert.ok(wrapped.includes('<text x="204" y="66.375"'));
+  assert.ok(wrapped.includes('text-anchor="end"'));
+});
+
+test('similar items use only the first reference and exclude locked matches across categories', () => {
+  const node: CanvasNode = { id: 'a', type: 'sticky', x: 0, y: 0, width: 10, height: 10, color: '#aBc' };
+  const nodes: CanvasNode[] = [
+    node, { ...node, id: 'b', color: '#123' }, { ...node, id: 'c', locked: true },
+    { ...node, id: 'd', type: 'text', color: '', textColor: '#ABC' },
+  ];
+  const pen: Stroke = { id: 'p', tool: 'pen', color: '#abc', points: [0, 0, 1, 1], strokeWidth: 1, opacity: 1 };
+  const strokes: Stroke[] = [
+    pen, { ...pen, id: 'q', locked: true }, { ...pen, id: 'h', tool: 'highlighter' },
+  ];
+  const edges = [{ id: 'e', color: '#ABC' }, { id: 'f' }, { id: 'g', color: '#abc', locked: true }];
+  const find = (ids: string[], mode: 'type' | 'color') => findSimilarItemIds(nodes, strokes, edges, ids, mode);
+  assert.deepEqual(find(['b', 'p'], 'type'), ['a', 'b']);
+  assert.deepEqual(find(['p'], 'type'), ['p']);
+  assert.deepEqual(find(['e'], 'type'), ['e', 'f']);
+  for (const id of ['a', 'd', 'p', 'e']) {
+    assert.deepEqual(find([id, 'b'], 'color'), ['a', 'd', 'p', 'h', 'e']);
+  }
+  assert.deepEqual(find(['f'], 'color'), []);
+  assert.deepEqual(find([], 'type'), []);
+  assert.deepEqual(find(['missing', 'a'], 'type'), []);
+});
+
+test('distance measurements preserve exact gaps and round only the labels', () => {
+  const a = { x: 0, y: -10, width: 100, height: 20 };
+  const b = { ...a, x: 141.7, y: -5, height: 10 };
+  const horizontal = [{ axis: 'h', x1: 100, y1: 0, x2: 141.7, y2: 0, label: '42px' }];
+  assert.deepEqual(computeDistanceMeasurements(a, b), horizontal);
+  assert.deepEqual(computeDistanceMeasurements(b, a), horizontal);
+  assert.deepEqual(computeDistanceMeasurements(a, { ...a, y: 25 }), [
+    { axis: 'v', x1: 50, y1: 10, x2: 50, y2: 25, label: '15px' },
+  ]);
+  assert.deepEqual(computeDistanceMeasurements(a, { ...b, y: 25 }).map((m) => m.label), ['42px', '15px']);
+  assert.deepEqual(computeDistanceMeasurements(a, { ...b, x: 100.1 }), []);
+  assert.deepEqual(computeDistanceMeasurements(a, { ...b, x: 100 }), []);
+});
+
+test('nested and overlapping boxes measure corresponding edges and omit aligned sides', () => {
+  const outer = { x: 0, y: 0, width: 100, height: 100 };
+  const inner = { x: 10, y: 20, width: 60, height: 40 };
+  const offsets = computeDistanceMeasurements(outer, inner);
+  assert.deepEqual(offsets, [
+    { axis: 'h', x1: 0, y1: 40, x2: 10, y2: 40, label: '10px' },
+    { axis: 'h', x1: 70, y1: 40, x2: 100, y2: 40, label: '30px' },
+    { axis: 'v', x1: 40, y1: 0, x2: 40, y2: 20, label: '20px' },
+    { axis: 'v', x1: 40, y1: 60, x2: 40, y2: 100, label: '40px' },
+  ]);
+  assert.deepEqual(computeDistanceMeasurements(inner, outer), offsets);
+  assert.deepEqual(computeDistanceMeasurements(inner, inner), []);
+  assert.deepEqual(computeDistanceMeasurements(outer, { ...outer, x: 20 }).map((m) => m.label), ['20px', '20px']);
 });

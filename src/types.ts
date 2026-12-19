@@ -14,6 +14,7 @@ export type ShapeKind =
   | 'circle'
   | 'triangle'
   | 'diamond'
+  | 'sticky'
   | 'pill'
   | 'star'
   | 'callout'
@@ -26,6 +27,7 @@ export const SHAPE_KINDS: ShapeKind[] = [
   'circle',
   'triangle',
   'diamond',
+  'sticky',
   'pill',
   'star',
   'callout',

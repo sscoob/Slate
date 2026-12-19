@@ -12,6 +12,8 @@ import {
   Lock,
   Magnet,
   MousePointer2,
+  StickyNote,
+  Palette,
   PanelLeft,
   Pencil,
   Redo2,
@@ -110,6 +112,13 @@ const CommandPaletteInner: React.FC = () => {
           void useSlateStore.getState().selectPreviousBoard();
         },
       },
+      {
+        id: 'act-insert-sticky',
+        group: 'Actions',
+        label: 'Insert Sticky Note',
+        icon: <StickyNote size={14} />,
+        run: () => { close(); useSlateStore.getState().insertSticky(); },
+      },
       ...(selectedIds.length >= 2
         ? [
             {
@@ -147,6 +156,20 @@ const CommandPaletteInner: React.FC = () => {
         : []),
       ...(selectedIds.length > 0
         ? [
+            {
+              id: 'act-same-type',
+              group: 'Actions' as const,
+              label: 'Select Same Type',
+              icon: <MousePointer2 size={14} />,
+              run: () => { close(); useSlateStore.getState().selectSimilar('type'); },
+            },
+            {
+              id: 'act-same-color',
+              group: 'Actions' as const,
+              label: 'Select Same Color',
+              icon: <Palette size={14} />,
+              run: () => { close(); useSlateStore.getState().selectSimilar('color'); },
+            },
             {
               id: 'act-zoom-sel',
               group: 'Actions' as const,

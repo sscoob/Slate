@@ -1,6 +1,6 @@
 import { formatPlatformHint, isMacOS } from './platform.ts';
 import { buildSmoothSvgPath } from './strokeSmoothing.ts';
-import { isFontFamilyKey, isShapeType } from './types.ts';
+import { fontCss, isFontFamilyKey, isShapeType } from './types.ts';
 import type {
   AlignMode,
   AnchorSide,
@@ -18,11 +18,27 @@ export const SWAPPABLE_SHAPE_KINDS: ShapeKind[] = [
   'circle',
   'triangle',
   'diamond',
+  'sticky',
   'pill',
   'star',
   'callout',
   'line',
 ];
+
+export const STICKY_STYLE = {
+  color: '#2b2416',
+  strokeColor: '#f59e0b',
+  textColor: '#fef3c7',
+  strokeWidth: 1,
+};
+
+export function stickyPolygons(w: number, h: number) {
+  const fold = Math.min(22, w / 4, h / 4);
+  return {
+    body: [0, 0, w, 0, w, h - fold, w - fold, h, 0, h],
+    corner: [w, h - fold, w - fold, h - fold, w - fold, h],
+  };
+}
 
 export interface Point {
   x: number;
@@ -712,6 +728,36 @@ export function shouldAllowEmptyCanvasDblClick(input: DblClickGateInput): boolea
   return true;
 }
 
+export function findSimilarItemIds(
+  nodes: CanvasNode[],
+  strokes: Stroke[],
+  edges: CanvasEdge[],
+  selectedIds: string[],
+  mode: 'type' | 'color',
+): string[] {
+  const id = selectedIds[0];
+  if (!id) return [];
+  const node = nodes.find((n) => n.id === id);
+  const stroke = strokes.find((s) => s.id === id);
+  const edge = edges.find((e) => e.id === id);
+  const ref = node || stroke || edge;
+  if (!ref) return [];
+
+  if (mode === 'type') {
+    if (node) return nodes.filter((n) => !n.locked && n.type === node.type).map((n) => n.id);
+    if (stroke) return strokes.filter((s) => !s.locked && s.tool === stroke.tool).map((s) => s.id);
+    return edges.filter((e) => !e.locked).map((e) => e.id);
+  }
+
+  const colorOf = (item: CanvasNode | Stroke | CanvasEdge) =>
+    (item.color || ('textColor' in item ? item.textColor : undefined))?.trim().toLowerCase();
+  const color = colorOf(ref);
+  if (!color) return [];
+  return [...nodes, ...strokes, ...edges]
+    .filter((item) => !item.locked && colorOf(item) === color)
+    .map((item) => item.id);
+}
+
 export function computeBoundsForItems(
   nodes: CanvasNode[],
   edges: CanvasEdge[],
@@ -1158,6 +1204,24 @@ function escapeXml(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
+export function shapeTextLayout(n: CanvasNode) {
+  const w = Math.max(10, n.width);
+  const h = Math.max(10, n.height);
+  const x = n.type === 'diamond' || n.type === 'triangle' ? w * 0.18 : n.type === 'sticky' ? 16 : 12;
+  const y = n.type === 'callout' ? (n.flipY ? h * 0.22 + 8 : 8) : n.type === 'sticky' ? 16 : 10;
+  return {
+    text: applyTextCase(n.text || '', n.textCase),
+    x, y,
+    width: Math.max(16, w - 2 * x),
+    height: n.type === 'callout' ? Math.max(16, h * 0.78 - 16) : Math.max(16, h - 2 * y),
+    fontFamily: fontCss(n.fontFamily),
+    fontSize: n.fontSize || 15,
+    fontStyle: [n.fontWeight === 'bold' && 'bold', n.fontStyle === 'italic' && 'italic'].filter(Boolean).join(' ') || 'normal',
+    letterSpacing: n.letterSpacing || 0,
+    lineHeight: n.lineHeight || 1.35,
+  };
+}
+
 export function buildSvgExport(
   nodes: CanvasNode[],
   edges: CanvasEdge[],
@@ -1166,6 +1230,7 @@ export function buildSvgExport(
   transparentBg: boolean,
   bgColor: string,
   imageData?: Map<string, string>,
+  wrapSticky?: (layout: ReturnType<typeof shapeTextLayout>) => string[],
 ): string {
   const bounds = computeBoundsForItems(nodes, edges, strokes, nodeMap) || {
     x: 0,
@@ -1186,6 +1251,9 @@ export function buildSvgExport(
   parts.push(
     `<defs><marker id="slate-arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="context-stroke" /></marker><marker id="slate-arrow-start" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto-start-reverse"><path d="M0,0 L8,3 L0,6 Z" fill="context-stroke" /></marker></defs>`,
   );
+  if (nodes.some((n) => n.type === 'sticky')) {
+    parts.push('<defs><filter id="sticky-shadow" x="-50%" y="-50%" width="200%" height="200%"><feDropShadow dx="0" dy="3" stdDeviation="4" flood-opacity="0.32" /></filter></defs>');
+  }
   if (!transparentBg) {
     parts.push(`<rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="${escapeXml(bgColor)}" />`);
   }
@@ -1204,9 +1272,10 @@ export function buildSvgExport(
     const rot = n.rotation
       ? ` transform="rotate(${n.rotation} ${n.x} ${n.y})"`
       : '';
-    const fill = n.color === 'transparent' ? 'none' : escapeXml(n.color || '#1b1f27');
-    const stroke = escapeXml(n.strokeColor || '#60a5fa');
-    const sw = n.strokeWidth ?? 2;
+    const sticky = n.type === 'sticky';
+    const fill = n.color === 'transparent' ? 'none' : escapeXml(n.color || (sticky ? STICKY_STYLE.color : '#1b1f27'));
+    const stroke = escapeXml(n.strokeColor || (sticky ? STICKY_STYLE.strokeColor : '#60a5fa'));
+    const sw = n.strokeWidth ?? (sticky ? STICKY_STYLE.strokeWidth : 2);
     const dash = n.strokeStyle === 'dashed' ? ' stroke-dasharray="8 6"' : '';
     const op = n.opacity ?? 1;
     const hasFlip = Boolean(n.flipX || n.flipY);
@@ -1232,6 +1301,14 @@ export function buildSvgExport(
     } else if (n.type === 'triangle') {
       parts.push(
         `<polygon points="${n.x + n.width / 2},${n.y} ${n.x + n.width},${n.y + n.height} ${n.x},${n.y + n.height}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}${flipAttr} />`,
+      );
+    } else if (sticky) {
+      const { body, corner } = stickyPolygons(n.width, n.height);
+      parts.push(
+        `<g${flipAttr}>`,
+        `<polygon points="${polygonPointsAttr(body, n.x, n.y)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} filter="url(#sticky-shadow)" />`,
+        `<polygon points="${polygonPointsAttr(corner, n.x, n.y)}" fill="${stroke}" opacity="0.35" />`,
+        '</g>',
       );
     } else if (n.type === 'diamond') {
       parts.push(
@@ -1327,7 +1404,21 @@ export function buildSvgExport(
         `<text x="${n.x + 14}" y="${n.y + 32}" fill="#f1f5f9" font-size="14" font-family="Segoe UI, sans-serif" font-weight="bold">${escapeXml(n.label || n.file || n.url || '')}</text>`,
       );
     }
-    if (n.text && n.type !== 'section') {
+    if (sticky && n.text) {
+      const layout = shapeTextLayout(n);
+      const lines = wrapSticky ? wrapSticky(layout) : layout.text.split('\n');
+      const step = layout.fontSize * layout.lineHeight;
+      const anchor = n.textAlign === 'left' ? 'start' : n.textAlign === 'right' ? 'end' : 'middle';
+      const x = n.x + layout.x + (anchor === 'start' ? 0 : anchor === 'end' ? layout.width : layout.width / 2);
+      const slack = layout.height - lines.length * step;
+      const top = n.y + layout.y + (n.verticalAlign === 'top' ? 0 : n.verticalAlign === 'bottom' ? slack : slack / 2);
+      const col = escapeXml(n.textColor || STICKY_STYLE.textColor);
+      lines.forEach((line, i) => {
+        parts.push(
+          `<text x="${x}" y="${top + (i + 0.5) * step}" fill="${col}" font-size="${layout.fontSize}" font-family="${escapeXml(layout.fontFamily)}" font-weight="${escapeXml(n.fontWeight || 'normal')}" font-style="${escapeXml(n.fontStyle || 'normal')}" text-decoration="${escapeXml(n.textDecoration || 'none')}" letter-spacing="${layout.letterSpacing}" text-anchor="${anchor}" dominant-baseline="central" xml:space="preserve">${escapeXml(line)}</text>`,
+        );
+      });
+    } else if (n.text && n.type !== 'section') {
       const fs = n.fontSize || 16;
       const col = escapeXml(n.textColor || '#f1f5f9');
       const lines = n.text.split('\n');
@@ -1509,8 +1600,8 @@ export function computeSpacingGuides(
 
 export function computeDistanceBetween(a: RectBox, b: RectBox): SpacingGuide[] {
   const out: SpacingGuide[] = [];
-  const crossY = (Math.max(a.y, b.y) + Math.min(a.y + a.height, b.y + b.height)) / 2 || a.y + a.height / 2;
-  const crossX = (Math.max(a.x, b.x) + Math.min(a.x + a.width, b.x + b.width)) / 2 || a.x + a.width / 2;
+  const crossY = (Math.max(a.y, b.y) + Math.min(a.y + a.height, b.y + b.height)) / 2;
+  const crossX = (Math.max(a.x, b.x) + Math.min(a.x + a.width, b.x + b.width)) / 2;
 
   if (b.x >= a.x + a.width) {
     const gap = Math.round(b.x - (a.x + a.width));
@@ -1528,6 +1619,31 @@ export function computeDistanceBetween(a: RectBox, b: RectBox): SpacingGuide[] {
     if (gap > 0) out.push({ orientation: 'v', from: b.y + b.height, to: a.y, crossPos: crossX, gapPx: gap });
   }
   return out;
+}
+
+export function computeDistanceMeasurements(a: RectBox, b: RectBox) {
+  const guides = computeDistanceBetween(a, b);
+  if (a.x < b.x + b.width && b.x < a.x + a.width &&
+      a.y < b.y + b.height && b.y < a.y + a.height) {
+    const x = (Math.max(a.x, b.x) + Math.min(a.x + a.width, b.x + b.width)) / 2;
+    const y = (Math.max(a.y, b.y) + Math.min(a.y + a.height, b.y + b.height)) / 2;
+    const offset = (orientation: 'h' | 'v', start: number, end: number, crossPos: number) => {
+      const gapPx = Math.round(Math.abs(end - start));
+      if (gapPx) guides.push({ orientation, from: Math.min(start, end), to: Math.max(start, end), crossPos, gapPx });
+    };
+    offset('h', a.x, b.x, y);
+    offset('h', a.x + a.width, b.x + b.width, y);
+    offset('v', a.y, b.y, x);
+    offset('v', a.y + a.height, b.y + b.height, x);
+  }
+  return guides.map(spacingMeasurement);
+}
+
+export function spacingMeasurement({ orientation: axis, from, to, crossPos, gapPx }: SpacingGuide) {
+  const label = `${gapPx}px`;
+  return axis === 'h'
+    ? { axis, label, x1: from, y1: crossPos, x2: to, y2: crossPos }
+    : { axis, label, x1: crossPos, y1: from, x2: crossPos, y2: to };
 }
 
 export function snapRotationAngle(deg: number, shiftKey: boolean, altKey: boolean): number {

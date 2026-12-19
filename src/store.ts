@@ -16,6 +16,8 @@ import {
   normalizeStroke,
   selectionPlainText,
   SWAPPABLE_SHAPE_KINDS,
+  STICKY_STYLE,
+  findSimilarItemIds,
   swapEdgeEndpoints,
   tidyUpNodes,
 } from './geometry';
@@ -191,6 +193,8 @@ interface SlateState {
   setSelectedIds: (ids: string[]) => void;
   expandGroupSelection: (ids: string[]) => string[];
   selectAllUnlocked: () => void;
+  selectSimilar: (mode: 'type' | 'color') => void;
+  insertSticky: (point?: { x: number; y: number }) => void;
   cycleSelection: (reverse?: boolean) => void;
   matchSelectedSize: (mode: MatchSizeMode) => void;
   setEditingNodeId: (id: string | null) => void;
@@ -1153,6 +1157,14 @@ export const useSlateStore = create<SlateState>((set, get) => {
       return Array.from(expanded);
     },
 
+    selectSimilar: (mode) => {
+      const s = get();
+      if (!s.selectedIds.length) return;
+      const ids = findSimilarItemIds(s.nodes, s.strokes, s.edges, s.selectedIds, mode);
+      s.setSelectedIds(ids);
+      s.showToast(`Selected ${ids.length} matching item${ids.length === 1 ? '' : 's'}`);
+    },
+
     selectAllUnlocked: () => {
       const s = get();
       const ids = [
@@ -1265,6 +1277,27 @@ export const useSlateStore = create<SlateState>((set, get) => {
         drilledGroupNodeId: null,
       });
       scheduleSave();
+    },
+
+    insertSticky: (point) => {
+      const s = get();
+      const { x, y, scale } = s.viewport;
+      const width = 210;
+      const height = 180;
+      const id = makeId('sticky');
+      s.setTool('select');
+      s.addNode({
+        id, type: 'sticky', width, height,
+        x: Math.round(point?.x ?? (window.innerWidth / 2 - x) / scale - width / 2),
+        y: Math.round(point?.y ?? (window.innerHeight / 2 - y) / scale - height / 2),
+        ...STICKY_STYLE,
+        text: '',
+        fontSize: 15,
+        fontFamily: 'sans',
+        textAlign: 'center',
+      });
+      s.setSelectedIds([id]);
+      s.setEditingNodeId(id);
     },
 
     addNode: (node) => get().addNodes([node]),

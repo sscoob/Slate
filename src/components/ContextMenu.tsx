@@ -20,6 +20,8 @@ import {
   Lock,
   Maximize2,
   MousePointer2,
+  StickyNote,
+  Palette,
   Paintbrush,
   Pencil,
   RotateCcw,
@@ -138,7 +140,7 @@ export const ContextMenu: React.FC = () => {
   const targetNode = menu.targetId ? nodes.find((n) => n.id === menu.targetId) : undefined;
   const canEditText = Boolean(
     targetNode && !targetNode.locked && selectedIds.length === 1 &&
-    (targetNode.type === 'text' || (targetNode.type !== 'line' && ['rect', 'rounded-rect', 'circle', 'triangle', 'diamond', 'pill', 'star', 'callout', 'section', 'file', 'link', 'board'].includes(targetNode.type))),
+    (targetNode.type === 'text' || (targetNode.type !== 'line' && ['rect', 'rounded-rect', 'circle', 'triangle', 'diamond', 'sticky', 'pill', 'star', 'callout', 'section', 'file', 'link', 'board'].includes(targetNode.type))),
   );
 
   const addTextHere = () => {
@@ -170,6 +172,17 @@ export const ContextMenu: React.FC = () => {
       style={pos ?? { left: menu.x, top: menu.y, visibility: 'hidden' }}
       onContextMenu={(e) => e.preventDefault()}
     >
+      {selectedIds.length > 0 && (
+        <>
+          <button onClick={() => { useSlateStore.getState().selectSimilar('type'); close(); }}>
+            <MousePointer2 size={14} /> Select Same Type
+          </button>
+          <button onClick={() => { useSlateStore.getState().selectSimilar('color'); close(); }}>
+            <Palette size={14} /> Select Same Color
+          </button>
+          <div className="menu-sep" />
+        </>
+      )}
       {menu.targetId ? (
         <>
           {targetImageNode && (
@@ -366,6 +379,12 @@ export const ContextMenu: React.FC = () => {
               <div className="menu-sep" />
             </>
           )}
+          <button onClick={() => {
+            close();
+            useSlateStore.getState().insertSticky({ x: menu.worldX, y: menu.worldY });
+          }}>
+            <StickyNote size={14} /> Add Sticky Note Here
+          </button>
           <button onClick={addTextHere}>
             <Type size={14} /> Add Text Here
           </button>

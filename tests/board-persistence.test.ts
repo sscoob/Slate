@@ -563,3 +563,39 @@ test('convertSelectedShapes swaps unlocked shapes in-place, skips sections/locke
   assert.equal(useSlateStore.getState().past.length, 2);
   await store.flushSaveNow();
 });
+
+test('sticky insertion selects the new note for inline editing and survives serialization', async () => {
+  let saved = '';
+  ipc.saveBoard = async (_, raw) => { saved = raw; };
+  ipc.loadBoard = async () => saved;
+  ipc.saveSettings = async () => {};
+  useSlateStore.setState({ tool: 'pen' });
+  useSlateStore.getState().insertSticky({ x: 12, y: 34 });
+  const s = useSlateStore.getState();
+  const [note] = s.nodes;
+  assert.equal(await s.flushSaveNow(), true);
+  assert.deepEqual(JSON.parse(saved).nodes, [note]);
+  await s.selectBoard('B');
+  assert.equal(useSlateStore.getState().activeBoardId, 'B');
+  assert.deepEqual(useSlateStore.getState().nodes, [note]);
+  assert.equal(s.tool, 'select');
+  assert.deepEqual(s.selectedIds, [note.id]);
+  assert.equal(s.editingNodeId, note.id);
+  assert.equal(note.type, 'sticky');
+  assert.deepEqual([note.x, note.y, note.width, note.height], [12, 34, 210, 180]);
+  assert.deepEqual([note.color, note.strokeColor, note.textColor], ['#2b2416', '#f59e0b', '#fef3c7']);
+});
+
+test('selectSimilar replaces selection, reports count and leaves board content unchanged', () => {
+  const note = { id: 'a', type: 'sticky' as const, x: 0, y: 0, width: 210, height: 180, color: '#abc' };
+  const nodes = [note, { ...note, id: 'b', color: '#def' }, { ...note, id: 'c', locked: true }];
+  useSlateStore.setState({ nodes, edges: [{ id: 'e', color: '#ABC' }], selectedIds: ['a', 'e'] });
+  const s = useSlateStore.getState();
+  s.selectSimilar('type');
+  assert.deepEqual(useSlateStore.getState().selectedIds, ['a', 'b']);
+  s.selectSimilar('color');
+  assert.deepEqual(useSlateStore.getState().selectedIds, ['a', 'e']);
+  assert.equal(useSlateStore.getState().toast, 'Selected 2 matching items');
+  assert.equal(useSlateStore.getState().nodes, nodes);
+  assert.equal(useSlateStore.getState().past, s.past);
+});

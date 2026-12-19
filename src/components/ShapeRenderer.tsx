@@ -1,7 +1,7 @@
 import React from 'react';
 import { Ellipse, Group, Line, Rect, Text } from 'react-konva';
-import { applyTextCase, calloutPolygonPoints, starPolygonPoints } from '../geometry';
-import { fontCss, type CanvasNode } from '../types';
+import { shapeTextLayout, calloutPolygonPoints, starPolygonPoints, stickyPolygons, STICKY_STYLE } from '../geometry';
+import type { CanvasNode } from '../types';
 
 interface ShapeRendererProps {
   node: CanvasNode;
@@ -18,19 +18,36 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
 }) => {
   const w = Math.max(10, node.width);
   const h = Math.max(10, node.height);
-  const fill = node.color === 'transparent' ? undefined : node.color || '#1b1f27';
-  const stroke = isSelected ? accentColor : node.strokeColor || '#60a5fa';
-  const strokeWidth = node.strokeWidth ?? 2;
+  const sticky = node.type === 'sticky';
+  const fill = node.color === 'transparent' ? undefined : node.color || (sticky ? STICKY_STYLE.color : '#1b1f27');
+  const stroke = isSelected ? accentColor : node.strokeColor || (sticky ? STICKY_STYLE.strokeColor : '#60a5fa');
+  const strokeWidth = node.strokeWidth ?? (sticky ? STICKY_STYLE.strokeWidth : 2);
   const dash = node.strokeStyle === 'dashed' ? [8, 6] : undefined;
   const opacity = node.opacity ?? 1;
 
-  const fontSpec = fontCss(node.fontFamily);
-  const fontStyleStr =
-    `${node.fontWeight === 'bold' ? 'bold ' : ''}${node.fontStyle === 'italic' ? 'italic' : ''}`.trim() ||
-    'normal';
-
   const renderGeom = () => {
     switch (node.type) {
+      case 'sticky': {
+        const { body, corner } = stickyPolygons(w, h);
+        return (
+          <>
+            <Line
+              points={body}
+              closed
+              fill={fill}
+              stroke={stroke}
+              strokeWidth={strokeWidth}
+              dash={dash}
+              opacity={opacity}
+              shadowColor="#000"
+              shadowOpacity={0.32}
+              shadowBlur={8}
+              shadowOffsetY={3}
+            />
+            <Line points={corner} closed fill={stroke} opacity={opacity * 0.35} listening={false} />
+          </>
+        );
+      }
       case 'rect':
         return (
           <Rect
@@ -197,10 +214,6 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
     }
   };
 
-  const textPadX = node.type === 'diamond' || node.type === 'triangle' ? w * 0.18 : 12;
-  const textPadY =
-    node.type === 'callout' ? (node.flipY ? h * 0.22 + 8 : 8) : 10;
-  const textH = node.type === 'callout' ? Math.max(16, h * 0.78 - 16) : Math.max(16, h - 20);
   const flipped = node.type !== 'section' && Boolean(node.flipX || node.flipY);
 
   return (
@@ -219,20 +232,11 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
       )}
       {node.type !== 'line' && node.type !== 'section' && node.text && !isEditing && (
         <Text
-          x={textPadX}
-          y={textPadY}
-          width={Math.max(16, w - textPadX * 2)}
-          height={textH}
-          text={applyTextCase(node.text, node.textCase)}
-          fill={node.textColor || '#f1f5f9'}
-          fontSize={node.fontSize || 15}
-          fontFamily={fontSpec}
-          fontStyle={fontStyleStr}
+          {...shapeTextLayout(node)}
+          fill={node.textColor || (sticky ? STICKY_STYLE.textColor : '#f1f5f9')}
           textDecoration={node.textDecoration || ''}
           align={node.textAlign || 'center'}
           verticalAlign={node.verticalAlign || 'middle'}
-          lineHeight={node.lineHeight || 1.35}
-          letterSpacing={node.letterSpacing || 0}
           listening={false}
           perfectDrawEnabled={false}
         />

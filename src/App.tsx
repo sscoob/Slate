@@ -620,6 +620,7 @@ export const App: React.FC = () => {
             selNode.type === 'circle' ||
             selNode.type === 'triangle' ||
             selNode.type === 'diamond' ||
+            selNode.type === 'sticky' ||
             selNode.type === 'pill' ||
             selNode.type === 'star' ||
             selNode.type === 'callout')

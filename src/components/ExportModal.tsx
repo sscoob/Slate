@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import Konva from 'konva';
 import { Download, X } from 'lucide-react';
 import { buildSvgExport, edgesWithinSelection } from '../geometry';
 import { ipc } from '../ipc';
@@ -77,6 +78,13 @@ export const ExportModal: React.FC = () => {
           transparentBg,
           s.settings.canvasBg,
           imageData,
+          (layout) => {
+            // Use the same line breaks as the canvas, including off-screen notes.
+            const text = new Konva.Text(layout);
+            const lines = text.textArr.map((line) => line.text);
+            text.destroy();
+            return lines;
+          },
         );
         const saved = await ipc.saveExportFile(baseName, 'svg', svg, false);
         if (saved) showToast(`Exported SVG to ${saved}`);
