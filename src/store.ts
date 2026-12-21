@@ -403,10 +403,10 @@ export const useSlateStore = create<SlateState>((set, get) => {
   };
 
   const scheduleSave = () => {
-    const { activeBoardId, settings } = get();
+    const { activeBoardId, settings, saveStatus } = get();
     if (!activeBoardId) return;
     saveRevision++;
-    set({ saveStatus: 'saving' });
+    if (saveStatus !== 'saving') set({ saveStatus: 'saving' });
     clearSaveTimer();
     saveTimer = setTimeout(() => {
       void get().flushSaveNow();
@@ -1430,36 +1430,49 @@ export const useSlateStore = create<SlateState>((set, get) => {
 
     moveSelectionBy: (dx, dy, recordHistory = false) => {
       if (dx === 0 && dy === 0) return;
-      const idSet = new Set(get().selectedIds);
+      const s0 = get();
+      const idSet = new Set(s0.selectedIds);
       if (idSet.size === 0) return;
+      const moveNodes = s0.nodes.some((n) => idSet.has(n.id) && !n.locked);
+      const moveStrokes = s0.strokes.some((st) => idSet.has(st.id) && !st.locked);
+      const moveEdges = s0.edges.some(
+        (e) => idSet.has(e.id) && !e.locked && ((!e.fromNode && e.fromPoint) || (!e.toNode && e.toPoint)),
+      );
+      if (!moveNodes && !moveStrokes && !moveEdges) return;
       if (recordHistory) get().pushHistory();
       set((s) => ({
-        nodes: s.nodes.map((n) =>
-          idSet.has(n.id) && !n.locked ? { ...n, x: n.x + dx, y: n.y + dy } : n,
-        ),
-        strokes: s.strokes.map((st) =>
-          idSet.has(st.id) && !st.locked
-            ? {
-                ...st,
-                x: (st.x ?? 0) + dx,
-                y: (st.y ?? 0) + dy,
-              }
-            : st,
-        ),
-        edges: s.edges.map((e) => {
-          if (!idSet.has(e.id) || e.locked) return e;
-          return {
-            ...e,
-            fromPoint:
-              !e.fromNode && e.fromPoint
-                ? ([e.fromPoint[0] + dx, e.fromPoint[1] + dy] as [number, number])
-                : e.fromPoint,
-            toPoint:
-              !e.toNode && e.toPoint
-                ? ([e.toPoint[0] + dx, e.toPoint[1] + dy] as [number, number])
-                : e.toPoint,
-          };
-        }),
+        nodes: moveNodes
+          ? s.nodes.map((n) =>
+              idSet.has(n.id) && !n.locked ? { ...n, x: n.x + dx, y: n.y + dy } : n,
+            )
+          : s.nodes,
+        strokes: moveStrokes
+          ? s.strokes.map((st) =>
+              idSet.has(st.id) && !st.locked
+                ? {
+                    ...st,
+                    x: (st.x ?? 0) + dx,
+                    y: (st.y ?? 0) + dy,
+                  }
+                : st,
+            )
+          : s.strokes,
+        edges: moveEdges
+          ? s.edges.map((e) => {
+              if (!idSet.has(e.id) || e.locked) return e;
+              return {
+                ...e,
+                fromPoint:
+                  !e.fromNode && e.fromPoint
+                    ? ([e.fromPoint[0] + dx, e.fromPoint[1] + dy] as [number, number])
+                    : e.fromPoint,
+                toPoint:
+                  !e.toNode && e.toPoint
+                    ? ([e.toPoint[0] + dx, e.toPoint[1] + dy] as [number, number])
+                    : e.toPoint,
+              };
+            })
+          : s.edges,
       }));
       scheduleSave();
     },

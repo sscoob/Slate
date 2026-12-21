@@ -12,7 +12,7 @@ import {
   finalizeStrokePoints,
   traceSmoothStrokePath,
 } from '../strokeSmoothing.ts';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Konva from 'konva';
 import { useCanvasMotion, skipSpawnFx, suppressSpawnFx } from '../canvasMotion';
 import { motionReduced } from '../motion';
@@ -158,7 +158,70 @@ function fileBadge(node: CanvasNode): { tag: string; accent: string } {
   return { tag: ext ? ext.toUpperCase().slice(0, 5) : 'FILE', accent: '#94a3b8' };
 }
 
-const ImageNodeView: React.FC<{ node: CanvasNode; isSelected: boolean; accentColor: string; exportImages: ExportImages | null }> = ({
+const DASH_PATTERN = [8, 6];
+
+// Fast polyline path for hit-canvas testing (indistinguishable inside the 18px hit stroke, ~3x faster than Bezier).
+function traceStrokeHitPolyline(ctx: Konva.Context, points: number[]) {
+  const len = points.length;
+  if (len < 2) return;
+  ctx.moveTo(points[0], points[1]);
+  if (len === 2) {
+    ctx.lineTo(points[0] + 0.01, points[1]);
+    return;
+  }
+  for (let i = 2; i < len; i += 2) {
+    ctx.lineTo(points[i], points[i + 1]);
+  }
+}
+
+interface MemoStrokeShapeProps {
+  points: number[];
+  stroke: string;
+  strokeWidth: number;
+  opacity: number;
+  hitStrokeWidth: number;
+}
+
+const MemoStrokeShape: React.FC<MemoStrokeShapeProps> = React.memo(({
+  points,
+  stroke,
+  strokeWidth,
+  opacity,
+  hitStrokeWidth,
+}) => {
+  const sceneFunc = useCallback(
+    (ctx: Konva.Context, shape: Konva.Shape) => {
+      ctx.beginPath();
+      traceSmoothStrokePath(ctx, points);
+      ctx.strokeShape(shape);
+    },
+    [points],
+  );
+  const hitFunc = useCallback(
+    (ctx: Konva.Context, shape: Konva.Shape) => {
+      ctx.beginPath();
+      traceStrokeHitPolyline(ctx, points);
+      ctx.strokeShape(shape);
+    },
+    [points],
+  );
+  return (
+    <Shape
+      sceneFunc={sceneFunc}
+      hitFunc={hitFunc}
+      stroke={stroke}
+      strokeWidth={strokeWidth}
+      opacity={opacity}
+      lineCap="round"
+      lineJoin="round"
+      hitStrokeWidth={hitStrokeWidth}
+      perfectDrawEnabled={false}
+      shadowForStrokeEnabled={false}
+    />
+  );
+});
+
+const ImageNodeView: React.FC<{ node: CanvasNode; isSelected: boolean; accentColor: string; exportImages: ExportImages | null }> = React.memo(({
   node,
   isSelected,
   accentColor, exportImages,
@@ -188,6 +251,8 @@ const ImageNodeView: React.FC<{ node: CanvasNode; isSelected: boolean; accentCol
         stroke={isSelected ? accentColor : '#2d3342'}
         strokeWidth={isSelected ? 2 : 1}
         cornerRadius={rad}
+        perfectDrawEnabled={false}
+        shadowForStrokeEnabled={false}
       />
       {img ? (
         <KonvaImage
@@ -200,6 +265,8 @@ const ImageNodeView: React.FC<{ node: CanvasNode; isSelected: boolean; accentCol
           height={node.height}
           cornerRadius={rad}
           crop={crop}
+          listening={false}
+          perfectDrawEnabled={false}
         />
       ) : (
         <Text
@@ -210,11 +277,13 @@ const ImageNodeView: React.FC<{ node: CanvasNode; isSelected: boolean; accentCol
           verticalAlign="middle"
           fill={failed ? '#f87171' : '#64748b'}
           fontSize={13}
+          listening={false}
+          perfectDrawEnabled={false}
         />
       )}
     </>
   );
-};
+});
 
 interface AppNodeViewProps {
   exportImages: ExportImages | null;
@@ -223,8 +292,8 @@ interface AppNodeViewProps {
   isHovered: boolean;
   isEditing: boolean;
   accentColor: string;
-  onLaunch: () => void;
-  onReveal: () => void;
+  onLaunch: (node: CanvasNode) => void;
+  onReveal: (node: CanvasNode) => void;
 }
 
 const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
@@ -254,6 +323,8 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
           shadowColor="rgba(0,0,0,0.4)"
           shadowBlur={14 * L.scale}
           shadowOffsetY={4 * L.scale}
+          perfectDrawEnabled={false}
+          shadowForStrokeEnabled={false}
         />
         {img ? (
           <KonvaImage
@@ -262,10 +333,12 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
             y={L.iconY}
             width={L.iconSize}
             height={L.iconSize}
+            listening={false}
+            perfectDrawEnabled={false}
           />
         ) : (
-          <Group x={L.iconX} y={L.iconY}>
-            <Rect width={L.iconSize} height={L.iconSize} fill="#1e293b" cornerRadius={L.iconRadius} />
+          <Group x={L.iconX} y={L.iconY} listening={false}>
+            <Rect width={L.iconSize} height={L.iconSize} fill="#1e293b" cornerRadius={L.iconRadius} perfectDrawEnabled={false} />
             <Text
               width={L.iconSize}
               height={L.iconSize}
@@ -275,6 +348,7 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
               fontStyle="bold"
               align="center"
               verticalAlign="middle"
+              perfectDrawEnabled={false}
             />
           </Group>
         )}
@@ -290,6 +364,8 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
             fontStyle="bold"
             ellipsis
             wrap="none"
+            listening={false}
+            perfectDrawEnabled={false}
           />
         )}
         <Text
@@ -302,16 +378,18 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
           fontSize={L.pathFontSize}
           ellipsis
           wrap="none"
+          listening={false}
+          perfectDrawEnabled={false}
         />
         <Group
           x={L.launchX}
           y={L.btnY}
           onClick={(e) => {
             e.cancelBubble = true;
-            onLaunch();
+            onLaunch(node);
           }}
         >
-          <Rect width={L.launchW} height={L.btnH} fill="#0284c7" cornerRadius={L.btnRadius} />
+          <Rect width={L.launchW} height={L.btnH} fill="#0284c7" cornerRadius={L.btnRadius} perfectDrawEnabled={false} />
           <Text
             width={L.launchW}
             height={L.btnH}
@@ -323,6 +401,8 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
             verticalAlign="middle"
             ellipsis
             wrap="none"
+            listening={false}
+            perfectDrawEnabled={false}
           />
         </Group>
         <Group
@@ -330,10 +410,10 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
           y={L.btnY}
           onClick={(e) => {
             e.cancelBubble = true;
-            onReveal();
+            onReveal(node);
           }}
         >
-          <Rect width={L.revW} height={L.btnH} fill="#1e293b" cornerRadius={L.btnRadius} />
+          <Rect width={L.revW} height={L.btnH} fill="#1e293b" cornerRadius={L.btnRadius} perfectDrawEnabled={false} />
           <Text
             width={L.revW}
             height={L.btnH}
@@ -344,6 +424,8 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
             verticalAlign="middle"
             ellipsis
             wrap="none"
+            listening={false}
+            perfectDrawEnabled={false}
           />
         </Group>
       </>
@@ -365,6 +447,8 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
         shadowColor="rgba(0,0,0,0.35)"
         shadowBlur={14 * L.scale}
         shadowOffsetY={4 * L.scale}
+        perfectDrawEnabled={false}
+        shadowForStrokeEnabled={false}
       />
       {img ? (
         <KonvaImage
@@ -373,10 +457,12 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
           y={L.iconY}
           width={L.iconSize}
           height={L.iconSize}
+          listening={false}
+          perfectDrawEnabled={false}
         />
       ) : (
-        <Group x={L.iconX} y={L.iconY}>
-          <Rect width={L.iconSize} height={L.iconSize} fill="#1e293b" cornerRadius={L.iconRadius} />
+        <Group x={L.iconX} y={L.iconY} listening={false}>
+          <Rect width={L.iconSize} height={L.iconSize} fill="#1e293b" cornerRadius={L.iconRadius} perfectDrawEnabled={false} />
           <Text
             width={L.iconSize}
             height={L.iconSize}
@@ -386,6 +472,7 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
             fontStyle="bold"
             align="center"
             verticalAlign="middle"
+            perfectDrawEnabled={false}
           />
         </Group>
       )}
@@ -403,6 +490,8 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
           verticalAlign="middle"
           ellipsis
           wrap="none"
+          listening={false}
+          perfectDrawEnabled={false}
         />
       )}
       {(isSelected || isHovered) && (
@@ -411,7 +500,7 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
           y={L.launchY}
           onClick={(e) => {
             e.cancelBubble = true;
-            onLaunch();
+            onLaunch(node);
           }}
         >
           <KonvaCircle
@@ -714,6 +803,31 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     for (const n of nodes) m.set(n.id, n);
     return m;
   }, [nodes]);
+
+  // Pre-compute connector geometry only when edges/nodes change (zero Bezier work on pan/zoom/hover).
+  const edgeGeomMap = useMemo(() => {
+    const m = new Map<string, ReturnType<typeof computeEdgeGeometry>>();
+    for (const ed of edges) m.set(ed.id, computeEdgeGeometry(ed, nodeMap));
+    return m;
+  }, [edges, nodeMap]);
+
+  // Stable callbacks so React.memo(AppNodeView) hits cache on pan/zoom/hover.
+  const handleAppLaunch = useCallback((node: CanvasNode) => {
+    if (!node.appPath) return;
+    const st = useSlateStore.getState();
+    st.pulseNode(node.id);
+    ipc
+      .launchApp(node.appPath)
+      .then(() => st.showToast(`Launched ${node.label || 'App'}`))
+      .catch((err) => st.showToast(String(err)));
+  }, []);
+
+  const handleAppReveal = useCallback((node: CanvasNode) => {
+    if (!node.appPath) return;
+    ipc
+      .revealInExplorer(node.appPath)
+      .catch((err) => useSlateStore.getState().showToast(String(err)));
+  }, []);
 
   // Multi-monitor / HiDPI DPR change listener
   useEffect(() => {
@@ -1921,7 +2035,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       );
       nextX = res.x;
       nextY = res.y;
-      setGuides(res.guides);
+      if (res.guides.length > 0 || guides.length > 0) setGuides(res.guides);
 
       const sp = computeSpacingGuides(
         { x: nextX, y: nextY, width: node.width, height: node.height },
@@ -1932,7 +2046,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         nextX = sp.x;
         nextY = sp.y;
       }
-      setSpacingGuides(sp.spacingGuides);
+      if (sp.spacingGuides.length > 0 || spacingGuides.length > 0) {
+        setSpacingGuides(sp.spacingGuides);
+      }
     } else {
       if (guides.length > 0) setGuides([]);
       if (spacingGuides.length > 0) setSpacingGuides([]);
@@ -1964,18 +2080,21 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     if (node.type !== 'section') {
       const cx = nextX + node.width / 2;
       const cy = nextY + node.height / 2;
-      const hitSec = [...nodes]
-        .reverse()
-        .find(
-          (o) =>
-            o.type === 'section' &&
-            !selSet.has(o.id) &&
-            cx >= o.x &&
-            cx <= o.x + o.width &&
-            cy >= o.y &&
-            cy <= o.y + o.height,
-        );
-      const nextSecId = hitSec ? hitSec.id : null;
+      let nextSecId: string | null = null;
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const o = nodes[i];
+        if (
+          o.type === 'section' &&
+          !selSet.has(o.id) &&
+          cx >= o.x &&
+          cx <= o.x + o.width &&
+          cy >= o.y &&
+          cy <= o.y + o.height
+        ) {
+          nextSecId = o.id;
+          break;
+        }
+      }
       if (nextSecId !== hoveredSectionId) setHoveredSectionId(nextSecId);
     }
   };
@@ -2147,7 +2266,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
           {visibleHighlighterStrokes.map((st) => {
             const isSelected = !exportImages && selectedSet.has(st.id);
             const isHovered = hoveredStrokeId === st.id && tool === 'select';
-            const hitW = Math.max(st.strokeWidth + 14, 18) / viewport.scale;
+            const hitScale = Math.max(0.25, Math.round(viewport.scale * 4) / 4);
+            const hitW = Math.max(st.strokeWidth + 14, 18) / hitScale;
             return (
               <Group
                 key={st.id}
@@ -2177,24 +2297,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                 onDragMove={(e) => handleStrokeDragMove(st, e)}
                 onDragEnd={handleNodeDragEnd}
               >
-                <Shape
-                  sceneFunc={(ctx, shape) => {
-                    ctx.beginPath();
-                    traceSmoothStrokePath(ctx, st.points);
-                    ctx.strokeShape(shape);
-                  }}
-                  hitFunc={(ctx, shape) => {
-                    ctx.beginPath();
-                    traceSmoothStrokePath(ctx, st.points);
-                    ctx.strokeShape(shape);
-                  }}
+                <MemoStrokeShape
+                  points={st.points}
                   stroke={st.color}
                   strokeWidth={st.strokeWidth}
                   opacity={isHovered && !isSelected ? Math.min(0.6, st.opacity + 0.16) : st.opacity}
-                  lineCap="round"
-                  lineJoin="round"
                   hitStrokeWidth={hitW}
-                  perfectDrawEnabled={false}
                 />
               </Group>
             );
@@ -2334,6 +2442,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                                 : 0
                         }
                         cornerRadius={hasBg ? 10 : 4}
+                        perfectDrawEnabled={false}
+                        shadowForStrokeEnabled={false}
                       />
                       {!isEditing && (
                         <Text
@@ -2350,6 +2460,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                           align={node.textAlign || 'left'}
                           lineHeight={node.lineHeight || 1.4}
                           letterSpacing={node.letterSpacing || 0}
+                          listening={false}
+                          perfectDrawEnabled={false}
                         />
                       )}
                     </>
@@ -2399,6 +2511,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                         shadowColor="rgba(0,0,0,0.4)"
                         shadowBlur={14 * sc}
                         shadowOffsetY={4 * sc}
+                        perfectDrawEnabled={false}
+                        shadowForStrokeEnabled={false}
                       />
                       <Rect
                         x={pad}
@@ -2408,6 +2522,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                         fill={badge.accent}
                         opacity={0.18}
                         cornerRadius={6 * sc}
+                        listening={false}
+                        perfectDrawEnabled={false}
                       />
                       <Text
                         x={pad}
@@ -2420,6 +2536,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                         fontStyle="bold"
                         align="center"
                         verticalAlign="middle"
+                        listening={false}
+                        perfectDrawEnabled={false}
                       />
                       {!isEditing && (
                         <Text
@@ -2433,6 +2551,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                           fontStyle="bold"
                           ellipsis
                           wrap="none"
+                          listening={false}
+                          perfectDrawEnabled={false}
                         />
                       )}
                       <Text
@@ -2445,6 +2565,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                         fontSize={11 * sc}
                         ellipsis
                         wrap="none"
+                        listening={false}
+                        perfectDrawEnabled={false}
                       />
                       <Group
                         x={pad}
@@ -2522,6 +2644,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                         shadowColor="rgba(0,0,0,0.35)"
                         shadowBlur={12 * sc}
                         shadowOffsetY={4 * sc}
+                        perfectDrawEnabled={false}
+                        shadowForStrokeEnabled={false}
                       />
                       <Rect
                         x={pad}
@@ -2615,6 +2739,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                         shadowColor="rgba(0,0,0,0.35)"
                         shadowBlur={12 * sc}
                         shadowOffsetY={4 * sc}
+                        perfectDrawEnabled={false}
+                        shadowForStrokeEnabled={false}
                       />
                       <Rect
                         x={pad}
@@ -2695,21 +2821,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                     isHovered={hoveredNodeId === node.id && tool === 'select'}
                     isEditing={isEditing}
                     accentColor={settings.accentColor}
-                    onLaunch={() => {
-                      if (!node.appPath) return;
-                      pulseNode(node.id);
-                      ipc
-                        .launchApp(node.appPath)
-                        .then(() => showToast(`Launched ${node.label || 'App'}`))
-                        .catch((err) => showToast(String(err)));
-                    }}
-                    onReveal={() => {
-                      if (node.appPath) {
-                        ipc
-                          .revealInExplorer(node.appPath)
-                          .catch((err) => showToast(String(err)));
-                      }
-                    }}
+                    onLaunch={handleAppLaunch}
+                    onReveal={handleAppReveal}
                   />
                 )}
 
@@ -2786,12 +2899,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
 
           {/* Smart Arrows & Connectors (viewport-culled) */}
           {visibleItems.edges.map((edge) => {
-            const geom = computeEdgeGeometry(edge, nodeMap);
+            const geom = edgeGeomMap.get(edge.id);
             if (!geom) return null;
             const isSelected = !exportImages && selectedSet.has(edge.id);
             const col = isSelected ? settings.accentColor : edge.color || '#94a3b8';
             const sw = edge.strokeWidth ?? 2.5;
-            const dash = edge.strokeStyle === 'dashed' ? [8, 6] : undefined;
+            const dash = edge.strokeStyle === 'dashed' ? DASH_PATTERN : undefined;
             const headMode = edge.arrowHead || 'end';
 
             return (
@@ -2805,6 +2918,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                     lineCap="round"
                     lineJoin="round"
                     hitStrokeWidth={18}
+                    perfectDrawEnabled={false}
+                    shadowForStrokeEnabled={false}
                     onClick={(e) => {
                       if (effectiveMouseButton(e.evt) !== 0) return;
                       e.cancelBubble = true;
@@ -2830,6 +2945,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                     lineCap="round"
                     lineJoin="round"
                     hitStrokeWidth={18}
+                    perfectDrawEnabled={false}
+                    shadowForStrokeEnabled={false}
                     onClick={(e) => {
                       if (effectiveMouseButton(e.evt) !== 0) return;
                       e.cancelBubble = true;
@@ -2992,7 +3109,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
           {visiblePenStrokes.map((st) => {
             const isSelected = !exportImages && selectedSet.has(st.id);
             const isHovered = hoveredStrokeId === st.id && tool === 'select';
-            const hitW = Math.max(st.strokeWidth + 14, 18) / viewport.scale;
+            const hitScale = Math.max(0.25, Math.round(viewport.scale * 4) / 4);
+            const hitW = Math.max(st.strokeWidth + 14, 18) / hitScale;
             return (
               <Group
                 key={st.id}
@@ -3022,24 +3140,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                 onDragMove={(e) => handleStrokeDragMove(st, e)}
                 onDragEnd={handleNodeDragEnd}
               >
-                <Shape
-                  sceneFunc={(ctx, shape) => {
-                    ctx.beginPath();
-                    traceSmoothStrokePath(ctx, st.points);
-                    ctx.strokeShape(shape);
-                  }}
-                  hitFunc={(ctx, shape) => {
-                    ctx.beginPath();
-                    traceSmoothStrokePath(ctx, st.points);
-                    ctx.strokeShape(shape);
-                  }}
+                <MemoStrokeShape
+                  points={st.points}
                   stroke={isSelected || isHovered ? settings.accentColor : st.color}
                   strokeWidth={isHovered && !isSelected ? st.strokeWidth + 1.5 : st.strokeWidth}
                   opacity={st.opacity}
-                  lineCap="round"
-                  lineJoin="round"
                   hitStrokeWidth={hitW}
-                  perfectDrawEnabled={false}
                 />
               </Group>
             );

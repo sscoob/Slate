@@ -1,4 +1,3 @@
-import { dataUrlToBlob } from '../imageData';
 import { revealFileLabel } from '../platform.ts';
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
@@ -31,23 +30,18 @@ import {
   Ungroup,
   ZoomIn,
 } from 'lucide-react';
+import { copyPngToSystemClipboard } from '../clipboardPng';
 import { ipc } from '../ipc';
-import { clipboardToast, exportStageToPngDataUrl, makeId, useSlateStore } from '../store';
+import { clipboardToast, makeId, useSlateStore } from '../store';
 import { insertFilesAt, insertFolderAt, insertImagesAt } from '../insertActions';
-
-export async function copyPngToSystemClipboard(selectionOnly: boolean): Promise<boolean> {
-  const state = useSlateStore.getState();
-  if (!(selectionOnly ? state.selectedIds.length : state.nodes.length + state.edges.length + state.strokes.length)) return false;
-  const blob = exportStageToPngDataUrl({ selectionOnly, transparentBg: false }).then((url) => {
-    if (!url) throw new Error('Nothing to copy');
-    return dataUrlToBlob(url);
-  });
-  await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-  return true;
-}
 
 export const ContextMenu: React.FC = () => {
   const menu = useSlateStore((s) => s.contextMenu);
+  if (!menu) return null;
+  return <ContextMenuInner menu={menu} />;
+};
+
+const ContextMenuInner: React.FC<{ menu: NonNullable<ReturnType<typeof useSlateStore.getState>['contextMenu']> }> = ({ menu }) => {
   const selectedIds = useSlateStore((s) => s.selectedIds);
   const nodes = useSlateStore((s) => s.nodes);
   const strokes = useSlateStore((s) => s.strokes);
@@ -102,8 +96,6 @@ export const ContextMenu: React.FC = () => {
       : menu.y;
     setPos({ left: Math.max(margin, left), top: Math.max(margin, top) });
   }, [menu, selectedIds.length, uiScale]);
-
-  if (!menu) return null;
 
   const close = () => setContextMenu(null);
 

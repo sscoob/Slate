@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, FilePath};
@@ -389,20 +389,38 @@ fn load_board_in(base: &Path, board_id: &str) -> Result<String, String> {
     fs::read_to_string(&path).map_err(|e| format!("Failed to load board '{board_id}': {e}"))
 }
 
+static LAST_BACKUP_MS: OnceLock<Mutex<HashMap<PathBuf, u128>>> = OnceLock::new();
+
+fn last_backup_cache() -> &'static Mutex<HashMap<PathBuf, u128>> {
+    LAST_BACKUP_MS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn write_rolling_backup(base: &Path, board_id: &str, existing_path: &Path, min_interval_ms: u128) {
     if !existing_path.is_file() {
         return;
     }
     let backups_dir = base.join(".backups");
-    if fs::create_dir_all(&backups_dir).is_err() {
-        return;
-    }
     let safe_id = sanitize_board_name(board_id);
     let prefix = format!("{safe_id}_");
     let now_ms = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
+
+    // Fast path: skip fs::read_dir(".backups") if we already wrote a backup within min_interval_ms.
+    let cache_key = existing_path.to_path_buf();
+    if min_interval_ms > 0 {
+        if let Ok(map) = last_backup_cache().lock() {
+            if let Some(&prev_ms) = map.get(&cache_key) {
+                if now_ms.saturating_sub(prev_ms) < min_interval_ms {
+                    return;
+                }
+            }
+        }
+    }
+    if fs::create_dir_all(&backups_dir).is_err() {
+        return;
+    }
 
     let mut existing_backups: Vec<(u128, PathBuf)> = Vec::new();
     if let Ok(entries) = fs::read_dir(&backups_dir) {
@@ -420,11 +438,17 @@ fn write_rolling_backup(base: &Path, board_id: &str, existing_path: &Path, min_i
     existing_backups.sort_by_key(|(ts, _)| *ts);
     if let Some((latest_ts, _)) = existing_backups.last() {
         if now_ms.saturating_sub(*latest_ts) < min_interval_ms {
+            if let Ok(mut map) = last_backup_cache().lock() {
+                map.insert(cache_key, *latest_ts);
+            }
             return;
         }
     }
     let backup_path = backups_dir.join(format!("{safe_id}_{now_ms}.canvas"));
     if fs::copy(existing_path, &backup_path).is_ok() {
+        if let Ok(mut map) = last_backup_cache().lock() {
+            map.insert(cache_key, now_ms);
+        }
         existing_backups.push((now_ms, backup_path));
         existing_backups.sort_by_key(|(ts, _)| *ts);
         while existing_backups.len() > 3 {
@@ -814,8 +838,10 @@ fn get_storage_dir() -> Result<String, String> {
 }
 
 #[tauri::command]
-fn list_boards() -> Result<Vec<BoardMeta>, String> {
-    list_boards_in(&default_storage_dir()?)
+async fn list_boards() -> Result<Vec<BoardMeta>, String> {
+    tauri::async_runtime::spawn_blocking(|| list_boards_in(&default_storage_dir()?))
+        .await
+        .map_err(|e| format!("Failed to list boards: {e}"))?
 }
 
 #[tauri::command]
@@ -838,64 +864,73 @@ fn create_board(
 }
 
 #[tauri::command]
-fn load_board(
+async fn load_board(
     state: tauri::State<'_, OwnWriteTracker>,
     board_id: String,
 ) -> Result<String, String> {
-    let base = default_storage_dir()?;
-    let raw = load_board_in(&base, &board_id)?;
-    if let Ok(mut map) = state.known.lock() {
-        map.insert(sanitize_board_name(&board_id), hash_str(&raw));
-    }
-    Ok(raw)
+    let known = Arc::clone(&state.known);
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = default_storage_dir()?;
+        let raw = load_board_in(&base, &board_id)?;
+        if let Ok(mut map) = known.lock() {
+            map.insert(sanitize_board_name(&board_id), hash_str(&raw));
+        }
+        Ok(raw)
+    })
+    .await
+    .map_err(|e| format!("Failed to load board: {e}"))?
 }
 
 #[tauri::command]
-fn save_board(
+async fn save_board(
     state: tauri::State<'_, OwnWriteTracker>,
     board_id: String,
     json_content: String,
 ) -> Result<(), String> {
-    let base = default_storage_dir()?;
-    let parsed: Value =
-        serde_json::from_str(&json_content).map_err(|e| format!("Invalid canvas JSON: {e}"))?;
-    let pretty =
-        serde_json::to_string_pretty(&parsed).map_err(|e| format!("Failed to format JSON: {e}"))?;
-    let key = sanitize_board_name(&board_id);
-    let path = board_file_path(&base, &board_id)?;
+    let known_map = Arc::clone(&state.known);
+    let watcher_map = Arc::clone(&state.watcher_own);
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = default_storage_dir()?;
+        // Validate JSON without building a full serde_json::Value DOM tree (frontend already formats with 2-space indent).
+        serde_json::from_str::<serde::de::IgnoredAny>(&json_content)
+            .map_err(|e| format!("Invalid canvas JSON: {e}"))?;
+        let key = sanitize_board_name(&board_id);
+        let path = board_file_path(&base, &board_id)?;
 
-    // Optimistic lock: refuse to clobber a file another writer changed since we last saw it.
-    let on_disk = fs::read_to_string(&path).ok().map(|c| hash_str(&c));
-    let known = state.known.lock().ok().and_then(|m| m.get(&key).copied());
-    if let (Some(known), Some(on_disk)) = (known, on_disk) {
-        if known != on_disk {
-            return Err("CONFLICT: board changed on disk".to_string());
-        }
-    }
-
-    let next_hash = hash_str(&pretty);
-    let prev_watcher = state
-        .watcher_own
-        .lock()
-        .ok()
-        .and_then(|mut m| m.insert(key.clone(), next_hash));
-    if let Err(e) = save_board_pretty_in(&base, &board_id, &pretty) {
-        if let Ok(mut m) = state.watcher_own.lock() {
-            match prev_watcher {
-                Some(h) => {
-                    m.insert(key, h);
-                }
-                None => {
-                    m.remove(&key);
-                }
+        // Optimistic lock: refuse to clobber a file another writer changed since we last saw it.
+        let on_disk = fs::read_to_string(&path).ok().map(|c| hash_str(&c));
+        let known = known_map.lock().ok().and_then(|m| m.get(&key).copied());
+        if let (Some(known), Some(on_disk)) = (known, on_disk) {
+            if known != on_disk {
+                return Err("CONFLICT: board changed on disk".to_string());
             }
         }
-        return Err(e);
-    }
-    if let Ok(mut map) = state.known.lock() {
-        map.insert(key, next_hash);
-    }
-    Ok(())
+
+        let next_hash = hash_str(&json_content);
+        let prev_watcher = watcher_map
+            .lock()
+            .ok()
+            .and_then(|mut m| m.insert(key.clone(), next_hash));
+        if let Err(e) = save_board_pretty_in(&base, &board_id, &json_content) {
+            if let Ok(mut m) = watcher_map.lock() {
+                match prev_watcher {
+                    Some(h) => {
+                        m.insert(key, h);
+                    }
+                    None => {
+                        m.remove(&key);
+                    }
+                }
+            }
+            return Err(e);
+        }
+        if let Ok(mut map) = known_map.lock() {
+            map.insert(key, next_hash);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Failed to save board: {e}"))?
 }
 
 #[tauri::command]
@@ -991,18 +1026,28 @@ fn save_settings(
 }
 
 #[tauri::command]
-fn search_boards(query: String) -> Result<Vec<SearchHit>, String> {
-    search_boards_in(&default_storage_dir()?, &query)
+async fn search_boards(query: String) -> Result<Vec<SearchHit>, String> {
+    tauri::async_runtime::spawn_blocking(move || search_boards_in(&default_storage_dir()?, &query))
+        .await
+        .map_err(|e| format!("Failed to search boards: {e}"))?
 }
 
 #[tauri::command]
-fn save_image_asset(base64_data: String, ext: String) -> Result<SavedAsset, String> {
-    save_image_asset_in(&default_storage_dir()?, &base64_data, &ext)
+async fn save_image_asset(base64_data: String, ext: String) -> Result<SavedAsset, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        save_image_asset_in(&default_storage_dir()?, &base64_data, &ext)
+    })
+    .await
+    .map_err(|e| format!("Failed to save image asset: {e}"))?
 }
 
 #[tauri::command]
-fn import_image_file(source_path: String) -> Result<SavedAsset, String> {
-    import_image_file_in(&default_storage_dir()?, &source_path)
+async fn import_image_file(source_path: String) -> Result<SavedAsset, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        import_image_file_in(&default_storage_dir()?, &source_path)
+    })
+    .await
+    .map_err(|e| format!("Failed to import image: {e}"))?
 }
 
 #[tauri::command]
@@ -1013,8 +1058,12 @@ fn resolve_asset_path(relative_path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn read_image_data_url(relative_path: String) -> Result<String, String> {
-    read_image_data_url_in(&default_storage_dir()?, &relative_path)
+async fn read_image_data_url(relative_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        read_image_data_url_in(&default_storage_dir()?, &relative_path)
+    })
+    .await
+    .map_err(|e| format!("Failed to read image: {e}"))?
 }
 
 #[tauri::command]
@@ -1972,12 +2021,18 @@ fn duplicate_board(
     Ok(meta)
 }
 
-#[tauri::command]
-fn check_paths_exist(paths: Vec<String>) -> Vec<String> {
+fn check_paths_exist_sync(paths: Vec<String>) -> Vec<String> {
     paths
         .into_iter()
         .filter(|p| !Path::new(p).exists())
         .collect()
+}
+
+#[tauri::command]
+async fn check_paths_exist(paths: Vec<String>) -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(move || check_paths_exist_sync(paths))
+        .await
+        .unwrap_or_default()
 }
 
 fn collect_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
@@ -2110,15 +2165,23 @@ fn clean_unused_assets_in(base: &Path, live_paths: &[String]) -> Result<CleanupR
 }
 
 #[tauri::command]
-fn get_storage_stats() -> Result<StorageStats, String> {
-    let dir = default_storage_dir()?;
-    get_storage_stats_in(&dir)
+async fn get_storage_stats() -> Result<StorageStats, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let dir = default_storage_dir()?;
+        get_storage_stats_in(&dir)
+    })
+    .await
+    .map_err(|e| format!("Failed to read storage stats: {e}"))?
 }
 
 #[tauri::command]
-fn clean_unused_assets(live_paths: Option<Vec<String>>) -> Result<CleanupResult, String> {
-    let dir = default_storage_dir()?;
-    clean_unused_assets_in(&dir, live_paths.as_deref().unwrap_or_default())
+async fn clean_unused_assets(live_paths: Option<Vec<String>>) -> Result<CleanupResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = default_storage_dir()?;
+        clean_unused_assets_in(&dir, live_paths.as_deref().unwrap_or_default())
+    })
+    .await
+    .map_err(|e| format!("Failed to clean unused assets: {e}"))?
 }
 
 #[cfg(target_os = "windows")]
@@ -2515,9 +2578,12 @@ pub fn run() {
                 let (mut prev_boards, mut prev_settings) =
                     scan_storage_hashes_cached(&base, &mut stamp_cache);
                 loop {
-                    std::thread::sleep(Duration::from_millis(250));
+                    std::thread::sleep(Duration::from_millis(400));
                     let (next_boards, next_settings) =
                         scan_storage_hashes_cached(&base, &mut stamp_cache);
+                    if prev_boards == next_boards && prev_settings == next_settings {
+                        continue;
+                    }
                     let own_snapshot = own_writes
                         .lock()
                         .map(|m| m.clone())
@@ -2891,7 +2957,7 @@ mod tests {
         assert!(icons_dir.join("trashed_icon.png").is_file());
         assert!(!dir.join("assets").join("orphan.png").exists());
 
-        let missing = check_paths_exist(vec![
+        let missing = check_paths_exist_sync(vec![
             dir.join("assets").join("keep.png").to_string_lossy().to_string(),
             dir.join("assets").join("orphan.png").to_string_lossy().to_string(),
         ]);

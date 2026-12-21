@@ -599,3 +599,29 @@ test('selectSimilar replaces selection, reports count and leaves board content u
   assert.equal(useSlateStore.getState().nodes, nodes);
   assert.equal(useSlateStore.getState().past, s.past);
 });
+
+test('moveSelectionBy preserves untouched collection refs and setViewport avoids duplicate saveStatus notifications', async () => {
+  ipc.saveBoard = async () => {};
+  const strokes = [{ id: 's1', tool: 'pen' as const, x: 0, y: 0, width: 10, height: 10, points: [0, 0, 5, 5], color: '#fff', strokeWidth: 2, opacity: 1 }];
+  const edges = [{ id: 'e1', fromNode: 'n1', toNode: 'n2' }];
+  useSlateStore.setState({
+    nodes: [{ id: 'n1', type: 'rect', x: 10, y: 20, width: 50, height: 50 }],
+    strokes,
+    edges,
+    selectedIds: ['n1'],
+    saveStatus: 'saved',
+  });
+  useSlateStore.getState().moveSelectionBy(15, 25, false);
+  const afterMove = useSlateStore.getState();
+  assert.equal(afterMove.nodes[0].x, 25);
+  assert.equal(afterMove.strokes, strokes);
+  assert.equal(afterMove.edges, edges);
+
+  // Subsequent setViewport while already saving fires only 1 subscriber notification (not 2)
+  let notifications = 0;
+  const unsub = useSlateStore.subscribe(() => { notifications += 1; });
+  useSlateStore.getState().setViewport({ x: 100, y: 200, scale: 1.2 });
+  unsub();
+  assert.equal(notifications, 1);
+  await useSlateStore.getState().flushSaveNow();
+});

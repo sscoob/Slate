@@ -1,49 +1,19 @@
 import { isMacOS } from '../platform.ts';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AppWindow, FolderOpen, Search, X } from 'lucide-react';
+import { spawnAppNodeAt } from '../insertActions';
 import { ipc } from '../ipc';
-import { makeId, useSlateStore } from '../store';
+import { useSlateStore } from '../store';
 import type { InstalledAppInfo } from '../types';
-
-export async function spawnAppNodeAt(
-  name: string,
-  appPath: string,
-  wx: number,
-  wy: number,
-) {
-  const { addNode, pulseNode, showToast, captureBoardTarget } = useSlateStore.getState();
-  const isCurrentBoard = captureBoardTarget();
-  let iconFile: string | undefined;
-  try {
-    const extracted = await ipc.extractAppIcon(appPath);
-    if (extracted) iconFile = extracted.relativePath;
-  } catch {
-    // Graceful fallback to generic app icon
-  }
-  if (!isCurrentBoard()) return;
-  const id = makeId('app');
-  addNode({
-    id,
-    type: 'app',
-    x: Math.round(wx - 54),
-    y: Math.round(wy - 62),
-    width: 108,
-    height: 124,
-    label: name,
-    appPath,
-    iconFile,
-    appStyle: 'tile',
-    cardScale: 1,
-    color: '#171c26',
-  });
-  pulseNode(id);
-  showToast(`Added ${name}`);
-}
 
 export const AppPickerModal: React.FC = () => {
   const open = useSlateStore((s) => s.appPickerOpen);
+  if (!open) return null;
+  return <AppPickerModalInner />;
+};
+
+const AppPickerModalInner: React.FC = () => {
   const setAppPickerOpen = useSlateStore((s) => s.setAppPickerOpen);
-  const viewport = useSlateStore((s) => s.viewport);
   const showToast = useSlateStore((s) => s.showToast);
 
   const [apps, setApps] = useState<InstalledAppInfo[]>([]);
@@ -53,11 +23,6 @@ export const AppPickerModal: React.FC = () => {
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!open) {
-      // Release temporary app list from JS heap when picker closes
-      setApps([]);
-      return;
-    }
     let cancelled = false;
     setQuery('');
     setActiveIdx(0);
@@ -76,7 +41,7 @@ export const AppPickerModal: React.FC = () => {
       cancelled = true;
       clearTimeout(focusTimer);
     };
-  }, [open]);
+  }, []);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -84,12 +49,13 @@ export const AppPickerModal: React.FC = () => {
     return apps.filter((a) => a.name.toLowerCase().includes(q)).slice(0, 60);
   }, [apps, query]);
 
-  if (!open) return null;
-
-  const centerWorld = () => ({
-    x: (window.innerWidth / 2 - viewport.x) / viewport.scale,
-    y: (window.innerHeight / 2 - viewport.y) / viewport.scale,
-  });
+  const centerWorld = () => {
+    const vp = useSlateStore.getState().viewport;
+    return {
+      x: (window.innerWidth / 2 - vp.x) / vp.scale,
+      y: (window.innerHeight / 2 - vp.y) / vp.scale,
+    };
+  };
 
   const handleSelectApp = async (app: InstalledAppInfo) => {
     setAppPickerOpen(false);

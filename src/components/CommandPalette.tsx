@@ -1,5 +1,5 @@
 import { formatKeybinding, fuzzyScore, SWAPPABLE_SHAPE_KINDS } from '../geometry';
-import { copyPngToSystemClipboard } from './ContextMenu';
+import { copyPngToSystemClipboard } from '../clipboardPng';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,

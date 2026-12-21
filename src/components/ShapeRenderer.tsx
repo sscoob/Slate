@@ -10,6 +10,8 @@ interface ShapeRendererProps {
   accentColor: string;
 }
 
+const DASH_PATTERN = [8, 6];
+
 export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
   node,
   isSelected,
@@ -22,7 +24,7 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
   const fill = node.color === 'transparent' ? undefined : node.color || (sticky ? STICKY_STYLE.color : '#1b1f27');
   const stroke = isSelected ? accentColor : node.strokeColor || (sticky ? STICKY_STYLE.strokeColor : '#60a5fa');
   const strokeWidth = node.strokeWidth ?? (sticky ? STICKY_STYLE.strokeWidth : 2);
-  const dash = node.strokeStyle === 'dashed' ? [8, 6] : undefined;
+  const dash = node.strokeStyle === 'dashed' ? DASH_PATTERN : undefined;
   const opacity = node.opacity ?? 1;
 
   const renderGeom = () => {
@@ -43,8 +45,17 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
               shadowOpacity={0.32}
               shadowBlur={8}
               shadowOffsetY={3}
+              perfectDrawEnabled={false}
+              shadowForStrokeEnabled={false}
             />
-            <Line points={corner} closed fill={stroke} opacity={opacity * 0.35} listening={false} />
+            <Line
+              points={corner}
+              closed
+              fill={stroke}
+              opacity={opacity * 0.35}
+              listening={false}
+              perfectDrawEnabled={false}
+            />
           </>
         );
       }
@@ -59,6 +70,8 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
             dash={dash}
             opacity={opacity}
             cornerRadius={2}
+            perfectDrawEnabled={false}
+            shadowForStrokeEnabled={false}
           />
         );
       case 'rounded-rect':
@@ -72,6 +85,8 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
             dash={dash}
             opacity={opacity}
             cornerRadius={Math.min(18, Math.min(w, h) * 0.22)}
+            perfectDrawEnabled={false}
+            shadowForStrokeEnabled={false}
           />
         );
       case 'pill':
@@ -85,6 +100,8 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
             dash={dash}
             opacity={opacity}
             cornerRadius={Math.min(w, h) / 2}
+            perfectDrawEnabled={false}
+            shadowForStrokeEnabled={false}
           />
         );
       case 'circle':
@@ -99,6 +116,8 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
             strokeWidth={strokeWidth}
             dash={dash}
             opacity={opacity}
+            perfectDrawEnabled={false}
+            shadowForStrokeEnabled={false}
           />
         );
       case 'triangle':
@@ -112,6 +131,8 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
             dash={dash}
             opacity={opacity}
             lineJoin="round"
+            perfectDrawEnabled={false}
+            shadowForStrokeEnabled={false}
           />
         );
       case 'diamond':
@@ -125,6 +146,8 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
             dash={dash}
             opacity={opacity}
             lineJoin="round"
+            perfectDrawEnabled={false}
+            shadowForStrokeEnabled={false}
           />
         );
       case 'star':
@@ -138,6 +161,8 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
             dash={dash}
             opacity={opacity}
             lineJoin="round"
+            perfectDrawEnabled={false}
+            shadowForStrokeEnabled={false}
           />
         );
       case 'callout':
@@ -151,6 +176,8 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
             dash={dash}
             opacity={opacity}
             lineJoin="round"
+            perfectDrawEnabled={false}
+            shadowForStrokeEnabled={false}
           />
         );
       case 'line':
@@ -163,6 +190,8 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
             opacity={opacity}
             lineCap="round"
             hitStrokeWidth={18}
+            perfectDrawEnabled={false}
+            shadowForStrokeEnabled={false}
           />
         );
       case 'section': {
@@ -179,6 +208,8 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
               dash={dash}
               opacity={opacity}
               cornerRadius={14}
+              perfectDrawEnabled={false}
+              shadowForStrokeEnabled={false}
             />
             <Rect
               x={10}
@@ -189,6 +220,8 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
               stroke={isSelected ? accentColor : node.strokeColor || 'rgba(148, 163, 184, 0.35)'}
               strokeWidth={1.2}
               cornerRadius={8}
+              perfectDrawEnabled={false}
+              shadowForStrokeEnabled={false}
             />
             {!isEditing && (
               <Text
@@ -204,6 +237,7 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
                 ellipsis
                 wrap="none"
                 listening={false}
+                perfectDrawEnabled={false}
               />
             )}
           </>

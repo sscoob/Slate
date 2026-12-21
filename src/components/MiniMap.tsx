@@ -67,6 +67,67 @@ const MiniMapInner: React.FC = () => {
     });
   };
 
+  // Pre-build world-space SVG items once per board edit so pan/zoom only updates one <g transform>.
+  const worldLayer = useMemo(() => (
+    <>
+      {nodes.map((n) => (
+        <rect
+          key={n.id}
+          x={n.x}
+          y={n.y}
+          width={Math.max(12, n.width)}
+          height={Math.max(8, n.height)}
+          rx={4}
+          fill={
+            n.type === 'section'
+              ? 'rgba(148, 163, 184, 0.14)'
+              : n.strokeColor || '#60a5fa'
+          }
+          opacity={n.type === 'section' ? 0.8 : 0.7}
+        />
+      ))}
+      {strokes.map((st) => {
+        const wpts = getStrokeWorldPoints(st);
+        if (wpts.length < 2) return null;
+        if (wpts.length === 2) {
+          return (
+            <circle
+              key={st.id}
+              cx={wpts[0]}
+              cy={wpts[1]}
+              r={Math.max(4, st.strokeWidth / 2)}
+              fill={st.color}
+              opacity={st.tool === 'highlighter' ? 0.35 : 0.75}
+            />
+          );
+        }
+        const ptsAttr: string[] = [];
+        const step = Math.max(2, Math.floor(wpts.length / 48) * 2);
+        for (let i = 0; i < wpts.length; i += step) {
+          ptsAttr.push(`${Math.round(wpts[i])},${Math.round(wpts[i + 1])}`);
+        }
+        if ((wpts.length - 2) % step !== 0) {
+          ptsAttr.push(
+            `${Math.round(wpts[wpts.length - 2])},${Math.round(wpts[wpts.length - 1])}`,
+          );
+        }
+        return (
+          <polyline
+            key={st.id}
+            points={ptsAttr.join(' ')}
+            fill="none"
+            stroke={st.color}
+            strokeWidth={st.tool === 'highlighter' ? 2.2 : 1.5}
+            vectorEffect="non-scaling-stroke"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            opacity={st.tool === 'highlighter' ? 0.35 : 0.75}
+          />
+        );
+      })}
+    </>
+  ), [nodes, strokes]);
+
   return (
     <div className="minimap-panel">
       <svg
@@ -85,60 +146,9 @@ const MiniMapInner: React.FC = () => {
         onMouseUp={() => { dragMapping.current = null; }}
         onMouseLeave={() => { dragMapping.current = null; }}
       >
-        {nodes.map((n) => (
-          <rect
-            key={n.id}
-            x={toMapX(n.x)}
-            y={toMapY(n.y)}
-            width={Math.max(3, n.width * mapScale)}
-            height={Math.max(2, n.height * mapScale)}
-            rx={1.5}
-            fill={
-              n.type === 'section'
-                ? 'rgba(148, 163, 184, 0.14)'
-                : n.strokeColor || '#60a5fa'
-            }
-            opacity={n.type === 'section' ? 0.8 : 0.7}
-          />
-        ))}
-        {strokes.map((st) => {
-          const wpts = getStrokeWorldPoints(st);
-          if (wpts.length < 2) return null;
-          if (wpts.length === 2) {
-            return (
-              <circle
-                key={st.id}
-                cx={toMapX(wpts[0])}
-                cy={toMapY(wpts[1])}
-                r={Math.max(1, (st.strokeWidth * mapScale) / 2)}
-                fill={st.color}
-                opacity={st.tool === 'highlighter' ? 0.35 : 0.75}
-              />
-            );
-          }
-          const ptsAttr: string[] = [];
-          const step = Math.max(2, Math.floor(wpts.length / 64) * 2);
-          for (let i = 0; i < wpts.length; i += step) {
-            ptsAttr.push(`${toMapX(wpts[i]).toFixed(1)},${toMapY(wpts[i + 1]).toFixed(1)}`);
-          }
-          if ((wpts.length - 2) % step !== 0) {
-            ptsAttr.push(
-              `${toMapX(wpts[wpts.length - 2]).toFixed(1)},${toMapY(wpts[wpts.length - 1]).toFixed(1)}`,
-            );
-          }
-          return (
-            <polyline
-              key={st.id}
-              points={ptsAttr.join(' ')}
-              fill="none"
-              stroke={st.color}
-              strokeWidth={Math.max(1, Math.min(3, st.strokeWidth * mapScale))}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              opacity={st.tool === 'highlighter' ? 0.35 : 0.75}
-            />
-          );
-        })}
+        <g transform={`translate(${(offX - minX * mapScale).toFixed(2)}, ${(offY - minY * mapScale).toFixed(2)}) scale(${mapScale.toFixed(5)})`}>
+          {worldLayer}
+        </g>
         <rect
           x={toMapX(vpWorldX)}
           y={toMapY(vpWorldY)}

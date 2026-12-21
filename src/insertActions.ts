@@ -105,3 +105,38 @@ export async function insertFolderAt(center: Point = viewCenterWorld()) {
     useSlateStore.getState().showToast(`Insert folder failed: ${String(err)}`);
   }
 }
+
+export async function spawnAppNodeAt(
+  name: string,
+  appPath: string,
+  wx: number,
+  wy: number,
+) {
+  const { addNode, pulseNode, showToast, captureBoardTarget } = useSlateStore.getState();
+  const isCurrentBoard = captureBoardTarget();
+  let iconFile: string | undefined;
+  try {
+    const extracted = await ipc.extractAppIcon(appPath);
+    if (extracted) iconFile = extracted.relativePath;
+  } catch {
+    // Graceful fallback to generic app icon
+  }
+  if (!isCurrentBoard()) return;
+  const id = makeId('app');
+  addNode({
+    id,
+    type: 'app',
+    x: Math.round(wx - 54),
+    y: Math.round(wy - 62),
+    width: 108,
+    height: 124,
+    label: name,
+    appPath,
+    iconFile,
+    appStyle: 'tile',
+    cardScale: 1,
+    color: '#171c26',
+  });
+  pulseNode(id);
+  showToast(`Added ${name}`);
+}

@@ -1,7 +1,7 @@
 :root {
   color-scheme: dark;
   --bg: #0f1115;
-  --panel: rgba(22, 26, 34, 0.92);
+  --panel: rgba(22, 26, 34, 0.96);
   --panel-solid: #161a22;
   --border: rgba(148, 163, 184, 0.16);
   --text: #f1f5f9;
@@ -94,7 +94,6 @@ body,
   gap: 4px;
   padding: 6px;
   background: var(--panel);
-  backdrop-filter: blur(12px);
   border: 1px solid var(--border);
   border-radius: 12px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
@@ -1063,7 +1062,6 @@ body,
   gap: 2px;
   padding: 4px 5px;
   background: var(--panel);
-  backdrop-filter: blur(12px);
   border: 1px solid var(--border);
   border-radius: 10px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
@@ -1298,7 +1296,6 @@ body,
   bottom: 66px;
   z-index: 32;
   background: var(--panel);
-  backdrop-filter: blur(12px);
   border: 1px solid var(--border);
   border-radius: 10px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);

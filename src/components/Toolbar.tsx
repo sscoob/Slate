@@ -339,13 +339,11 @@ export const Toolbar: React.FC = () => {
   const activeShapeKind = useSlateStore((s) => s.activeShapeKind);
   const strokeColor = useSlateStore((s) => s.strokeColor);
   const strokeWidth = useSlateStore((s) => s.strokeWidth);
-  const zoomPct = useSlateStore((s) => Math.round(s.viewport.scale * 100));
   const nodes = useSlateStore((s) => s.nodes);
   const edges = useSlateStore((s) => s.edges);
   const strokes = useSlateStore((s) => s.strokes);
   const selectedIds = useSlateStore((s) => s.selectedIds);
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
-  const minimapOpen = useSlateStore((s) => s.minimapOpen);
   const editingNodeId = useSlateStore((s) => s.editingNodeId);
   const pastLen = useSlateStore((s) => s.past.length);
   const futureLen = useSlateStore((s) => s.future.length);
@@ -359,9 +357,6 @@ export const Toolbar: React.FC = () => {
   const setStrokeColor = useSlateStore((s) => s.setStrokeColor);
   const setStrokeWidth = useSlateStore((s) => s.setStrokeWidth);
   const toggleGrid = useSlateStore((s) => s.toggleGrid);
-  const zoomBy = useSlateStore((s) => s.zoomBy);
-  const zoomToFit = useSlateStore((s) => s.zoomToFit);
-  const resetViewport = useSlateStore((s) => s.resetViewport);
   const alignSelected = useSlateStore((s) => s.alignSelected);
   const distributeSelected = useSlateStore((s) => s.distributeSelected);
   const tidyUpSelected = useSlateStore((s) => s.tidyUpSelected);
@@ -369,7 +364,6 @@ export const Toolbar: React.FC = () => {
   const recordRecentColor = useSlateStore((s) => s.recordRecentColor);
   const recentColors = useSlateStore((s) => s.settings.recentColors ?? EMPTY_RECENT_COLORS);
   const toggleLockSelected = useSlateStore((s) => s.toggleLockSelected);
-  const setMinimapOpen = useSlateStore((s) => s.setMinimapOpen);
   const setCroppingNodeId = useSlateStore((s) => s.setCroppingNodeId);
   const setSidebarOpen = useSlateStore((s) => s.setSidebarOpen);
   const setLinkModalOpen = useSlateStore((s) => s.setLinkModalOpen);
@@ -1779,47 +1773,61 @@ export const Toolbar: React.FC = () => {
         </button>
       </div>
 
-      {/* Bottom-Right Subtle Zoom Pill */}
-      <div className="floating-bar bottom-right zoom-pill">
-        <button
-          className="icon-btn sm"
-          title={`Zoom Out (${formatKeybinding(kb.zoomOut)})`}
-          onClick={() => zoomBy(0.85)}
-        >
-          <Minus size={14} />
-        </button>
-        <button
-          className="zoom-readout"
-          title={`Zoom to 100%, again to recenter (${formatKeybinding(kb.resetView)})`}
-          onClick={resetViewport}
-        >
-          {zoomPct}%
-        </button>
-        <button
-          className="icon-btn sm"
-          title={`Zoom In (${formatKeybinding(kb.zoomIn)})`}
-          onClick={() => zoomBy(1.18)}
-        >
-          <Plus size={14} />
-        </button>
-        <div className="divider" />
-        <button
-          className="mini-pill-btn"
-          title={`Zoom to Fit (${formatKeybinding(kb.zoomFitAll)})`}
-          onClick={() => zoomToFit(false)}
-        >
-          <Maximize2 size={12} style={{ verticalAlign: 'middle', marginRight: 3 }} />
-          Fit
-        </button>
-        <div className="divider" />
-        <button
-          className={`icon-btn sm ${minimapOpen ? 'active' : ''}`}
-          title="Toggle Mini-Map"
-          onClick={() => setMinimapOpen(!minimapOpen)}
-        >
-          <MapIcon size={14} />
-        </button>
-      </div>
+      {/* Bottom-Right Subtle Zoom Pill (isolated so zooming never re-renders the main Toolbar) */}
+      <ZoomPill />
     </>
   );
 };
+
+const ZoomPill: React.FC = React.memo(() => {
+  const zoomPct = useSlateStore((s) => Math.round(s.viewport.scale * 100));
+  const minimapOpen = useSlateStore((s) => s.minimapOpen);
+  const kb = useSlateStore((s) => s.settings.keybindings);
+  const zoomBy = useSlateStore((s) => s.zoomBy);
+  const zoomToFit = useSlateStore((s) => s.zoomToFit);
+  const resetViewport = useSlateStore((s) => s.resetViewport);
+  const setMinimapOpen = useSlateStore((s) => s.setMinimapOpen);
+
+  return (
+    <div className="floating-bar bottom-right zoom-pill">
+      <button
+        className="icon-btn sm"
+        title={`Zoom Out (${formatKeybinding(kb.zoomOut)})`}
+        onClick={() => zoomBy(0.85)}
+      >
+        <Minus size={14} />
+      </button>
+      <button
+        className="zoom-readout"
+        title={`Zoom to 100%, again to recenter (${formatKeybinding(kb.resetView)})`}
+        onClick={resetViewport}
+      >
+        {zoomPct}%
+      </button>
+      <button
+        className="icon-btn sm"
+        title={`Zoom In (${formatKeybinding(kb.zoomIn)})`}
+        onClick={() => zoomBy(1.18)}
+      >
+        <Plus size={14} />
+      </button>
+      <div className="divider" />
+      <button
+        className="mini-pill-btn"
+        title={`Zoom to Fit (${formatKeybinding(kb.zoomFitAll)})`}
+        onClick={() => zoomToFit(false)}
+      >
+        <Maximize2 size={12} style={{ verticalAlign: 'middle', marginRight: 3 }} />
+        Fit
+      </button>
+      <div className="divider" />
+      <button
+        className={`icon-btn sm ${minimapOpen ? 'active' : ''}`}
+        title="Toggle Mini-Map"
+        onClick={() => setMinimapOpen(!minimapOpen)}
+      >
+        <MapIcon size={14} />
+      </button>
+    </div>
+  );
+});

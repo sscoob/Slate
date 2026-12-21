@@ -6,25 +6,36 @@ import { PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { availableMonitors, getCurrentWindow } from '@tauri-apps/api/window';
 import { ask } from '@tauri-apps/plugin-dialog';
-import { AppPickerModal, spawnAppNodeAt } from './components/AppPickerModal';
 import { CanvasStage, getLastCursorWorld } from './components/CanvasStage';
-import { CommandPalette } from './components/CommandPalette';
-import { ContextMenu, copyPngToSystemClipboard } from './components/ContextMenu';
-import { FindBar } from './components/FindBar';
-import { MiniMap } from './components/MiniMap';
 import { Sidebar } from './components/Sidebar';
 import { Toolbar } from './components/Toolbar';
-import { fileNodeAt, insertFilesAt, insertFolderAt, insertImagesAt, measureDataUrl } from './insertActions';
+import { copyPngToSystemClipboard } from './clipboardPng';
+import { fileNodeAt, insertFilesAt, insertFolderAt, insertImagesAt, measureDataUrl, spawnAppNodeAt } from './insertActions';
 import { computeFanOutPositions, normalizeKeyEvent } from './geometry';
 import { ipc } from './ipc';
 import { clipboardToast, makeId, useSlateStore } from './store';
 import type { ActionId } from './types';
 
+const AppPickerModal = lazy(() =>
+  import('./components/AppPickerModal').then((m) => ({ default: m.AppPickerModal })),
+);
+const CommandPalette = lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })),
+);
+const ContextMenu = lazy(() =>
+  import('./components/ContextMenu').then((m) => ({ default: m.ContextMenu })),
+);
 const ExportModal = lazy(() =>
   import('./components/ExportModal').then((m) => ({ default: m.ExportModal })),
 );
+const FindBar = lazy(() =>
+  import('./components/FindBar').then((m) => ({ default: m.FindBar })),
+);
 const LinkModal = lazy(() =>
   import('./components/LinkModal').then((m) => ({ default: m.LinkModal })),
+);
+const MiniMap = lazy(() =>
+  import('./components/MiniMap').then((m) => ({ default: m.MiniMap })),
 );
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })),
@@ -123,9 +134,14 @@ export const App: React.FC = () => {
   const zenMode = useSlateStore((s) => s.zenMode);
   const setZenMode = useSlateStore((s) => s.setZenMode);
   const linkModalOpen = useSlateStore((s) => s.linkModalOpen);
+  const appPickerOpen = useSlateStore((s) => s.appPickerOpen);
   const settingsOpen = useSlateStore((s) => s.settingsOpen);
   const exportModalOpen = useSlateStore((s) => s.exportModalOpen);
   const shortcutsOpen = useSlateStore((s) => s.shortcutsOpen);
+  const commandPaletteOpen = useSlateStore((s) => s.commandPaletteOpen);
+  const findOpen = useSlateStore((s) => s.findOpen);
+  const minimapOpen = useSlateStore((s) => s.minimapOpen);
+  const contextMenuOpen = useSlateStore((s) => Boolean(s.contextMenu));
   const [spacePressed, setSpacePressed] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
 
@@ -1012,13 +1028,13 @@ export const App: React.FC = () => {
     >
       <CanvasStage spacePressed={spacePressed} />
       <Toolbar />
-      <FindBar />
       <Sidebar />
-      <MiniMap />
-      <ContextMenu />
-      <CommandPalette />
-      <AppPickerModal />
       <Suspense fallback={null}>
+        {findOpen && <FindBar />}
+        {minimapOpen && <MiniMap />}
+        {contextMenuOpen && <ContextMenu />}
+        {commandPaletteOpen && <CommandPalette />}
+        {appPickerOpen && <AppPickerModal />}
         {linkModalOpen && <LinkModal />}
         {settingsOpen && <SettingsModal />}
         {exportModalOpen && <ExportModal />}

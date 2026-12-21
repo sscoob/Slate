@@ -123,6 +123,14 @@ export function getRotatedCorners(
 export function getRotatedAABB(
   box: { x: number; y: number; width: number; height: number; rotation?: number },
 ): RectBox {
+  if (!box.rotation) {
+    return {
+      x: box.x,
+      y: box.y,
+      width: Math.max(1, box.width),
+      height: Math.max(1, box.height),
+    };
+  }
   const corners = getRotatedCorners(box);
   let minX = Infinity;
   let minY = Infinity;
@@ -218,9 +226,21 @@ export function findMagneticAnchor(
 ): { nodeId: string; side: AnchorSide; x: number; y: number } | null {
   let best: { nodeId: string; side: AnchorSide; x: number; y: number; dist: number } | null = null;
 
+  const margin = Math.max(snapRadius, 6);
   for (let i = nodes.length - 1; i >= 0; i--) {
     const n = nodes[i];
     if (n.id === excludeNodeId) continue;
+
+    // Fast AABB reject skips anchor & inverse-rotation math for distant nodes
+    const aabb = getRotatedAABB(n);
+    if (
+      wx < aabb.x - margin ||
+      wx > aabb.x + aabb.width + margin ||
+      wy < aabb.y - margin ||
+      wy > aabb.y + aabb.height + margin
+    ) {
+      continue;
+    }
 
     // First check the 4 cardinal edge midpoints with magnetic snap
     for (const a of getNodeAnchors(n)) {
@@ -491,23 +511,50 @@ export function normalizeStroke(stroke: Stroke): Stroke {
   };
 }
 
+const strokeWorldPointsCache = new WeakMap<Stroke, number[]>();
+const strokeBoundsCache = new WeakMap<Stroke, RectBox>();
+
 export function getStrokeWorldPoints(stroke: Stroke): number[] {
+  const cached = strokeWorldPointsCache.get(stroke);
+  if (cached) return cached;
   const ox = typeof stroke.x === 'number' ? stroke.x : 0;
   const oy = typeof stroke.y === 'number' ? stroke.y : 0;
   const rot = stroke.rotation || 0;
-  if (ox === 0 && oy === 0 && rot === 0) return stroke.points;
-  const out: number[] = new Array(stroke.points.length);
-  for (let i = 0; i < stroke.points.length; i += 2) {
-    const p = localToWorld(ox, oy, rot, stroke.points[i], stroke.points[i + 1]);
-    out[i] = p.x;
-    out[i + 1] = p.y;
+  if (ox === 0 && oy === 0 && rot === 0) {
+    strokeWorldPointsCache.set(stroke, stroke.points);
+    return stroke.points;
   }
+  const len = stroke.points.length;
+  const out: number[] = new Array(len);
+  if (rot === 0) {
+    for (let i = 0; i < len; i += 2) {
+      out[i] = ox + stroke.points[i];
+      out[i + 1] = oy + stroke.points[i + 1];
+    }
+  } else {
+    const rad = (rot * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    for (let i = 0; i < len; i += 2) {
+      const lx = stroke.points[i];
+      const ly = stroke.points[i + 1];
+      out[i] = ox + lx * cos - ly * sin;
+      out[i + 1] = oy + lx * sin + ly * cos;
+    }
+  }
+  strokeWorldPointsCache.set(stroke, out);
   return out;
 }
 
 export function getStrokeBounds(stroke: Stroke): RectBox {
+  const cached = strokeBoundsCache.get(stroke);
+  if (cached) return cached;
   const pts = getStrokeWorldPoints(stroke);
-  if (pts.length < 2) return { x: 0, y: 0, width: 0, height: 0 };
+  if (pts.length < 2) {
+    const empty = { x: 0, y: 0, width: 0, height: 0 };
+    strokeBoundsCache.set(stroke, empty);
+    return empty;
+  }
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -519,12 +566,14 @@ export function getStrokeBounds(stroke: Stroke): RectBox {
     if (pts[i + 1] > maxY) maxY = pts[i + 1];
   }
   const pad = Math.max(4, stroke.strokeWidth / 2);
-  return {
+  const res: RectBox = {
     x: minX - pad,
     y: minY - pad,
     width: Math.max(8, maxX - minX + pad * 2),
     height: Math.max(8, maxY - minY + pad * 2),
   };
+  strokeBoundsCache.set(stroke, res);
+  return res;
 }
 
 export function rectsIntersect(a: RectBox, b: RectBox): boolean {
@@ -2457,41 +2506,50 @@ export function computeResizeSnap(
 
   const guides: AlignmentGuide[] = [];
   const dimMatches: DimensionMatchGuide[] = [];
+  const otherBoxes = others.map((o) => getRotatedAABB(o));
 
   // 1. Horizontal edge / width snap
   if (isLeft || isRight) {
     let bestEdgeDist = threshold + 1;
     let bestEdgePos = 0;
-    let bestEdgeNode: CanvasNode | null = null;
+    let bestEdgeBox: RectBox | null = null;
     const movingEdgeX = isLeft ? x : x + width;
 
-    for (const o of others) {
-      const ob = getRotatedAABB(o);
-      const candidates = [ob.x, ob.x + ob.width / 2, ob.x + ob.width];
-      for (const c of candidates) {
-        const d = Math.abs(movingEdgeX - c);
-        if (d < bestEdgeDist) {
-          bestEdgeDist = d;
-          bestEdgePos = c;
-          bestEdgeNode = o;
-        }
-      }
-    }
-
     let bestDimDist = threshold + 1;
-    let bestDimNode: CanvasNode | null = null;
+    let bestDimBox: RectBox | null = null;
     let bestDimW = width;
-    for (const o of others) {
-      const ob = getRotatedAABB(o);
-      const d = Math.abs(width - ob.width);
-      if (d < bestDimDist) {
-        bestDimDist = d;
+
+    for (let i = 0; i < otherBoxes.length; i++) {
+      const ob = otherBoxes[i];
+      const d0 = Math.abs(movingEdgeX - ob.x);
+      if (d0 < bestEdgeDist) {
+        bestEdgeDist = d0;
+        bestEdgePos = ob.x;
+        bestEdgeBox = ob;
+      }
+      const midX = ob.x + ob.width / 2;
+      const d1 = Math.abs(movingEdgeX - midX);
+      if (d1 < bestEdgeDist) {
+        bestEdgeDist = d1;
+        bestEdgePos = midX;
+        bestEdgeBox = ob;
+      }
+      const rightX = ob.x + ob.width;
+      const d2 = Math.abs(movingEdgeX - rightX);
+      if (d2 < bestEdgeDist) {
+        bestEdgeDist = d2;
+        bestEdgePos = rightX;
+        bestEdgeBox = ob;
+      }
+      const dw = Math.abs(width - ob.width);
+      if (dw < bestDimDist) {
+        bestDimDist = dw;
         bestDimW = ob.width;
-        bestDimNode = o;
+        bestDimBox = ob;
       }
     }
 
-    if (bestEdgeNode && bestEdgeDist <= threshold && bestEdgeDist <= bestDimDist) {
+    if (bestEdgeBox && bestEdgeDist <= threshold && bestEdgeDist <= bestDimDist) {
       if (fromCenter) {
         const nextW = Math.max(minW, Math.round(Math.abs(bestEdgePos - cx) * 2));
         x = cx - nextW / 2;
@@ -2503,14 +2561,13 @@ export function computeResizeSnap(
       } else {
         width = Math.max(minW, Math.round(bestEdgePos - x));
       }
-      const ob = getRotatedAABB(bestEdgeNode);
       guides.push({
         orientation: 'v',
         pos: bestEdgePos,
-        start: Math.min(y, ob.y) - 16,
-        end: Math.max(y + height, ob.y + ob.height) + 16,
+        start: Math.min(y, bestEdgeBox.y) - 16,
+        end: Math.max(y + height, bestEdgeBox.y + bestEdgeBox.height) + 16,
       });
-    } else if (bestDimNode && bestDimDist <= threshold) {
+    } else if (bestDimBox && bestDimDist <= threshold) {
       const nextW = Math.max(minW, Math.round(bestDimW));
       if (fromCenter) {
         x = cx - nextW / 2;
@@ -2522,7 +2579,7 @@ export function computeResizeSnap(
         axis: 'w',
         value: Math.round(width),
         targetBox: { x, y, width, height },
-        matchBox: getRotatedAABB(bestDimNode),
+        matchBox: bestDimBox,
       });
     }
   }
@@ -2531,36 +2588,44 @@ export function computeResizeSnap(
   if (isTop || isBottom) {
     let bestEdgeDist = threshold + 1;
     let bestEdgePos = 0;
-    let bestEdgeNode: CanvasNode | null = null;
+    let bestEdgeBox: RectBox | null = null;
     const movingEdgeY = isTop ? y : y + height;
 
-    for (const o of others) {
-      const ob = getRotatedAABB(o);
-      const candidates = [ob.y, ob.y + ob.height / 2, ob.y + ob.height];
-      for (const c of candidates) {
-        const d = Math.abs(movingEdgeY - c);
-        if (d < bestEdgeDist) {
-          bestEdgeDist = d;
-          bestEdgePos = c;
-          bestEdgeNode = o;
-        }
-      }
-    }
-
     let bestDimDist = threshold + 1;
-    let bestDimNode: CanvasNode | null = null;
+    let bestDimBox: RectBox | null = null;
     let bestDimH = height;
-    for (const o of others) {
-      const ob = getRotatedAABB(o);
-      const d = Math.abs(height - ob.height);
-      if (d < bestDimDist) {
-        bestDimDist = d;
+
+    for (let i = 0; i < otherBoxes.length; i++) {
+      const ob = otherBoxes[i];
+      const d0 = Math.abs(movingEdgeY - ob.y);
+      if (d0 < bestEdgeDist) {
+        bestEdgeDist = d0;
+        bestEdgePos = ob.y;
+        bestEdgeBox = ob;
+      }
+      const midY = ob.y + ob.height / 2;
+      const d1 = Math.abs(movingEdgeY - midY);
+      if (d1 < bestEdgeDist) {
+        bestEdgeDist = d1;
+        bestEdgePos = midY;
+        bestEdgeBox = ob;
+      }
+      const botY = ob.y + ob.height;
+      const d2 = Math.abs(movingEdgeY - botY);
+      if (d2 < bestEdgeDist) {
+        bestEdgeDist = d2;
+        bestEdgePos = botY;
+        bestEdgeBox = ob;
+      }
+      const dh = Math.abs(height - ob.height);
+      if (dh < bestDimDist) {
+        bestDimDist = dh;
         bestDimH = ob.height;
-        bestDimNode = o;
+        bestDimBox = ob;
       }
     }
 
-    if (bestEdgeNode && bestEdgeDist <= threshold && bestEdgeDist <= bestDimDist) {
+    if (bestEdgeBox && bestEdgeDist <= threshold && bestEdgeDist <= bestDimDist) {
       if (fromCenter) {
         const nextH = Math.max(minH, Math.round(Math.abs(bestEdgePos - cy) * 2));
         y = cy - nextH / 2;
@@ -2572,14 +2637,13 @@ export function computeResizeSnap(
       } else {
         height = Math.max(minH, Math.round(bestEdgePos - y));
       }
-      const ob = getRotatedAABB(bestEdgeNode);
       guides.push({
         orientation: 'h',
         pos: bestEdgePos,
-        start: Math.min(x, ob.x) - 16,
-        end: Math.max(x + width, ob.x + ob.width) + 16,
+        start: Math.min(x, bestEdgeBox.x) - 16,
+        end: Math.max(x + width, bestEdgeBox.x + bestEdgeBox.width) + 16,
       });
-    } else if (bestDimNode && bestDimDist <= threshold) {
+    } else if (bestDimBox && bestDimDist <= threshold) {
       const nextH = Math.max(minH, Math.round(bestDimH));
       if (fromCenter) {
         y = cy - nextH / 2;
@@ -2591,7 +2655,7 @@ export function computeResizeSnap(
         axis: 'h',
         value: Math.round(height),
         targetBox: { x, y, width, height },
-        matchBox: getRotatedAABB(bestDimNode),
+        matchBox: bestDimBox,
       });
     }
   }
@@ -2819,9 +2883,19 @@ export function pointNearStroke(
   stroke: Stroke,
   radius: number,
 ): boolean {
+  const b = getStrokeBounds(stroke);
+  const margin = radius + stroke.strokeWidth / 2;
+  if (
+    px < b.x - margin ||
+    px > b.x + b.width + margin ||
+    py < b.y - margin ||
+    py > b.y + b.height + margin
+  ) {
+    return false;
+  }
   const pts = getStrokeWorldPoints(stroke);
   if (pts.length < 2) return false;
-  const r2 = (radius + stroke.strokeWidth / 2) ** 2;
+  const r2 = margin * margin;
   if (pts.length === 2) {
     const dx = pts[0] - px;
     const dy = pts[1] - py;

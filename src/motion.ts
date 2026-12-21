@@ -12,28 +12,38 @@ export function motionReduced(): boolean {
  * Exit ghosts: when an overlay root is removed by React, put a static,
  * non-interactive clone back in the same spot and let CSS animate it out.
  * ------------------------------------------------------------------------- */
-const EXIT_SELECTOR = [
-  '.modal-backdrop',
-  '.sidebar',
-  '.context-menu',
-  '.toast',
-  '.find-bar',
-  '.shape-popover',
-  '.spacing-popover',
-  '.color-hex-popover',
-  '.drop-halo-overlay',
-].join(',');
+const EXIT_CLASSES = new Set([
+  'modal-backdrop',
+  'sidebar',
+  'context-menu',
+  'toast',
+  'find-bar',
+  'shape-popover',
+  'spacing-popover',
+  'color-hex-popover',
+  'drop-halo-overlay',
+]);
 const EXIT_MS = 190;
+
+function isExitOverlay(el: HTMLElement): boolean {
+  const list = el.classList;
+  if (list.length === 0 || list.contains('slate-ghost')) return false;
+  for (let i = 0; i < list.length; i++) {
+    if (EXIT_CLASSES.has(list[i])) return true;
+  }
+  return false;
+}
 
 function installExitGhosts() {
   const observer = new MutationObserver((records) => {
     if (motionReduced()) return;
     for (const rec of records) {
+      if (rec.removedNodes.length === 0) continue;
       const parent = rec.target as Element;
       if (!parent.isConnected) continue;
       rec.removedNodes.forEach((node) => {
         if (!(node instanceof HTMLElement)) return;
-        if (node.classList.contains('slate-ghost') || !node.matches(EXIT_SELECTOR)) return;
+        if (!isExitOverlay(node)) return;
         const ghost = node.cloneNode(true) as HTMLElement;
         ghost.classList.add('slate-ghost');
         ghost.setAttribute('aria-hidden', 'true');
@@ -63,6 +73,7 @@ function installTooltips() {
 
   let owner: HTMLElement | null = null;
   let showTimer = 0;
+  let orphanInterval = 0;
   let lastHiddenAt = 0;
 
   const restore = (el: HTMLElement) => {
@@ -79,6 +90,10 @@ function installTooltips() {
 
   const hide = () => {
     window.clearTimeout(showTimer);
+    if (orphanInterval) {
+      window.clearInterval(orphanInterval);
+      orphanInterval = 0;
+    }
     if (tip.classList.contains('show')) lastHiddenAt = performance.now();
     tip.classList.remove('show');
     if (owner) restore(owner);
@@ -133,6 +148,10 @@ function installTooltips() {
         el.setAttribute('data-slate-tip-aria', '');
       }
       owner = el;
+      // Only watch for an unmounted tooltip owner while hovered (zero idle timer wakeups).
+      orphanInterval = window.setInterval(() => {
+        if (!owner || !owner.isConnected) hide();
+      }, 500);
       const warm = performance.now() - lastHiddenAt < 600;
       showTimer = window.setTimeout(() => {
         if (owner !== el || !el.isConnected) return;
@@ -148,10 +167,6 @@ function installTooltips() {
   document.addEventListener('keydown', hide, true);
   window.addEventListener('blur', hide);
   document.addEventListener('wheel', hide, { capture: true, passive: true });
-  // Owner unmounted while hovered
-  window.setInterval(() => {
-    if (owner && !owner.isConnected) hide();
-  }, 500);
 }
 
 let installed = false;

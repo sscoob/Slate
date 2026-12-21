@@ -1,5 +1,5 @@
 import { formatPlatformHint } from '../platform.ts';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Lock, MoreHorizontal, Paintbrush, Trash2, Unlock } from 'lucide-react';
 import { computeBoundsForItems, composeCropRect, computeCroppedFrame, worldToLocal } from '../geometry';
 import { useSlateStore } from '../store';
@@ -9,7 +9,22 @@ interface SelectionOverlayProps {
   rotationFeedback: { deg: number; x: number; y: number } | null;
 }
 
-export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
+export const SelectionOverlay: React.FC<SelectionOverlayProps> = React.memo(({
+  isInteracting,
+  rotationFeedback,
+}) => {
+  const hasSelection = useSlateStore((s) => s.selectedIds.length > 0);
+  const hasCropping = useSlateStore((s) => Boolean(s.croppingNodeId));
+  if (!hasSelection && !hasCropping && !rotationFeedback) return null;
+  return (
+    <SelectionOverlayInner
+      isInteracting={isInteracting}
+      rotationFeedback={rotationFeedback}
+    />
+  );
+});
+
+const SelectionOverlayInner: React.FC<SelectionOverlayProps> = ({
   isInteracting,
   rotationFeedback,
 }) => {
@@ -154,36 +169,40 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
     !editingEdgeId &&
     !croppingNodeId;
 
-  let pillPos: { left: number; top: number } | null = null;
-  let anyLocked = false;
-  if (showPill) {
+  // World bounds & lock state only change when items or selection change, NOT on every pan/zoom frame.
+  const selectionInfo = useMemo(() => {
+    if (selectedIds.length === 0) return null;
     const selSet = new Set(selectedIds);
     const nodeMap = new Map(nodes.map((n) => [n.id, n]));
     const selNodes = nodes.filter((n) => selSet.has(n.id));
     const selEdges = edges.filter((e) => selSet.has(e.id));
     const selStrokes = strokes.filter((s) => selSet.has(s.id));
-    anyLocked =
+    const locked =
       selNodes.some((n) => n.locked) ||
       selEdges.some((e) => e.locked) ||
       selStrokes.some((s) => s.locked);
-
     const bounds = computeBoundsForItems(selNodes, selEdges, selStrokes, nodeMap);
-    if (bounds) {
-      const minLeft = (sidebarOpen ? 286 : 120) * uiScale;
-      const maxLeft = Math.max(minLeft, window.innerWidth - 120 * uiScale);
-      const centerX = (bounds.x + bounds.width / 2) * viewport.scale + viewport.x;
-      const safeTop = 128 * uiScale;
-      const aboveY = bounds.y * viewport.scale + viewport.y - 52 * uiScale;
-      const belowY = (bounds.y + bounds.height) * viewport.scale + viewport.y + 54 * uiScale;
-      const chosenTop =
-        aboveY >= safeTop
-          ? aboveY
-          : Math.min(window.innerHeight - 64 * uiScale, belowY);
-      pillPos = {
-        left: Math.max(minLeft, Math.min(maxLeft, centerX)),
-        top: Math.max(76 * uiScale, Math.min(window.innerHeight - 64 * uiScale, chosenTop)),
-      };
-    }
+    return { bounds, locked };
+  }, [nodes, edges, strokes, selectedIds]);
+
+  let pillPos: { left: number; top: number } | null = null;
+  const anyLocked = selectionInfo?.locked ?? false;
+  if (showPill && selectionInfo?.bounds) {
+    const bounds = selectionInfo.bounds;
+    const minLeft = (sidebarOpen ? 286 : 120) * uiScale;
+    const maxLeft = Math.max(minLeft, window.innerWidth - 120 * uiScale);
+    const centerX = (bounds.x + bounds.width / 2) * viewport.scale + viewport.x;
+    const safeTop = 128 * uiScale;
+    const aboveY = bounds.y * viewport.scale + viewport.y - 52 * uiScale;
+    const belowY = (bounds.y + bounds.height) * viewport.scale + viewport.y + 54 * uiScale;
+    const chosenTop =
+      aboveY >= safeTop
+        ? aboveY
+        : Math.min(window.innerHeight - 64 * uiScale, belowY);
+    pillPos = {
+      left: Math.max(minLeft, Math.min(maxLeft, centerX)),
+      top: Math.max(76 * uiScale, Math.min(window.innerHeight - 64 * uiScale, chosenTop)),
+    };
   }
 
   return (

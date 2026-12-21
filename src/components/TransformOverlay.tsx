@@ -1,5 +1,5 @@
 import { effectiveMouseButton, formatPlatformHint } from '../platform.ts';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { RotateCw } from 'lucide-react';
 import {
   applyTextCase,
@@ -65,7 +65,7 @@ function getHandleCursor(handle: TransformHandleId, rotDeg: number): string {
   return 'nwse-resize';
 }
 
-export const TransformOverlay: React.FC<TransformOverlayProps> = ({
+export const TransformOverlay: React.FC<TransformOverlayProps> = React.memo(({
   disabled,
   onTransformingChange,
   onRotationFeedback,
@@ -153,51 +153,57 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
     };
   }, [onRotationFeedback, onTransformingChange]);
 
-  if (isHidden) {
+  // Memoize unlocked selection & multi-select world bounds so pan/zoom never rescans nodes/strokes.
+  const selectionGeom = useMemo(() => {
+    if (isHidden) return null;
+    const selSet = new Set(selectedIds);
+    const selNodes = nodes.filter((n) => selSet.has(n.id) && !n.locked);
+    const selStrokes = strokes.filter((st) => selSet.has(st.id) && !st.locked);
+    const totalUnlocked = selNodes.length + selStrokes.length;
+    if (totalUnlocked === 0) return null;
+
+    const isSingleNode = selNodes.length === 1 && selStrokes.length === 0;
+    const isSingleStroke = selStrokes.length === 1 && selNodes.length === 0;
+    const isMulti = totalUnlocked >= 2;
+    const singleNode = isSingleNode ? selNodes[0] : undefined;
+    const singleStroke = isSingleStroke ? selStrokes[0] : undefined;
+
+    let boxX = 0;
+    let boxY = 0;
+    let boxW = 0;
+    let boxH = 0;
+    let boxRot = 0;
+
+    if (singleNode) {
+      boxX = singleNode.x;
+      boxY = singleNode.y;
+      boxW = singleNode.width;
+      boxH = singleNode.height;
+      boxRot = singleNode.rotation || 0;
+    } else if (singleStroke) {
+      boxX = singleStroke.x ?? 0;
+      boxY = singleStroke.y ?? 0;
+      boxW = Math.max(8, singleStroke.width ?? 8);
+      boxH = Math.max(8, singleStroke.height ?? 8);
+      boxRot = singleStroke.rotation || 0;
+    } else {
+      const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+      const bounds = computeBoundsForItems(selNodes, [], selStrokes, nodeMap);
+      if (!bounds) return null;
+      boxX = bounds.x;
+      boxY = bounds.y;
+      boxW = bounds.width;
+      boxH = bounds.height;
+      boxRot = 0;
+    }
+    return { selNodes, selStrokes, isMulti, singleNode, singleStroke, boxX, boxY, boxW, boxH, boxRot };
+  }, [isHidden, nodes, strokes, selectedIds]);
+
+  if (!selectionGeom) {
     return null;
   }
 
-  const selSet = new Set(selectedIds);
-  const selNodes = nodes.filter((n) => selSet.has(n.id) && !n.locked);
-  const selStrokes = strokes.filter((st) => selSet.has(st.id) && !st.locked);
-  const totalUnlocked = selNodes.length + selStrokes.length;
-  if (totalUnlocked === 0) return null;
-
-  const isSingleNode = selNodes.length === 1 && selStrokes.length === 0;
-  const isSingleStroke = selStrokes.length === 1 && selNodes.length === 0;
-  const isMulti = totalUnlocked >= 2;
-
-  const singleNode = isSingleNode ? selNodes[0] : undefined;
-  const singleStroke = isSingleStroke ? selStrokes[0] : undefined;
-
-  let boxX = 0;
-  let boxY = 0;
-  let boxW = 0;
-  let boxH = 0;
-  let boxRot = 0;
-
-  if (singleNode) {
-    boxX = singleNode.x;
-    boxY = singleNode.y;
-    boxW = singleNode.width;
-    boxH = singleNode.height;
-    boxRot = singleNode.rotation || 0;
-  } else if (singleStroke) {
-    boxX = singleStroke.x ?? 0;
-    boxY = singleStroke.y ?? 0;
-    boxW = Math.max(8, singleStroke.width ?? 8);
-    boxH = Math.max(8, singleStroke.height ?? 8);
-    boxRot = singleStroke.rotation || 0;
-  } else {
-    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
-    const bounds = computeBoundsForItems(selNodes, [], selStrokes, nodeMap);
-    if (!bounds) return null;
-    boxX = bounds.x;
-    boxY = bounds.y;
-    boxW = bounds.width;
-    boxH = bounds.height;
-    boxRot = 0;
-  }
+  const { selNodes, selStrokes, isMulti, singleNode, singleStroke, boxX, boxY, boxW, boxH, boxRot } = selectionGeom;
 
   const toScreen = (wx: number, wy: number): Point => ({
     x: wx * viewport.scale + viewport.x,
@@ -827,4 +833,4 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       </div>
     </div>
   );
-};
+});
