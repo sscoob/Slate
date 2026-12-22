@@ -212,7 +212,7 @@ fn ensure_storage_dirs(base: &Path) -> Result<(), String> {
 }
 
 fn is_windows_reserved_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name);
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
     let upper = stem.to_ascii_uppercase();
     matches!(
         upper.as_str(),
@@ -255,29 +255,28 @@ pub fn sanitize_board_name(raw: &str) -> String {
     if trimmed.is_empty() {
         "Untitled".to_string()
     } else if is_windows_reserved_name(trimmed) {
-        format!("{trimmed}_board")
+        let stem = trimmed.split('.').next().unwrap_or(trimmed);
+        format!("{stem}_board{}", &trimmed[stem.len()..])
     } else {
         trimmed.to_string()
     }
 }
 
 fn board_file_path(base: &Path, board_id: &str) -> Result<PathBuf, String> {
-    if board_id.contains("..") || board_id.contains('/') || board_id.contains('\\') {
+    // IDs are existing file stems. Re-truncating a generated suffix can target another board.
+    if board_id.trim().is_empty() || matches!(board_id, "." | "..")
+        || board_id.contains(['/', '\\', ':', '\0']) || is_windows_reserved_name(board_id)
+    {
         return Err("Invalid board id".to_string());
     }
-    let safe = sanitize_board_name(board_id);
-    Ok(base.join(format!("{safe}.canvas")))
+    Ok(base.join(format!("{board_id}.canvas")))
 }
 
 fn atomic_write_bytes(dest: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = dest
         .parent()
         .ok_or_else(|| "Invalid destination path".to_string())?;
-    let file_name = dest
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("slate");
-    let tmp_path = parent.join(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+    let tmp_path = parent.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
     if let Err(e) = fs::write(&tmp_path, bytes) {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("Failed to write temp file: {e}"));
@@ -367,15 +366,27 @@ fn read_board_list(base: &Path) -> Result<Vec<BoardMeta>, String> {
 
 fn create_board_in(base: &Path, requested_name: &str) -> Result<BoardMeta, String> {
     ensure_storage_dirs(base)?;
-    let base_name = sanitize_board_name(requested_name);
-    let mut candidate = base_name.clone();
+    create_unique_board(base, &sanitize_board_name(requested_name), empty_board_json().as_bytes())
+}
+
+fn create_unique_board(base: &Path, name: &str, bytes: &[u8]) -> Result<BoardMeta, String> {
+    use std::io::Write;
+    let mut candidate = name.to_owned();
     let mut idx = 2u32;
-    while base.join(format!("{candidate}.canvas")).exists() {
-        candidate = format!("{base_name} {idx}");
-        idx += 1;
-    }
-    let path = base.join(format!("{candidate}.canvas"));
-    fs::write(&path, empty_board_json()).map_err(|e| format!("Failed to create board: {e}"))?;
+    let path = loop {
+        let path = board_file_path(base, &candidate)?;
+        match fs::File::create_new(&path) {
+            Ok(mut file) => {
+                file.write_all(bytes).map_err(|e| format!("Failed to write board: {e}"))?;
+                break path;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                candidate = format!("{name} {idx}");
+                idx += 1;
+            }
+            Err(e) => return Err(format!("Failed to create board: {e}")),
+        }
+    };
     Ok(BoardMeta {
         id: candidate.clone(),
         name: candidate,
@@ -400,8 +411,7 @@ fn write_rolling_backup(base: &Path, board_id: &str, existing_path: &Path, min_i
         return;
     }
     let backups_dir = base.join(".backups");
-    let safe_id = sanitize_board_name(board_id);
-    let prefix = format!("{safe_id}_");
+    let prefix = format!("{board_id}_");
     let now_ms = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -444,7 +454,7 @@ fn write_rolling_backup(base: &Path, board_id: &str, existing_path: &Path, min_i
             return;
         }
     }
-    let backup_path = backups_dir.join(format!("{safe_id}_{now_ms}.canvas"));
+    let backup_path = backups_dir.join(format!("{prefix}{now_ms}.canvas"));
     if fs::copy(existing_path, &backup_path).is_ok() {
         if let Ok(mut map) = last_backup_cache().lock() {
             map.insert(cache_key, now_ms);
@@ -519,24 +529,21 @@ fn delete_board_in(base: &Path, board_id: &str) -> Result<(), String> {
     if path.exists() {
         let trash_dir = base.join(".trash");
         fs::create_dir_all(&trash_dir).map_err(|e| format!("Failed to create .trash dir: {e}"))?;
-        let safe = sanitize_board_name(board_id);
-        let trash_path = trash_dir.join(format!("{safe}.canvas"));
-        let _ = fs::remove_file(&trash_path);
+        let trash_path = board_file_path(&trash_dir, board_id)?;
         fs::rename(&path, &trash_path).map_err(|e| format!("Failed to move board to trash: {e}"))?;
     }
     Ok(())
 }
 
 fn restore_trashed_board_in(base: &Path, board_id: &str) -> Result<BoardMeta, String> {
-    let safe = sanitize_board_name(board_id);
-    let trash_path = base.join(".trash").join(format!("{safe}.canvas"));
+    let trash_path = board_file_path(&base.join(".trash"), board_id)?;
     if !trash_path.is_file() {
         return Err(format!("Trashed board '{board_id}' not found"));
     }
-    let mut candidate = safe.clone();
+    let mut candidate = board_id.to_owned();
     let mut idx = 2u32;
     while base.join(format!("{candidate}.canvas")).exists() {
-        candidate = format!("{safe} {idx}");
+        candidate = format!("{board_id} {idx}");
         idx += 1;
     }
     let dest = base.join(format!("{candidate}.canvas"));
@@ -554,21 +561,8 @@ fn duplicate_board_in(base: &Path, board_id: &str) -> Result<BoardMeta, String> 
     if !src.is_file() {
         return Err(format!("Board '{board_id}' does not exist"));
     }
-    let base_name = format!("{} Copy", sanitize_board_name(board_id));
-    let mut candidate = base_name.clone();
-    let mut idx = 2u32;
-    while base.join(format!("{candidate}.canvas")).exists() {
-        candidate = format!("{base_name} {idx}");
-        idx += 1;
-    }
-    let dest = base.join(format!("{candidate}.canvas"));
-    fs::copy(&src, &dest).map_err(|e| format!("Failed to duplicate board: {e}"))?;
-    Ok(BoardMeta {
-        id: candidate.clone(),
-        name: candidate,
-        path: dest.to_string_lossy().to_string(),
-        updated_at: file_updated_at(&dest),
-    })
+    let bytes = fs::read(src).map_err(|e| format!("Failed to read board: {e}"))?;
+    create_unique_board(base, &format!("{board_id} Copy"), &bytes)
 }
 
 fn load_settings_in(base: &Path) -> Result<String, String> {
@@ -617,7 +611,7 @@ fn search_boards_in(base: &Path, query: &str) -> Result<Vec<SearchHit>, String> 
                 let mut matched = false;
                 if let Some(nodes) = val.get("nodes").and_then(|n| n.as_array()) {
                     for node in nodes {
-                        for key in ["text", "file", "url", "label", "boardTarget"] {
+                        for key in ["text", "file", "url", "label", "boardTarget", "appPath"] {
                             if let Some(s) = node.get(key).and_then(|v| v.as_str()) {
                                 if s.to_lowercase().contains(&q) {
                                     let snippet: String =
@@ -873,7 +867,7 @@ async fn load_board(
         let base = default_storage_dir()?;
         let raw = load_board_in(&base, &board_id)?;
         if let Ok(mut map) = known.lock() {
-            map.insert(sanitize_board_name(&board_id), hash_str(&raw));
+            map.insert(board_id, hash_str(&raw));
         }
         Ok(raw)
     })
@@ -894,14 +888,15 @@ async fn save_board(
         // Validate JSON without building a full serde_json::Value DOM tree (frontend already formats with 2-space indent).
         serde_json::from_str::<serde::de::IgnoredAny>(&json_content)
             .map_err(|e| format!("Invalid canvas JSON: {e}"))?;
-        let key = sanitize_board_name(&board_id);
+        let key = board_id.clone();
         let path = board_file_path(&base, &board_id)?;
 
         // Optimistic lock: refuse to clobber a file another writer changed since we last saw it.
-        let on_disk = fs::read_to_string(&path).ok().map(|c| hash_str(&c));
+        let on_disk = fs::read_to_string(&path)
+            .map_err(|e| format!("Failed to verify board before saving: {e}"))?;
         let known = known_map.lock().ok().and_then(|m| m.get(&key).copied());
-        if let (Some(known), Some(on_disk)) = (known, on_disk) {
-            if known != on_disk {
+        if let Some(known) = known {
+            if known != hash_str(&on_disk) {
                 return Err("CONFLICT: board changed on disk".to_string());
             }
         }
@@ -941,7 +936,7 @@ fn rename_board(
 ) -> Result<BoardMeta, String> {
     let base = default_storage_dir()?;
     let meta = rename_board_in(&base, &old_id, &new_name)?;
-    let old_key = sanitize_board_name(&old_id);
+    let old_key = old_id;
     let new_key = meta.id.clone();
     let mut resolved_hash: Option<u64> = None;
     if let Ok(mut map) = state.known.lock() {
@@ -973,7 +968,7 @@ fn delete_board(
 ) -> Result<(), String> {
     let base = default_storage_dir()?;
     delete_board_in(&base, &board_id)?;
-    let key = sanitize_board_name(&board_id);
+    let key = board_id;
     if let Ok(mut map) = state.known.lock() {
         map.remove(&key);
     }
@@ -2687,6 +2682,25 @@ mod tests {
         assert_eq!(sanitize_board_name("My Board"), "My Board");
         assert_eq!(sanitize_board_name("a/b\\c:d*e?f"), "a-b-c-d-e-f");
         assert_eq!(sanitize_board_name("   ...  "), "Untitled");
+        assert_eq!(sanitize_board_name("CON.txt"), "CON_board.txt");
+    }
+
+    #[test]
+    fn generated_board_ids_keep_their_suffix_through_save_and_restore() {
+        let dir = temp_test_dir("long_ids");
+        let name = "A..B".repeat(20);
+        let first = create_board_in(&dir, &name).unwrap();
+        let original = load_board_in(&dir, &first.id).unwrap();
+        let second = create_board_in(&dir, &name).unwrap();
+        let copy = duplicate_board_in(&dir, &first.id).unwrap();
+        save_board_in(&dir, &second.id, r#"{"version":2}"#).unwrap();
+        delete_board_in(&dir, &second.id).unwrap();
+        let restored = restore_trashed_board_in(&dir, &second.id).unwrap();
+        assert!(load_board_in(&dir, &restored.id).unwrap().contains("version"));
+        assert_eq!(load_board_in(&dir, &first.id).unwrap(), original);
+        assert_eq!(load_board_in(&dir, &copy.id).unwrap(), original);
+        assert!(board_file_path(&dir, "../escape").is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

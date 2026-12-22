@@ -1,6 +1,7 @@
-import { formatKeybinding, fuzzyScore, SWAPPABLE_SHAPE_KINDS } from '../geometry';
+import { ModalBackdrop } from './ModalBackdrop';
 import { copyPngToSystemClipboard } from '../clipboardPng';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { formatKeybinding, fuzzyScore, searchExcerpt, SWAPPABLE_SHAPE_KINDS } from '../geometry';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Copy,
@@ -48,7 +49,6 @@ export const CommandPalette: React.FC = () => {
 };
 
 const CommandPaletteInner: React.FC = () => {
-  const open = true;
   const boards = useSlateStore((s) => s.boards);
   const activeBoardId = useSlateStore((s) => s.activeBoardId);
   const nodes = useSlateStore((s) => s.nodes);
@@ -72,22 +72,12 @@ const CommandPaletteInner: React.FC = () => {
   const sidebarOpen = useSlateStore((s) => s.sidebarOpen);
   const pastLen = useSlateStore((s) => s.past.length);
   const futureLen = useSlateStore((s) => s.future.length);
-  const listRef = useRef<HTMLDivElement | null>(null);
 
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
-    if (open) {
-      setQuery('');
-      setActiveIdx(0);
-      requestAnimationFrame(() => inputRef.current?.focus());
-    }
-  }, [open]);
-
   const items = useMemo<PaletteItem[]>(() => {
-    if (!open) return [];
     const close = () => setCommandPaletteOpen(false);
     const list: PaletteItem[] = [
       {
@@ -445,23 +435,24 @@ const CommandPaletteInner: React.FC = () => {
       });
     }
 
-    for (const n of nodes) {
-      const label = (n.text || n.label || n.file || n.url || '').trim();
-      if (!label) continue;
-      list.push({
-        id: `node-${n.id}`,
-        group: 'On This Board',
-        label: label.replace(/\n/g, ' ').slice(0, 64),
-        hint: n.type,
-        icon: <FileText size={14} />,
-        run: () => {
-          close();
-          jumpToNode(n.id);
-        },
-      });
-    }
-
     const q = query.trim();
+    if (q) {
+      for (const n of nodes) {
+        const label = (n.text || n.label || n.file || n.url || n.appPath || n.boardTarget || '').trim();
+        if (!label) continue;
+        list.push({
+          id: `node-${n.id}`,
+          group: 'On This Board',
+          label: searchExcerpt(label, q),
+          hint: n.type,
+          icon: <FileText size={14} />,
+          run: () => {
+            close();
+            jumpToNode(n.id);
+          },
+        });
+      }
+    }
     if (!q) {
       // Empty query: recent other boards first (quick switching), then every command.
       return [
@@ -486,12 +477,11 @@ const CommandPaletteInner: React.FC = () => {
       .map((r) => r.it);
     return [...ranked.slice(0, 20), ...offers];
   }, [
-    open,
     query,
     boards,
     activeBoardId,
     nodes,
-    selectedIds.length,
+    selectedIds,
     minimapOpen,
     zenMode,
     toggleZenMode,
@@ -512,10 +502,10 @@ const CommandPaletteInner: React.FC = () => {
     jumpToNode,
   ]);
 
-  if (!open) return null;
+  const current = Math.max(0, Math.min(items.length - 1, activeIdx));
 
   return (
-    <div className="modal-backdrop" onClick={() => setCommandPaletteOpen(false)}>
+    <ModalBackdrop label="Command palette" onClick={() => setCommandPaletteOpen(false)}>
       <div
         className="palette-card"
         onClick={(e) => e.stopPropagation()}
@@ -526,13 +516,13 @@ const CommandPaletteInner: React.FC = () => {
             setCommandPaletteOpen(false);
           } else if (e.key === 'ArrowDown') {
             e.preventDefault();
-            setActiveIdx((i) => Math.min(items.length - 1, i + 1));
+            setActiveIdx((current + 1) % Math.max(1, items.length));
           } else if (e.key === 'ArrowUp') {
             e.preventDefault();
-            setActiveIdx((i) => Math.max(0, i - 1));
-          } else if (e.key === 'Enter' && e.target === inputRef.current && items[activeIdx]) {
+            setActiveIdx(current > 0 ? current - 1 : Math.max(0, items.length - 1));
+          } else if (e.key === 'Enter' && e.target === inputRef.current && items[current]) {
             e.preventDefault();
-            items[activeIdx].run();
+            items[current].run();
           }
         }}
       >
@@ -540,6 +530,12 @@ const CommandPaletteInner: React.FC = () => {
           <Search size={15} className="muted-icon" />
           <input
             ref={inputRef}
+            autoFocus
+            role="combobox"
+            aria-label="Search boards, items and commands"
+            aria-controls="palette-options"
+            aria-expanded="true"
+            aria-activedescendant={items[current] ? `palette-option-${current}` : undefined}
             type="text"
             placeholder="Jump to board, item, or command..."
             value={query}
@@ -551,16 +547,21 @@ const CommandPaletteInner: React.FC = () => {
           <kbd className="palette-esc">Esc</kbd>
         </div>
 
-        <div className="palette-list" ref={listRef}>
+        <div className="palette-list" role="listbox" id="palette-options" aria-label="Results">
           {items.length === 0 ? (
             <div className="sidebar-empty">No matches</div>
           ) : (
             items.map((it, idx) => (
               <button
                 key={it.id}
-                className={`palette-row ${idx === activeIdx ? 'active' : ''}`}
-                ref={idx === activeIdx ? (el) => el?.scrollIntoView({ block: 'nearest' }) : undefined}
-                onMouseMove={() => { if (idx !== activeIdx) setActiveIdx(idx); }}
+                role="option"
+                id={`palette-option-${idx}`}
+                aria-selected={idx === current}
+                tabIndex={-1}
+                onMouseDown={e => e.preventDefault()}
+                className={`palette-row ${idx === current ? 'active' : ''}`}
+                ref={idx === current ? (el) => el?.scrollIntoView({ block: 'nearest' }) : undefined}
+                onMouseMove={() => { if (idx !== current) setActiveIdx(idx); }}
                 onClick={it.run}
               >
                 <span className="palette-left">
@@ -576,6 +577,6 @@ const CommandPaletteInner: React.FC = () => {
           )}
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 };

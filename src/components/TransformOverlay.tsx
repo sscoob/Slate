@@ -721,9 +721,9 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = React.memo(({
               const yBar = p1.y + 10;
               return (
                 <g key={`dm-w-${idx}-${bIdx}`}>
-                  <line x1={p1.x} y1={yBar} x2={p2.x} y2={yBar} stroke="#38bdf8" strokeWidth={1.5} />
-                  <line x1={p1.x} y1={yBar - 4} x2={p1.x} y2={yBar + 4} stroke="#38bdf8" strokeWidth={1.5} />
-                  <line x1={p2.x} y1={yBar - 4} x2={p2.x} y2={yBar + 4} stroke="#38bdf8" strokeWidth={1.5} />
+                  <line x1={p1.x} y1={yBar} x2={p2.x} y2={yBar} stroke="var(--accent)" strokeWidth={1.5} />
+                  <line x1={p1.x} y1={yBar - 4} x2={p1.x} y2={yBar + 4} stroke="var(--accent)" strokeWidth={1.5} />
+                  <line x1={p2.x} y1={yBar - 4} x2={p2.x} y2={yBar + 4} stroke="var(--accent)" strokeWidth={1.5} />
                 </g>
               );
             }
@@ -732,9 +732,9 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = React.memo(({
             const xBar = p1.x + 10;
             return (
               <g key={`dm-h-${idx}-${bIdx}`}>
-                <line x1={xBar} y1={p1.y} x2={xBar} y2={p2.y} stroke="#38bdf8" strokeWidth={1.5} />
-                <line x1={xBar - 4} y1={p1.y} x2={xBar + 4} y2={p1.y} stroke="#38bdf8" strokeWidth={1.5} />
-                <line x1={xBar - 4} y1={p2.y} x2={xBar + 4} y2={p2.y} stroke="#38bdf8" strokeWidth={1.5} />
+                <line x1={xBar} y1={p1.y} x2={xBar} y2={p2.y} stroke="var(--accent)" strokeWidth={1.5} />
+                <line x1={xBar - 4} y1={p1.y} x2={xBar + 4} y2={p1.y} stroke="var(--accent)" strokeWidth={1.5} />
+                <line x1={xBar - 4} y1={p2.y} x2={xBar + 4} y2={p2.y} stroke="var(--accent)" strokeWidth={1.5} />
               </g>
             );
           });

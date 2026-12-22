@@ -268,6 +268,8 @@ test('V7: unrestricted max scale for text, cards, and app tiles + group-aware al
   assert.equal(formatCompactKeybind('ctrl+z', false), 'CTRL+Z');
   assert.equal(formatCompactKeybind('v'), 'V');
   assert.equal(formatCompactKeybind('delete'), 'DEL');
+  assert.equal(formatKeybinding('ctrl++z', false), 'Ctrl+Z');
+  assert.equal(formatKeybinding('++'), 'Unbound');
 
   const fan = computeFanOutPositions(4, { x: 500, y: 500 }, 200, 100, 20);
   assert.equal(fan.length, 4);
@@ -287,6 +289,14 @@ test('V9: viewport culling, in-board find, arrow bend/flip, and section fit-to-c
   const culled = filterVisibleBoardItems([nVis, nFar, nSelFar], [edgeSpan, edgeFar], [], nodeMap, viewBox, new Set(['n3']));
   assert.deepEqual(culled.nodes.map((n) => n.id), ['n1', 'n3']);
   assert.deepEqual(culled.edges.map((e) => e.id), ['e1', 'e2']); // e1 has n1 visible, e2 has selected n3 visible
+
+  // Both endpoints are offscreen. Cached and uncached curves must cross the same view.
+  const geom = computeEdgeGeometry(edgeSpan, nodeMap)!;
+  const middle = { x: geom.mid.x - 20, y: geom.mid.y - 20, width: 40, height: 40 };
+  const cached = new Map([[edgeSpan.id, geom]]);
+  assert.deepEqual(filterVisibleBoardItems([], [edgeSpan], [], new Map(), middle, new Set(), cached).edges, [edgeSpan]);
+  assert.deepEqual(filterVisibleBoardItems([], [edgeSpan], [], nodeMap, middle, new Set()).edges, [edgeSpan]);
+  assert.deepEqual(filterVisibleBoardItems([], [edgeSpan], [], nodeMap, middle, new Set(), new Map([['e1', null]])).edges, []);
 
   // In-board find matches both nodes and edge labels
   const hits = findInBoardItems([nVis, nFar], [edgeSpan], nodeMap, 'alpha');

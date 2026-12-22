@@ -8,6 +8,9 @@ import {
   computeQuickFlowTarget,
   computeSectionFitBounds,
   distributeNodes,
+  findInBoardItems,
+  getNodeCenter,
+  type InBoardMatch,
   flipSelectionItems,
   getNextCycleSelectionId,
   matchNodesSize,
@@ -139,7 +142,8 @@ interface SlateState {
   refreshBoardsFromDisk: () => Promise<void>;
   reloadActiveBoardFromDisk: () => Promise<void>;
   reloadSettingsFromDisk: () => Promise<void>;
-  selectBoard: (boardId: string) => Promise<void>;
+  selectBoard: (boardId: string, searchQuery?: string) => Promise<void>;
+  jumpToMatch: (hit: InBoardMatch) => void;
   captureBoardTarget: () => () => boolean;
   createNewBoard: (name?: string) => Promise<void>;
   /** Jump back to the board that was open before this one (toggle between two boards). */
@@ -263,6 +267,8 @@ const MAX_HISTORY = 50;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let settingsTimer: ReturnType<typeof setTimeout> | null = null;
 let settingsDirty = false;
+let settingsWrite: Promise<void> | null = null;
+let settingsReload = 0;
 let penColorMemory: string | null = null;
 let lastPush: { snap: Snapshot; future: Snapshot[] } | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -306,7 +312,7 @@ function serializeBoard(
     slate: {
       ...state.boardDocument.slate,
       strokes: state.strokes,
-      viewport: state.viewport,
+      viewport: { ...state.boardDocument.slate?.viewport, ...state.viewport },
     },
   };
   return JSON.stringify(doc, null, 2);
@@ -336,15 +342,18 @@ function parseBoard(raw: string): {
   const { nodes = [], edges = [], slate, ...documentFields } = parsed;
   const { strokes = [], viewport, ...slateFields } = slate ?? {};
   return {
-    boardDocument: { ...documentFields, slate: slateFields },
+    boardDocument: { ...documentFields, slate: {
+      ...slateFields,
+      ...(viewport && typeof viewport === 'object' && !Array.isArray(viewport) ? { viewport } : {}),
+    } },
     nodes: nodes.map(normalizeNode),
     edges,
     strokes: strokes.map(normalizeStroke),
-    viewport:
-      viewport && Number.isFinite(viewport.x) && Number.isFinite(viewport.y) &&
-      Number.isFinite(viewport.scale) && viewport.scale > 0
-        ? viewport
-        : { x: 0, y: 0, scale: 1 },
+    viewport: {
+      x: Number.isFinite(viewport?.x) ? viewport!.x : 0,
+      y: Number.isFinite(viewport?.y) ? viewport!.y : 0,
+      scale: viewport && Number.isFinite(viewport.scale) && viewport.scale > 0 ? viewport.scale : 1,
+    },
   };
 }
 
@@ -385,7 +394,23 @@ function applyThemeVars(settings: SlateSettings) {
   root.style.setProperty('--accent', settings.accentColor);
   root.style.setProperty('--bg', settings.canvasBg);
   root.style.setProperty('--ui-scale', String(clampUiScale(settings.uiScale)));
+  root.setAttribute('data-ui-theme', settings.uiTheme === 'light' ? 'light' : 'dark');
   root.setAttribute('data-reduced-motion', settings.reducedMotion ? 'true' : 'false');
+}
+
+// Find and canvas highlights share the same scan. Never retain a closed board.
+const noMatches: InBoardMatch[] = [];
+let searchCache: { nodes: CanvasNode[]; edges: CanvasEdge[]; query: string; hits: InBoardMatch[] } | null = null;
+export function selectFindMatches({ nodes, edges, findOpen, findQuery }: SlateState) {
+  if (!findOpen || !findQuery.trim()) {
+    searchCache = null;
+    return noMatches;
+  }
+  if (searchCache?.nodes !== nodes || searchCache.edges !== edges || searchCache.query !== findQuery) {
+    const hits = findInBoardItems(nodes, edges, new Map(nodes.map(n => [n.id, n])), findQuery);
+    searchCache = { nodes, edges, query: findQuery, hits };
+  }
+  return searchCache.hits;
 }
 
 export const useSlateStore = create<SlateState>((set, get) => {
@@ -459,6 +484,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
       findOpen: false,
       findQuery: '',
       findMatchIndex: -1,
+      pulseNodeId: null,
       brokenPaths: new Set<string>(),
       pendingExternalReload: false,
       saveStatus: 'saved',
@@ -617,10 +643,11 @@ export const useSlateStore = create<SlateState>((set, get) => {
 
     async reloadSettingsFromDisk() {
       // A local change is still waiting to be written: it is newer than the file.
-      if (settingsDirty) return;
+      if (settingsDirty || settingsWrite) return;
+      const request = ++settingsReload;
       try {
         const raw = await ipc.loadSettings();
-        if (settingsDirty) return;
+        if (request !== settingsReload || settingsDirty || settingsWrite) return;
         const settings = mergeSettings(raw);
         applyThemeVars(settings);
         set({ settings });
@@ -629,9 +656,16 @@ export const useSlateStore = create<SlateState>((set, get) => {
       }
     },
 
-    async selectBoard(boardId: string) {
+    async selectBoard(boardId: string, searchQuery?: string) {
       const request = ++boardSelection;
-      if (get().activeBoardId === boardId) return;
+      const revealHit = () => {
+        if (!searchQuery || boardId.toLowerCase().includes(searchQuery.toLowerCase())) return;
+        const { nodes, edges } = get();
+        const [hit] = findInBoardItems(nodes, edges, new Map(nodes.map(n => [n.id, n])), searchQuery);
+        if (hit) get().jumpToMatch(hit);
+        else get().showToast('Match no longer on this board');
+      };
+      if (get().activeBoardId === boardId) return revealHit();
       try {
         const raw = await ipc.loadBoard(boardId);
         const data = parseBoard(raw);
@@ -643,6 +677,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
         if (get().settings.lastBoardId !== boardId) {
           get().updateSettings({ lastBoardId: boardId });
         }
+        revealHit();
         void get().checkBoardPaths();
       } catch (err) {
         if (request === boardSelection) get().showToast(`Could not open board: ${String(err)}`);
@@ -651,7 +686,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
 
     async selectPreviousBoard() {
       const target = previousBoardId;
-      if (!target || !get().boards.some((b) => b.id === target)) {
+      if (!target || target === get().activeBoardId || !get().boards.some((b) => b.id === target)) {
         get().showToast('No previous board yet');
         return;
       }
@@ -756,6 +791,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
         const targetMeta = get().boards.find((b) => b.id === boardId);
         if (get().activeBoardId === boardId && !await get().flushSaveNow()) return;
         await ipc.deleteBoard(boardId);
+        if (previousBoardId === boardId) previousBoardId = null;
         const deletedActiveBoard = get().activeBoardId === boardId;
         if (deletedActiveBoard) showBoard(null, parseBoard('{}'));
         const selection = boardSelection;
@@ -876,6 +912,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
       applyThemeVars(next);
       set({ settings: next });
       // Sliders fire many changes per second; write the file once they settle.
+      settingsReload++;
       settingsDirty = true;
       if (settingsTimer) clearTimeout(settingsTimer);
       settingsTimer = setTimeout(() => void get().flushSettingsNow(), 250);
@@ -884,14 +921,17 @@ export const useSlateStore = create<SlateState>((set, get) => {
     async flushSettingsNow() {
       if (settingsTimer) clearTimeout(settingsTimer);
       settingsTimer = null;
+      // A close-time flush must wait for the in-flight write and any newer edits.
+      while (settingsWrite) await settingsWrite;
       if (!settingsDirty) return;
       settingsDirty = false;
-      try {
-        await ipc.saveSettings(JSON.stringify(get().settings, null, 2));
-      } catch (err) {
-        settingsDirty = true;
-        get().showToast(`Settings save failed: ${String(err)}`);
-      }
+      settingsWrite = ipc.saveSettings(JSON.stringify(get().settings, null, 2))
+        .catch((err) => {
+          settingsDirty = true;
+          get().showToast(`Settings save failed: ${String(err)}`);
+        })
+        .finally(() => { settingsWrite = null; });
+      await settingsWrite;
     },
 
     recordRecentColor(color: string) {
@@ -1120,16 +1160,17 @@ export const useSlateStore = create<SlateState>((set, get) => {
     jumpToNode: (nodeId) => {
       const node = get().nodes.find((n) => n.id === nodeId);
       if (!node) return;
-      const targetScale = Math.max(0.8, Math.min(1.5, get().viewport.scale));
-      const cx = node.x + node.width / 2;
-      const cy = node.y + node.height / 2;
-      set({ selectedIds: [node.id], pulseNodeId: node.id });
-      if (pulseTimer) clearTimeout(pulseTimer);
-      pulseTimer = setTimeout(() => set({ pulseNodeId: null }), 1200);
+      get().jumpToMatch({ id: nodeId, kind: 'node', center: getNodeCenter(node), label: '' });
+    },
+
+    jumpToMatch: ({ id, kind, center }) => {
+      const scale = Math.max(0.75, Math.min(1.5, get().viewport.scale));
+      get().setSelectedIds([id]);
+      if (kind === 'node') get().pulseNode(id);
       get().animateViewportTo({
-        scale: targetScale,
-        x: Math.round(window.innerWidth / 2 - cx * targetScale),
-        y: Math.round(window.innerHeight / 2 - cy * targetScale),
+        scale,
+        x: Math.round(window.innerWidth / 2 - center.x * scale),
+        y: Math.round(window.innerHeight / 2 - center.y * scale),
       });
     },
 

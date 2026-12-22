@@ -375,6 +375,51 @@ test('erasing several strokes in one drag is a single undo step', () => {
   assert.equal(useSlateStore.getState().strokes.length, 3);
 });
 
+test('settings writes serialize and a delayed reload cannot roll back completed edits', async (t) => {
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    documentElement: { style: { setProperty() {} }, setAttribute() {} },
+  } });
+  t.after(() => Reflect.deleteProperty(globalThis, 'document'));
+  const read = deferred<string>();
+  const first = deferred<void>();
+  const writes: number[] = [];
+  ipc.loadSettings = () => read.promise;
+  ipc.saveSettings = async raw => {
+    writes.push(JSON.parse(raw).uiScale);
+    if (writes.length === 1) await first.promise;
+  };
+  const store = useSlateStore.getState();
+  const reload = store.reloadSettingsFromDisk();
+  store.updateSettings({ uiScale: 1.2 });
+  const saving = store.flushSettingsNow();
+  store.updateSettings({ uiScale: 1.4 });
+  const next = store.flushSettingsNow();
+  assert.deepEqual(writes, [1.2]);
+  first.resolve();
+  await Promise.all([saving, next]);
+  read.resolve('{"uiScale":1,"reducedMotion":true}');
+  await reload;
+  assert.deepEqual(writes, [1.2, 1.4]);
+  assert.equal(useSlateStore.getState().settings.uiScale, 1.4);
+});
+
+test('search opens the matching connector and preserves viewport extensions on navigation', async t => {
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { innerWidth: 1280, innerHeight: 800 } });
+  t.after(() => Reflect.deleteProperty(globalThis, 'window'));
+  const store = useSlateStore.getState();
+  useSlateStore.setState({ settings: { ...store.settings, reducedMotion: true, lastBoardId: 'B' } });
+  ipc.loadBoard = async () => JSON.stringify({
+    edges: [{ id: 'edge', label: 'Needle', fromPoint: [100, 100], toPoint: [300, 100] }],
+    slate: { viewport: { scale: 1, extension: 123 } },
+  });
+  let saved = '';
+  ipc.saveBoard = async (_, raw) => { saved = raw; };
+  await store.selectBoard('B', 'needle');
+  assert.deepEqual(useSlateStore.getState().selectedIds, ['edge']);
+  await store.flushSaveNow();
+  assert.deepEqual(JSON.parse(saved).slate.viewport, { x: 440, y: 300, scale: 1, extension: 123 });
+});
+
 test('settings changes are written once after a burst, and a pending write blocks stale reloads', async (t) => {
   Object.defineProperty(globalThis, 'document', { configurable: true, value: {
     documentElement: { style: { setProperty() {} }, setAttribute() {} },

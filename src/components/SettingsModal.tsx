@@ -1,3 +1,4 @@
+import { ModalBackdrop } from './ModalBackdrop';
 import { isMacOS } from '../platform.ts';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -220,8 +221,7 @@ export const SettingsModal: React.FC = () => {
   })).filter((g) => g.items.length > 0);
 
   return (
-    <div
-      className="modal-backdrop"
+    <ModalBackdrop label="Settings"
       onClick={() => {
         setCapturing(null);
         setSettingsOpen(false);
@@ -237,6 +237,8 @@ export const SettingsModal: React.FC = () => {
           <div className="settings-search-wrap">
             <Search size={13} className="muted-icon" />
             <input
+              autoFocus
+              aria-label="Filter settings or shortcuts"
               type="text"
               placeholder="Filter settings or shortcuts..."
               value={query}
@@ -631,6 +633,23 @@ export const SettingsModal: React.FC = () => {
 
                 <section className="settings-section">
                   <div className="settings-section-title">Theme &amp; Defaults</div>
+                  {matches('interface theme light dark appearance') && (
+                    <div className="setting-row">
+                      <div className="setting-meta">
+                        <span>Interface</span>
+                        <small>Canvas and drawing colors stay the same.</small>
+                      </div>
+                      <div className="modal-tabs">
+                        {(['dark', 'light'] as const).map(theme => (
+                          <button key={theme} aria-pressed={(settings.uiTheme ?? 'dark') === theme}
+                            className={(settings.uiTheme ?? 'dark') === theme ? 'active' : ''}
+                            onClick={() => updateSettings({ uiTheme: theme })}>
+                            {theme === 'dark' ? 'Dark' : 'Light'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   {matches('accent color') && (
                     <div className="setting-row">
                       <span>Accent color</span>
@@ -639,6 +658,8 @@ export const SettingsModal: React.FC = () => {
                           <button
                             key={c}
                             className={`swatch ${settings.accentColor === c ? 'selected' : ''}`}
+                            aria-label={`Accent ${c}`}
+                            aria-pressed={settings.accentColor === c}
                             style={{ background: c }}
                             onClick={() => updateSettings({ accentColor: c })}
                           />
@@ -755,6 +776,6 @@ export const SettingsModal: React.FC = () => {
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 };

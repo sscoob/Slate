@@ -322,6 +322,7 @@ export interface SlateSettings {
   defaultConnectorStyle: EdgeLineStyle;
   accentColor: string;
   canvasBg: string;
+  uiTheme?: 'dark' | 'light';
   uiScale: number;
   reducedMotion: boolean;
   showToolbarKeybinds: boolean;

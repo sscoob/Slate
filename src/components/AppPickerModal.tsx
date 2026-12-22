@@ -1,5 +1,6 @@
+import { ModalBackdrop } from './ModalBackdrop';
 import { isMacOS } from '../platform.ts';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AppWindow, FolderOpen, Search, X } from 'lucide-react';
 import { spawnAppNodeAt } from '../insertActions';
 import { ipc } from '../ipc';
@@ -20,13 +21,11 @@ const AppPickerModalInner: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
-  const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setQuery('');
     setActiveIdx(0);
-    const focusTimer = setTimeout(() => inputRef.current?.focus(), 20);
     setLoading(true);
     ipc
       .listInstalledApps()
@@ -39,7 +38,6 @@ const AppPickerModalInner: React.FC = () => {
       });
     return () => {
       cancelled = true;
-      clearTimeout(focusTimer);
     };
   }, []);
 
@@ -78,7 +76,7 @@ const AppPickerModalInner: React.FC = () => {
   };
 
   return (
-    <div className="modal-backdrop" onClick={() => setAppPickerOpen(false)}>
+    <ModalBackdrop label="Choose an app" onClick={() => setAppPickerOpen(false)}>
       <div
         className="palette-card app-picker-card"
         onClick={(e) => e.stopPropagation()}
@@ -86,9 +84,10 @@ const AppPickerModalInner: React.FC = () => {
         <div className="palette-input-row">
           <Search size={15} className="muted-icon" />
           <input
-            ref={inputRef}
+            autoFocus
+            aria-label="Search installed apps"
             type="text"
-            placeholder={isMacOS() ? 'Search Applications...' : 'Search installed Windows apps (VS Code, Obsidian, Brave...)'}
+            placeholder="Search installed apps…"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -120,6 +119,7 @@ const AppPickerModalInner: React.FC = () => {
           </button>
           <button
             className="icon-btn sm"
+            aria-label="Close app picker"
             onClick={() => setAppPickerOpen(false)}
           >
             <X size={14} />
@@ -152,6 +152,6 @@ const AppPickerModalInner: React.FC = () => {
           )}
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 };

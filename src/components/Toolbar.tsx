@@ -395,7 +395,11 @@ export const Toolbar: React.FC = () => {
   const showToast = useSlateStore((s) => s.showToast);
 
   const kb = settings.keybindings;
-  const showKbd = settings.showToolbarKeybinds !== false;
+  const [windowWidth, setWindowWidth] = useState(window.innerWidth);
+  // Leave room for the board pill or sidebar. Full bindings remain in tooltips.
+  const room = windowWidth / (settings.uiScale || 1) - (sidebarOpen ? 288 : 214) - 28;
+  const compact = room < 950;
+  const showKbd = settings.showToolbarKeybinds !== false && !compact;
   const hasEyeDropper =
     typeof window !== 'undefined' &&
     typeof (window as unknown as { EyeDropper?: new () => { open: () => Promise<{ sRGBHex: string }> } }).EyeDropper === 'function';
@@ -470,11 +474,12 @@ export const Toolbar: React.FC = () => {
     measure();
     window.addEventListener('resize', measure);
     return () => window.removeEventListener('resize', measure);
-  }, [tool, showKbd, settings.uiScale, kb, toolbarMaxW]);
+  }, [tool, showKbd, compact, settings.uiScale, kb, toolbarMaxW]);
 
   // Prevent Top-Left Board Pill from colliding with Top-Center Toolbar at high UI Scale or narrow widths
   useLayoutEffect(() => {
     const computeNudge = () => {
+      setWindowWidth(window.innerWidth);
       const scale = settings.uiScale || 1;
       if (sidebarOpen || window.innerWidth <= 640) {
         if (toolbarNudgeRef.current !== 0) {
@@ -525,8 +530,10 @@ export const Toolbar: React.FC = () => {
   const handleInsertFiles = () => insertFilesAt();
   const handleInsertFolder = () => insertFolderAt();
 
-  const selectedNodes = nodes.filter((n) => selectedSet.has(n.id));
-  const selectedStrokes = strokes.filter((st) => selectedSet.has(st.id) && !st.locked);
+  const selectedNodes = useMemo(() => selectedSet.size
+    ? nodes.filter(n => selectedSet.has(n.id)) : [], [nodes, selectedSet]);
+  const selectedStrokes = useMemo(() => selectedSet.size
+    ? strokes.filter(st => selectedSet.has(st.id) && !st.locked) : [], [strokes, selectedSet]);
   const unlockedSelectedNodes = selectedNodes.filter((n) => !n.locked);
   const selectedTextTargets = editingNodeId
     ? nodes.filter((n) => n.id === editingNodeId)
@@ -537,10 +544,10 @@ export const Toolbar: React.FC = () => {
 
   const primaryNode =
     editingNodeId
-      ? nodes.find((n) => n.id === editingNodeId)
+      ? selectedTextTargets[0]
       : selectedTextTargets[0] ||
         selectedShapeTargets[0] ||
-        (selectedIds.length === 1 ? nodes.find((n) => n.id === selectedIds[0]) : undefined);
+        (selectedIds.length === 1 ? selectedNodes[0] : undefined);
   const primaryEdge =
     selectedIds.length === 1 ? edges.find((e) => e.id === selectedIds[0]) : undefined;
 
@@ -548,10 +555,11 @@ export const Toolbar: React.FC = () => {
   const showTextBar = selectedTextTargets.length > 0;
   const showShapeBar = selectedShapeTargets.length > 0 && !editingNodeId;
   const showArrowBar = Boolean(primaryEdge) || tool === 'arrow';
-  const anySelectedLocked =
-    selectedNodes.some((n) => n.locked) ||
-    edges.some((e) => selectedSet.has(e.id) && e.locked) ||
-    strokes.some((st) => selectedSet.has(st.id) && st.locked);
+  const anySelectedLocked = useMemo(() => selectedSet.size > 0 && (
+    selectedNodes.some(n => n.locked) ||
+    edges.some(e => selectedSet.has(e.id) && e.locked) ||
+    strokes.some(st => selectedSet.has(st.id) && st.locked)
+  ), [selectedSet, selectedNodes, edges, strokes]);
   const showAlignBar = unlockedSelectedNodes.length >= 2 && !editingNodeId;
   const showUnlockBar = anySelectedLocked && !editingNodeId;
   const showImageBar = Boolean(
@@ -657,7 +665,8 @@ export const Toolbar: React.FC = () => {
         }}
       >
         <div
-          className={`floating-bar main-toolbar ${showKbd ? 'with-kbds' : ''}`}
+          role="group" aria-label="Drawing tools and actions"
+          className={`floating-bar main-toolbar ${showKbd ? 'with-kbds' : ''} ${compact ? 'compact' : ''}`}
           style={toolbarMaxW !== null ? { maxWidth: toolbarMaxW } : undefined}
         >
           <div className="tool-group" ref={toolGroupRef}>
@@ -676,6 +685,7 @@ export const Toolbar: React.FC = () => {
               ref={(el) => {
                 toolBtnRefs.current.select = el;
               }}
+              aria-pressed={tool === 'select'}
               className={`icon-btn tool-btn ${tool === 'select' ? 'active' : ''}`}
               title={`Select / Pan (${formatKeybinding(kb.toolSelect)})`}
               onClick={() => {
@@ -692,6 +702,7 @@ export const Toolbar: React.FC = () => {
                 ref={(el) => {
                   toolBtnRefs.current.shapes = el;
                 }}
+                aria-pressed={tool === 'shapes'}
                 className={`icon-btn tool-btn ${tool === 'shapes' ? 'active' : ''} ${tool === 'shapes' && toolLocked ? 'tool-locked' : ''}`}
                 title={`Shapes (${formatKeybinding(kb.toolShapes)}) — double-click to keep active`}
                 onClick={() => {
@@ -733,6 +744,7 @@ export const Toolbar: React.FC = () => {
               ref={(el) => {
                 toolBtnRefs.current.pen = el;
               }}
+              aria-pressed={tool === 'pen'}
               className={`icon-btn tool-btn ${tool === 'pen' ? 'active' : ''}`}
               title={`Pen (${formatKeybinding(kb.toolPen)})`}
               onClick={() => {
@@ -748,6 +760,7 @@ export const Toolbar: React.FC = () => {
               ref={(el) => {
                 toolBtnRefs.current.highlighter = el;
               }}
+              aria-pressed={tool === 'highlighter'}
               className={`icon-btn tool-btn ${tool === 'highlighter' ? 'active' : ''}`}
               title={`Highlighter (${formatKeybinding(kb.toolHighlighter)})`}
               onClick={() => {
@@ -764,6 +777,7 @@ export const Toolbar: React.FC = () => {
               ref={(el) => {
                 toolBtnRefs.current.eraser = el;
               }}
+              aria-pressed={tool === 'eraser'}
               className={`icon-btn tool-btn ${tool === 'eraser' ? 'active' : ''}`}
               title={`Eraser (${formatKeybinding(kb.toolEraser)})`}
               onClick={() => {
@@ -779,6 +793,7 @@ export const Toolbar: React.FC = () => {
               ref={(el) => {
                 toolBtnRefs.current.text = el;
               }}
+              aria-pressed={tool === 'text'}
               className={`icon-btn tool-btn ${tool === 'text' ? 'active' : ''} ${tool === 'text' && toolLocked ? 'tool-locked' : ''}`}
               title={`Plain Text (${formatKeybinding(kb.toolText)}) — double-click to keep active`}
               onClick={() => {
@@ -798,6 +813,7 @@ export const Toolbar: React.FC = () => {
               ref={(el) => {
                 toolBtnRefs.current.arrow = el;
               }}
+              aria-pressed={tool === 'arrow'}
               className={`icon-btn tool-btn ${tool === 'arrow' ? 'active' : ''} ${tool === 'arrow' && toolLocked ? 'tool-locked' : ''}`}
               title={`Smart Arrow (${formatKeybinding(kb.toolArrow)}) — double-click to keep active`}
               onClick={() => {
@@ -817,6 +833,7 @@ export const Toolbar: React.FC = () => {
               ref={(el) => {
                 toolBtnRefs.current.laser = el;
               }}
+              aria-pressed={tool === 'laser'}
               className={`icon-btn tool-btn ${tool === 'laser' ? 'active' : ''}`}
               title={`Laser Pointer (${formatKeybinding(kb.toolLaser)}) — temporary spotlight trail`}
               onClick={() => {

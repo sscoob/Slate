@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
+import math
 import time
 import uuid
 from pathlib import Path
@@ -29,14 +29,14 @@ def sanitize_board_name(raw: str) -> str:
     trimmed = truncated.strip().strip(".").strip()
     if not trimmed:
         return "Untitled"
-    stem = trimmed.split(".", 1)[0].upper()
-    if stem in WINDOWS_RESERVED_NAMES:
-        return f"{trimmed}_board"
+    stem, dot, suffix = trimmed.partition(".")
+    if stem.rstrip().upper() in WINDOWS_RESERVED_NAMES:
+        return f"{stem}_board{dot}{suffix}"
     return trimmed
 
 
 def _atomic_write_text(dest: Path, payload: str) -> None:
-    tmp = dest.parent / f".{dest.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    tmp = dest.parent / f".{os.getpid()}.{uuid.uuid4().hex}.tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(payload)
@@ -69,23 +69,24 @@ def _write_rolling_backup(base: Path, board_id: str, src: Path, min_interval_sec
         return
     backups_dir = base / ".backups"
     backups_dir.mkdir(parents=True, exist_ok=True)
-    safe = sanitize_board_name(board_id)
-    prefix = f"{safe}_"
+    # Use the timestamp in the filename. An old board's mtime isn't the backup time.
+    pattern = re.compile(rf"{re.escape(board_id)}_([0-9]+)\.canvas")
     existing = sorted(
-        [p for p in backups_dir.iterdir() if p.is_file() and p.name.startswith(prefix) and p.name.endswith(".canvas")],
-        key=lambda p: p.stat().st_mtime,
+        (int(match[1]), p) for p in backups_dir.iterdir()
+        if (match := pattern.fullmatch(p.name)) and p.is_file()
     )
-    now = time.time()
-    if existing and (now - existing[-1].stat().st_mtime) < min_interval_sec:
+    now = int(time.time() * 1000)
+    if existing and now - existing[-1][0] < min_interval_sec * 1000:
         return
-    backup_path = backups_dir / f"{safe}_{int(now * 1000)}.canvas"
+    backup_path = backups_dir / f"{board_id}_{now}.canvas"
     try:
-        shutil.copy2(src, backup_path)
+        with backup_path.open("xb") as dest:
+            dest.write(src.read_bytes())
     except OSError:
         return
-    existing.append(backup_path)
+    existing.append((now, backup_path))
     while len(existing) > 3:
-        old = existing.pop(0)
+        _, old = existing.pop(0)
         try:
             old.unlink()
         except OSError:
@@ -116,17 +117,22 @@ def normalize_doc(doc: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(slate.get("strokes"), list):
         slate["strokes"] = []
     vp = slate.get("viewport")
-    if not isinstance(vp, dict) or not isinstance(vp.get("scale"), (int, float)):
-        slate["viewport"] = {"x": 0, "y": 0, "scale": 1}
+    if not isinstance(vp, dict):
+        vp = slate["viewport"] = {}
+    for key, default in (("x", 0), ("y", 0), ("scale", 1)):
+        value = vp.get(key)
+        if (type(value) not in (int, float) or not math.isfinite(value)
+                or (key == "scale" and value <= 0)):
+            vp[key] = default
     return doc
 
 
 def board_path(board_id: str, storage_dir: Path | None = None) -> Path:
     base = get_storage_dir(storage_dir)
-    if "/" in board_id or "\\" in board_id or board_id.strip() in (".", ".."):
+    if (not board_id.strip() or board_id in (".", "..") or any(c in board_id for c in "/\\:\0")
+            or board_id.split(".", 1)[0].rstrip().upper() in WINDOWS_RESERVED_NAMES):
         raise ValueError(f"Invalid board name: {board_id}")
-    safe = sanitize_board_name(board_id)
-    return base / f"{safe}.canvas"
+    return base / f"{board_id}.canvas"
 
 
 def list_boards(storage_dir: Path | None = None) -> list[dict[str, Any]]:
@@ -149,15 +155,23 @@ def list_boards(storage_dir: Path | None = None) -> list[dict[str, Any]]:
 
 
 def create_board(name: str, storage_dir: Path | None = None) -> dict[str, Any]:
+    return _create_unique(sanitize_board_name(name), empty_board_doc(), storage_dir)
+
+
+def _create_unique(stem: str, doc: dict[str, Any], storage_dir: Path | None) -> dict[str, Any]:
     base = get_storage_dir(storage_dir)
-    stem = sanitize_board_name(name)
     candidate = stem
     idx = 2
-    while (base / f"{candidate}.canvas").exists():
-        candidate = f"{stem} {idx}"
-        idx += 1
-    path = base / f"{candidate}.canvas"
-    save_board(candidate, empty_board_doc(), base)
+    payload = json.dumps(doc, indent=2, ensure_ascii=False)
+    while True:
+        path = board_path(candidate, base)
+        try:
+            with path.open("x", encoding="utf-8") as dest:
+                dest.write(payload)
+            break
+        except FileExistsError:
+            candidate = f"{stem} {idx}"
+            idx += 1
     return {
         "id": candidate,
         "name": candidate,
@@ -214,10 +228,8 @@ def rename_board(old_id: str, new_name: str, storage_dir: Path | None = None) ->
 
 def duplicate_board(source_id: str, new_name: str | None = None, storage_dir: Path | None = None) -> dict[str, Any]:
     doc = load_board(source_id, storage_dir)
-    target_name = new_name or f"{source_id} Copy"
-    created = create_board(target_name, storage_dir)
-    save_board(created["id"], doc, storage_dir)
-    return created
+    target_name = sanitize_board_name(new_name) if new_name else f"{source_id} Copy"
+    return _create_unique(target_name, doc, storage_dir)
 
 
 def delete_board(board_id: str, storage_dir: Path | None = None) -> dict[str, Any]:
@@ -227,9 +239,7 @@ def delete_board(board_id: str, storage_dir: Path | None = None) -> dict[str, An
         raise FileNotFoundError(f"Board '{board_id}' does not exist")
     trash_dir = base / ".trash"
     trash_dir.mkdir(parents=True, exist_ok=True)
-    trash_path = trash_dir / f"{sanitize_board_name(board_id)}.canvas"
-    if trash_path.exists():
-        trash_path.unlink()
+    trash_path = trash_dir / p.name
     os.replace(p, trash_path)
     return {"deleted": board_id, "trashedPath": str(trash_path)}
 
@@ -249,7 +259,9 @@ def search_boards(query: str, storage_dir: Path | None = None) -> list[dict[str,
             continue
         matched = False
         for node in doc.get("nodes", []):
-            for field in ("text", "file", "url", "label", "boardTarget"):
+            if not isinstance(node, dict):
+                continue
+            for field in ("text", "file", "url", "label", "boardTarget", "appPath"):
                 val = node.get(field)
                 if isinstance(val, str) and q in val.lower():
                     hits.append(
@@ -266,6 +278,8 @@ def search_boards(query: str, storage_dir: Path | None = None) -> list[dict[str,
                 break
         if not matched:
             for edge in doc.get("edges", []):
+                if not isinstance(edge, dict):
+                    continue
                 lbl = edge.get("label")
                 if isinstance(lbl, str) and q in lbl.lower():
                     hits.append(

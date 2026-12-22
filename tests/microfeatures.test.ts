@@ -6,6 +6,7 @@ import {
   fitImageSize,
   formatRelativeTime,
   fuzzyScore,
+  searchExcerpt,
   localToWorld,
   normalizeNode,
   normalizeStroke,
@@ -16,6 +17,12 @@ import type { CanvasEdge, CanvasNode } from '../src/types.ts';
 
 const img = (patch: Partial<CanvasNode> = {}): CanvasNode => ({
   id: 'img', type: 'image', x: 100, y: 50, width: 400, height: 200, ...patch,
+});
+
+test('palette previews matches beyond the first line and 64 characters', () => {
+  const snippet = searchExcerpt('intro '.repeat(60) + '\nLaunch plan', 'launch');
+  assert.match(snippet, /^….+Launch plan$/);
+  assert.ok(fuzzyScore(snippet, 'launch') >= 0);
 });
 
 test('cropping shrinks the frame to the kept area instead of stretching it', () => {

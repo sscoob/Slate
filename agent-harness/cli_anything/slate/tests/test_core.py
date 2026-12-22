@@ -14,6 +14,43 @@ from cli_anything.slate.core import ops as ops_mod
 from cli_anything.slate.core.session import SessionManager
 
 
+def test_long_board_ids_survive_collisions_and_trash(tmp_path: Path) -> None:
+    name = "A..B" * 20
+    assert board_mod.sanitize_board_name("CON.txt") == "CON_board.txt"
+    board_mod.create_board(name, tmp_path)
+    board_mod.save_board(name, {"custom": True}, tmp_path)
+    second = board_mod.create_board(name, tmp_path)
+    copy = board_mod.duplicate_board(name, storage_dir=tmp_path)
+    assert board_mod.load_board(copy["id"], tmp_path)["custom"]
+    assert "custom" not in board_mod.load_board(second["id"], tmp_path)
+    board_mod.delete_board(second["id"], tmp_path)
+    assert board_mod.load_board(name, tmp_path)["custom"]
+    with pytest.raises(ValueError):
+        board_mod.board_path("../outside", tmp_path)
+
+
+def test_backup_rotation_only_touches_exact_board(tmp_path: Path) -> None:
+    board_mod.create_board("A", tmp_path)
+    backups = tmp_path / ".backups"
+    backups.mkdir()
+    for name in ["A_long_1", "A_2", "A_3", "A_4"]:
+        (backups / f"{name}.canvas").write_text("{}")
+    board_mod.save_board("A", {}, tmp_path)
+    assert (backups / "A_long_1.canvas").exists()
+    assert not (backups / "A_2.canvas").exists()
+    assert len(list(backups.iterdir())) == 4
+
+
+def test_partial_viewport_keeps_extensions_and_search_skips_bad_entries(tmp_path: Path) -> None:
+    doc = {"slate": {"viewport": {"scale": 0, "x": 7, "extra": 42}},
+           "nodes": [None, {"id": "app", "appPath": "hidden.exe"}]}
+    board_mod.save_board("Apps", doc, tmp_path)
+    assert board_mod.load_board("Apps", tmp_path)["slate"]["viewport"] == {
+        "x": 7, "y": 0, "scale": 1, "extra": 42,
+    }
+    assert board_mod.search_boards("hidden", tmp_path)[0]["nodeId"] == "app"
+
+
 def test_board_crud_search_and_settings(tmp_path: Path) -> None:
     assert board_mod.sanitize_board_name("a/b:c*d") == "a-b-c-d"
     assert board_mod.sanitize_board_name("  ... ") == "Untitled"

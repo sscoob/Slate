@@ -1,3 +1,4 @@
+import { ModalBackdrop } from './ModalBackdrop';
 import { formatPlatformHint } from '../platform.ts';
 import React from 'react';
 import { X } from 'lucide-react';
@@ -79,14 +80,14 @@ export const ShortcutsModal: React.FC = () => {
   if (!open) return null;
 
   return (
-    <div className="modal-backdrop" onClick={() => setShortcutsOpen(false)}>
+    <ModalBackdrop label="Keyboard shortcuts" onClick={() => setShortcutsOpen(false)}>
       <div
         className="modal-card shortcuts-modal"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
           <span className="sidebar-brand">Keyboard Shortcuts</span>
-          <button className="icon-btn" onClick={() => setShortcutsOpen(false)}>
+          <button autoFocus aria-label="Close shortcuts" className="icon-btn" onClick={() => setShortcutsOpen(false)}>
             <X size={15} />
           </button>
         </div>
@@ -109,6 +110,6 @@ export const ShortcutsModal: React.FC = () => {
           ))}
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 };

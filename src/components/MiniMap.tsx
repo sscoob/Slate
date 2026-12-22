@@ -1,5 +1,5 @@
 import { effectiveMouseButton } from '../platform';
-import React, { useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { computeBoundsForItems, getStrokeWorldPoints } from '../geometry';
 import { useSlateStore } from '../store';
 
@@ -25,10 +25,17 @@ const MiniMapInner: React.FC = () => {
     [nodes, edges, strokes],
   );
 
+  const [size, setSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  useEffect(() => {
+    const resize = () => setSize({ width: window.innerWidth, height: window.innerHeight });
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+
   const vpWorldX = -viewport.x / viewport.scale;
   const vpWorldY = -viewport.y / viewport.scale;
-  const vpWorldW = window.innerWidth / viewport.scale;
-  const vpWorldH = window.innerHeight / viewport.scale;
+  const vpWorldW = size.width / viewport.scale;
+  const vpWorldH = size.height / viewport.scale;
 
   const minX = Math.min(contentBounds ? contentBounds.x - 160 : -400, vpWorldX - 80);
   const minY = Math.min(contentBounds ? contentBounds.y - 160 : -300, vpWorldY - 80);
@@ -154,7 +161,7 @@ const MiniMapInner: React.FC = () => {
           y={toMapY(vpWorldY)}
           width={Math.max(10, vpWorldW * mapScale)}
           height={Math.max(8, vpWorldH * mapScale)}
-          fill="rgba(56, 189, 248, 0.12)"
+          fill="var(--accent-bg)"
           stroke="var(--accent)"
           strokeWidth={1.3}
           rx={2}

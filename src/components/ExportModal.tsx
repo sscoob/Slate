@@ -1,3 +1,4 @@
+import { ModalBackdrop } from './ModalBackdrop';
 import React, { useState } from 'react';
 import Konva from 'konva';
 import { Download, X } from 'lucide-react';
@@ -98,12 +99,12 @@ export const ExportModal: React.FC = () => {
   };
 
   return (
-    <div className="modal-backdrop" onClick={() => setExportModalOpen(false)}>
+    <ModalBackdrop label="Export board" onClick={() => setExportModalOpen(false)}>
       <div
         className="modal-card"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) {
+          if (!busy && !e.nativeEvent.isComposing && e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) {
             e.preventDefault();
             void handleExport();
           }
@@ -111,7 +112,7 @@ export const ExportModal: React.FC = () => {
       >
         <div className="modal-header">
           <span className="sidebar-brand">Export Board</span>
-          <button className="icon-btn" onClick={() => setExportModalOpen(false)}>
+          <button aria-label="Close export" className="icon-btn" onClick={() => setExportModalOpen(false)}>
             <X size={15} />
           </button>
         </div>
@@ -171,6 +172,6 @@ export const ExportModal: React.FC = () => {
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 };

@@ -1,3 +1,4 @@
+import { ModalBackdrop } from './ModalBackdrop';
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
 import { makeId, useSlateStore } from '../store';
@@ -68,7 +69,7 @@ export const LinkModal: React.FC = () => {
   };
 
   return (
-    <div className="modal-backdrop" onClick={() => setLinkModalOpen(false)}>
+    <ModalBackdrop label="Add a link" onClick={() => setLinkModalOpen(false)}>
       <form
         className="modal-card"
         onClick={(e) => e.stopPropagation()}
@@ -93,6 +94,7 @@ export const LinkModal: React.FC = () => {
           </div>
           <button
             type="button"
+            aria-label="Close link dialog"
             className="icon-btn"
             onClick={() => setLinkModalOpen(false)}
           >
@@ -102,8 +104,8 @@ export const LinkModal: React.FC = () => {
 
         {tab === 'web' ? (
           <>
-            <label className="field-label">URL</label>
-            <input
+            <label htmlFor="link-url" className="field-label">URL</label>
+            <input id="link-url"
               type="text"
               inputMode="url"
               required
@@ -112,8 +114,8 @@ export const LinkModal: React.FC = () => {
               onChange={(e) => setUrl(e.target.value)}
               placeholder="https://example.com"
             />
-            <label className="field-label">Title (optional)</label>
-            <input
+            <label htmlFor="link-title" className="field-label">Title (optional)</label>
+            <input id="link-title"
               type="text"
               value={label}
               onChange={(e) => setLabel(e.target.value)}
@@ -124,8 +126,8 @@ export const LinkModal: React.FC = () => {
           <p className="modal-hint">Create another board in the sidebar to link to it.</p>
         ) : (
           <>
-            <label className="field-label">Target Board</label>
-            <select
+            <label htmlFor="link-board" className="field-label">Target Board</label>
+            <select id="link-board"
               value={chosenBoard}
               onChange={(e) => setTargetBoard(e.target.value)}
             >
@@ -135,8 +137,8 @@ export const LinkModal: React.FC = () => {
                 </option>
               ))}
             </select>
-            <label className="field-label">Label (optional)</label>
-            <input
+            <label htmlFor="link-label" className="field-label">Label (optional)</label>
+            <input id="link-label"
               type="text"
               value={label}
               onChange={(e) => setLabel(e.target.value)}
@@ -162,6 +164,6 @@ export const LinkModal: React.FC = () => {
           </button>
         </div>
       </form>
-    </div>
+    </ModalBackdrop>
   );
 };

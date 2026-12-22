@@ -698,9 +698,10 @@ export function formatKeybinding(combo: string, isMac = isMacOS()): string {
   if (combo === 'shift+/') return '?';
   const label = combo
     .split('+')
+    .filter(Boolean)
     .map((p) => (p.length === 1 ? p.toUpperCase() : p[0].toUpperCase() + p.slice(1)))
     .join('+');
-  return formatPlatformHint(label, isMac);
+  return formatPlatformHint(label || 'Unbound', isMac);
 }
 
 export function formatCompactKeybind(combo: string, isMac = isMacOS()): string {
@@ -1198,6 +1199,13 @@ export function selectionPlainText(nodes: CanvasNode[], edges: CanvasEdge[]): st
     if (label) parts.push(label);
   }
   return parts.join('\n');
+}
+
+export function searchExcerpt(label: string, query: string): string {
+  const text = label.replace(/\s+/g, ' ');
+  const hit = text.toLowerCase().indexOf(query.toLowerCase());
+  const start = Math.max(0, hit - 16);
+  return (start ? '…' : '') + text.slice(start, start + Math.max(64, query.length + 16));
 }
 
 /** Lowercase fuzzy score: substring beats word-start initials beats in-order letters; -1 = no match. */
@@ -2158,6 +2166,23 @@ export function computeViewportWorldBox(
   };
 }
 
+// Geometry objects are immutable and replaced when the endpoints change.
+const edgeBoundsCache = new WeakMap<ComputedEdge, RectBox>();
+function edgeBounds(geom: ComputedEdge): RectBox {
+  const cached = edgeBoundsCache.get(geom);
+  if (cached) return cached;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < geom.points.length; i += 2) {
+    minX = Math.min(minX, geom.points[i]);
+    maxX = Math.max(maxX, geom.points[i]);
+    minY = Math.min(minY, geom.points[i + 1]);
+    maxY = Math.max(maxY, geom.points[i + 1]);
+  }
+  const bounds = { x: minX - 12, y: minY - 12, width: maxX - minX + 24, height: maxY - minY + 24 };
+  edgeBoundsCache.set(geom, bounds);
+  return bounds;
+}
+
 export function filterVisibleBoardItems(
   nodes: CanvasNode[],
   edges: CanvasEdge[],
@@ -2165,6 +2190,7 @@ export function filterVisibleBoardItems(
   nodeMap: Map<string, CanvasNode>,
   viewBox: RectBox,
   alwaysVisibleIds: Set<string>,
+  geometries?: ReadonlyMap<string, ComputedEdge | null>,
 ): { nodes: CanvasNode[]; edges: CanvasEdge[]; strokes: Stroke[] } {
   const visibleNodeIds = new Set<string>();
   const visNodes: CanvasNode[] = [];
@@ -2192,26 +2218,8 @@ export function filterVisibleBoardItems(
       visEdges.push(e);
       continue;
     }
-    const geom = computeEdgeGeometry(e, nodeMap);
-    if (!geom) continue;
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (let i = 0; i < geom.points.length; i += 2) {
-      if (geom.points[i] < minX) minX = geom.points[i];
-      if (geom.points[i] > maxX) maxX = geom.points[i];
-      if (geom.points[i + 1] < minY) minY = geom.points[i + 1];
-      if (geom.points[i + 1] > maxY) maxY = geom.points[i + 1];
-    }
-    if (
-      rectsIntersect(
-        { x: minX - 12, y: minY - 12, width: Math.max(24, maxX - minX + 24), height: Math.max(24, maxY - minY + 24) },
-        viewBox,
-      )
-    ) {
-      visEdges.push(e);
-    }
+    const geom = geometries ? geometries.get(e.id) : computeEdgeGeometry(e, nodeMap);
+    if (geom && rectsIntersect(edgeBounds(geom), viewBox)) visEdges.push(e);
   }
 
   return { nodes: visNodes, edges: visEdges, strokes: visStrokes };
@@ -2250,7 +2258,7 @@ export function findInBoardItems(
   }
 
   for (const e of edges) {
-    if (e.label && e.label.toLowerCase().includes(q)) {
+    if (typeof e.label === 'string' && e.label.toLowerCase().includes(q)) {
       const geom = computeEdgeGeometry(e, nodeMap);
       if (geom) {
         matches.push({

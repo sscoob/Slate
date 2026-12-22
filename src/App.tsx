@@ -543,6 +543,7 @@ export const App: React.FC = () => {
           state.setLinkModalOpen(false);
           return;
         }
+        if (isTypingTarget(e.target)) return;
         if (state.findOpen) {
           state.setFindOpen(false);
           return;
@@ -553,33 +554,15 @@ export const App: React.FC = () => {
         }
       }
 
-      if (
-        state.settingsOpen ||
-        state.linkModalOpen ||
-        state.appPickerOpen ||
-        state.shortcutsOpen ||
-        state.exportModalOpen ||
-        state.croppingNodeId
-      ) {
-        return;
-      }
-
+      if (isTypingTarget(e.target) || anyModalOpen()) return;
       const combo = normalizeKeyEvent(e);
-      const { keybindings } = state.settings;
-      if (combo && combo === keybindings.commandPalette &&
-          (!isTypingTarget(e.target) || e.ctrlKey || e.metaKey)) {
+      if (combo && combo === state.settings.keybindings.findInBoard && state.findOpen) {
         e.preventDefault();
-        if (!e.repeat) state.setCommandPaletteOpen(!state.commandPaletteOpen);
+        const field = document.querySelector<HTMLInputElement>('.find-bar:not(.slate-ghost) .find-input');
+        field?.focus();
+        field?.select();
         return;
       }
-      if (state.commandPaletteOpen) return;
-      if (combo && combo === keybindings.findInBoard &&
-          (!isTypingTarget(e.target) || e.ctrlKey || e.metaKey)) {
-        e.preventDefault();
-        state.setFindOpen(true);
-        return;
-      }
-      if (isTypingTarget(e.target)) return;
       if (
         (e.key === 'Tab' || e.key === 'Enter' || e.code === 'Space') &&
         e.target instanceof HTMLElement &&
@@ -761,7 +744,8 @@ export const App: React.FC = () => {
       'slate:menu-action', ({ payload }) => {
         if (disposed) return;
         const active = document.activeElement;
-        if (isTypingTarget(active) && payload !== 'openSettings') {
+        if (isTypingTarget(active)) {
+          if (payload === 'openSettings') return;
           if (payload === 'selectAll' &&
               (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement)) active.select();
           else document.execCommand(payload);

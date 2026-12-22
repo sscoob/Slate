@@ -46,7 +46,6 @@ import {
   extractFirstUrl,
   edgesWithinSelection,
   filterVisibleBoardItems,
-  findInBoardItems,
   findMagneticAnchor,
   getNodeAnchors,
   getRotatedAABB,
@@ -62,7 +61,7 @@ import {
   type SpacingGuide,
 } from '../geometry';
 import { ipc } from '../ipc';
-import { makeId, registerStageExporter, useSlateStore } from '../store';
+import { makeId, registerStageExporter, selectFindMatches, useSlateStore } from '../store';
 import {
   fontCss,
   isShapeType,
@@ -566,8 +565,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   const editingNodeId = useSlateStore((s) => s.editingNodeId);
   const editingEdgeId = useSlateStore((s) => s.editingEdgeId);
   const pulseNodeId = useSlateStore((s) => s.pulseNodeId);
-  const findOpen = useSlateStore((s) => s.findOpen);
-  const findQuery = useSlateStore((s) => s.findQuery);
+  const findMatches = useSlateStore(selectFindMatches);
   const brokenPaths = useSlateStore((s) => s.brokenPaths);
   const formatPainterActive = useSlateStore((s) => s.formatPainterActive);
   const settings = useSlateStore((s) => s.settings);
@@ -2165,7 +2163,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     ? edges.find((ed) => ed.id === editingEdgeId)
     : undefined;
   const editingEdgeGeom = editingEdge
-    ? computeEdgeGeometry(editingEdge, nodeMap)
+    ? edgeGeomMap.get(editingEdge.id)
     : null;
 
   const singleSelectedNode =
@@ -2213,7 +2211,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       ? edges.find((ed) => ed.id === selectedIds[0])
       : undefined;
   const selectedEdgeGeom = selectedEdge
-    ? computeEdgeGeometry(selectedEdge, nodeMap)
+    ? edgeGeomMap.get(selectedEdge.id)
     : null;
 
   // V9 Spatial Viewport Culling (always keeps selected/editing items & edges with >=1 visible endpoint)
@@ -2224,16 +2222,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     if (editingNodeId) always.add(editingNodeId);
     if (editingEdgeId) always.add(editingEdgeId);
     if (pulseNodeId) always.add(pulseNodeId);
-    return filterVisibleBoardItems(nodes, edges, strokes, nodeMap, viewBox, always);
-  }, [exportImages, nodes, edges, strokes, nodeMap, viewport, stageSize.width, stageSize.height, selectedIds, editingNodeId, editingEdgeId, pulseNodeId]);
+    return filterVisibleBoardItems(nodes, edges, strokes, nodeMap, viewBox, always, edgeGeomMap);
+  }, [exportImages, nodes, edges, strokes, nodeMap, edgeGeomMap, viewport, stageSize.width, stageSize.height, selectedIds, editingNodeId, editingEdgeId, pulseNodeId]);
 
-  const findMatchIds = useMemo(() => {
-    if (!findOpen || !findQuery.trim()) return new Set<string>();
-    return new Set(findInBoardItems(nodes, edges, nodeMap, findQuery).map((m) => m.id));
-  }, [findOpen, findQuery, nodes, edges, nodeMap]);
-
-  const visibleHighlighterStrokes = visibleItems.strokes.filter((s) => s.tool === 'highlighter');
-  const visiblePenStrokes = visibleItems.strokes.filter((s) => s.tool !== 'highlighter');
+  const findMatchIds = useMemo(() => new Set(findMatches.map(m => m.id)), [findMatches]);
+  const [visibleHighlighterStrokes, visiblePenStrokes] = useMemo(() => {
+    const highlighters: Stroke[] = [], pens: Stroke[] = [];
+    for (const stroke of visibleItems.strokes) {
+      (stroke.tool === 'highlighter' ? highlighters : pens).push(stroke);
+    }
+    return [highlighters, pens];
+  }, [visibleItems.strokes]);
   const isBoardEmpty = nodes.length === 0 && edges.length === 0 && strokes.length === 0;
 
   return (
@@ -2245,7 +2244,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     >
       {isBoardEmpty && (
         <div className="empty-board-hint" aria-hidden="true">
-          Double-click anywhere to type · Drop images, files, or apps · Press <kbd>?</kbd> for shortcuts
+          <strong>Double-click anywhere to type</strong>
+          Drop images, files or apps · <kbd>{formatKeybinding(settings.keybindings.showShortcuts)}</kbd> Shortcuts
         </div>
       )}
       <Stage
@@ -2329,7 +2329,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
           {/* Nodes (viewport-culled) */}
           {visibleItems.nodes.map((node) => {
             const isSelected = !exportImages && selectedSet.has(node.id);
-            const isEditing = editingNodeId === node.id;
+            const isEditing = !exportImages && editingNodeId === node.id;
             const draggable =
               tool === 'select' && !spacePressed && !isEditing && !node.locked;
 
@@ -2869,13 +2869,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                 )}
 
                 {/* In-Board Find Match Highlight */}
-                {findMatchIds.has(node.id) && (
+                {!exportImages && findMatchIds.has(node.id) && (
                   <Rect
                     x={-4}
                     y={-4}
                     width={node.width + 8}
                     height={node.height + 8}
-                    stroke="#fbbf24"
+                    stroke={settings.accentColor}
                     strokeWidth={2.5 / viewport.scale}
                     cornerRadius={8}
                     dash={[6 / viewport.scale, 4 / viewport.scale]}
@@ -2902,7 +2902,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
             const geom = edgeGeomMap.get(edge.id);
             if (!geom) return null;
             const isSelected = !exportImages && selectedSet.has(edge.id);
-            const col = isSelected ? settings.accentColor : edge.color || '#94a3b8';
+            const isMatch = !exportImages && findMatchIds.has(edge.id);
+            const col = isSelected || isMatch ? settings.accentColor : edge.color || '#94a3b8';
             const sw = edge.strokeWidth ?? 2.5;
             const dash = edge.strokeStyle === 'dashed' ? DASH_PATTERN : undefined;
             const headMode = edge.arrowHead || 'end';
@@ -2960,7 +2961,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                   />
                 )}
 
-                {edge.label && editingEdgeId !== edge.id && (
+                {edge.label && (exportImages || editingEdgeId !== edge.id) && (
                   <Group
                     x={geom.mid.x}
                     y={geom.mid.y}
@@ -2976,7 +2977,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                       height={24}
                       fill="#161a22"
                       stroke={col}
-                      strokeWidth={1}
+                      strokeWidth={isMatch ? 2 : 1}
                       cornerRadius={6}
                     />
                     <Text
