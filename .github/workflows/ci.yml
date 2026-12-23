@@ -11,6 +11,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  versions:
+    name: Version Sync
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # Same check as the release workflow's "Resolve Release Tag" job, run on every
+      # push so a missed manifest bump shows up here before a tag is pushed.
+      - name: Check manifest versions match
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG_VER=$(node -p "require('./package.json').version")
+          LOCK_VER=$(node -p "require('./package-lock.json').version")
+          LOCK_ROOT_VER=$(node -p "require('./package-lock.json').packages[''].version")
+          TAURI_VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          CARGO_VER=$(grep -m1 '^version = ' src-tauri/Cargo.toml | sed -E 's/version = "(.*)"/\1/')
+          echo "package.json=$PKG_VER package-lock=$LOCK_VER/$LOCK_ROOT_VER tauri.conf.json=$TAURI_VER Cargo.toml=$CARGO_VER"
+          if [ "$PKG_VER" != "$LOCK_VER" ] || [ "$PKG_VER" != "$LOCK_ROOT_VER" ] || [ "$PKG_VER" != "$TAURI_VER" ] || [ "$PKG_VER" != "$CARGO_VER" ]; then
+            echo "::error::Version mismatch across manifests (package.json=$PKG_VER, package-lock=$LOCK_VER/$LOCK_ROOT_VER, tauri.conf.json=$TAURI_VER, Cargo.toml=$CARGO_VER). Bump all four before tagging v$PKG_VER."
+            exit 1
+          fi
+
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -21,10 +45,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -40,7 +64,7 @@ jobs:
           workspaces: src-tauri -> target
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -51,7 +75,8 @@ jobs:
         run: npm run build
 
       - name: Run frontend unit tests
-        run: node --test tests/geometry.test.ts tests/board-persistence.test.ts tests/microfeatures.test.ts tests/trackpad.test.ts tests/stroke-smoothing.test.ts
+        shell: bash
+        run: node --test tests/*.test.ts
 
       - name: Warm up macOS pasteboard service
         if: runner.os == 'macOS'
