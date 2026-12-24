@@ -10,10 +10,14 @@ import {
   FileText,
   FlipHorizontal2,
   FlipVertical2,
+  Frame,
+  History,
   Lock,
   Magnet,
+  Moon,
   MousePointer2,
   StickyNote,
+  Sun,
   Palette,
   PanelLeft,
   Pencil,
@@ -35,7 +39,7 @@ import { useSlateStore } from '../store';
 
 interface PaletteItem {
   id: string;
-  group: 'Actions' | 'Boards' | 'On This Board';
+  group: 'Actions' | 'Boards' | 'Sections' | 'On This Board';
   label: string;
   hint?: string;
   icon: React.ReactNode;
@@ -61,6 +65,7 @@ const CommandPaletteInner: React.FC = () => {
   const selectBoard = useSlateStore((s) => s.selectBoard);
   const createNewBoard = useSlateStore((s) => s.createNewBoard);
   const jumpToNode = useSlateStore((s) => s.jumpToNode);
+  const zoomToNode = useSlateStore((s) => s.zoomToNode);
   const tidyUpSelected = useSlateStore((s) => s.tidyUpSelected);
   const zoomToFit = useSlateStore((s) => s.zoomToFit);
   const toggleGrid = useSlateStore((s) => s.toggleGrid);
@@ -398,6 +403,31 @@ const CommandPaletteInner: React.FC = () => {
           ]
         : []),
       {
+        id: 'act-ui-theme',
+        group: 'Actions',
+        label: (settings.uiTheme ?? 'dark') === 'light' ? 'Switch to Dark Interface' : 'Switch to Light Interface',
+        hint: `Current: ${(settings.uiTheme ?? 'dark') === 'light' ? 'Light' : 'Dark'}`,
+        icon: (settings.uiTheme ?? 'dark') === 'light' ? <Moon size={14} /> : <Sun size={14} />,
+        run: () => {
+          close();
+          const next = (settings.uiTheme ?? 'dark') === 'light' ? 'dark' : 'light';
+          const st = useSlateStore.getState();
+          st.updateSettings({ uiTheme: next });
+          st.showToast(`Switched to ${next === 'light' ? 'Light' : 'Dark'} interface`);
+        },
+      },
+      {
+        id: 'act-recovery',
+        group: 'Actions',
+        label: 'Board Recovery (Backups & Trash)',
+        hint: 'Settings',
+        icon: <History size={14} />,
+        run: () => {
+          close();
+          setSettingsOpen(true);
+        },
+      },
+      {
         id: 'act-settings',
         group: 'Actions',
         label: 'Open Settings',
@@ -435,9 +465,26 @@ const CommandPaletteInner: React.FC = () => {
       });
     }
 
+    for (const n of nodes) {
+      if (n.type !== 'section') continue;
+      const label = (n.text || n.label || 'Untitled Section').trim();
+      list.push({
+        id: `section-${n.id}`,
+        group: 'Sections',
+        label,
+        hint: 'Zoom to section',
+        icon: <Frame size={14} />,
+        run: () => {
+          close();
+          zoomToNode(n.id);
+        },
+      });
+    }
+
     const q = query.trim();
     if (q) {
       for (const n of nodes) {
+        if (n.type === 'section') continue;
         const label = (n.text || n.label || n.file || n.url || n.appPath || n.boardTarget || '').trim();
         if (!label) continue;
         list.push({
@@ -454,8 +501,9 @@ const CommandPaletteInner: React.FC = () => {
       }
     }
     if (!q) {
-      // Empty query: recent other boards first (quick switching), then every command.
+      // Empty query: current board's sections, recent other boards, then every command.
       return [
+        ...list.filter((it) => it.group === 'Sections').slice(0, 5),
         ...list.filter((it) => it.group === 'Boards' && it.hint !== 'Current').slice(0, 5),
         ...list.filter((it) => it.group === 'Actions' && it.id !== 'act-rename-board'),
       ];
@@ -500,6 +548,7 @@ const CommandPaletteInner: React.FC = () => {
     setShortcutsOpen,
     selectBoard,
     jumpToNode,
+    zoomToNode,
   ]);
 
   const current = Math.max(0, Math.min(items.length - 1, activeIdx));

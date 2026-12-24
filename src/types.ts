@@ -248,6 +248,12 @@ export interface CleanupResult {
   freedBytes: number;
 }
 
+export interface BoardBackupMeta {
+  fileName: string;
+  timestampMs: number;
+  sizeBytes: number;
+}
+
 export interface WindowSessionState {
   x: number;
   y: number;

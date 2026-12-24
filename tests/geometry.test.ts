@@ -680,3 +680,31 @@ test('nested and overlapping boxes measure corresponding edges and omit aligned 
   assert.deepEqual(computeDistanceMeasurements(inner, inner), []);
   assert.deepEqual(computeDistanceMeasurements(outer, { ...outer, x: 20 }).map((m) => m.label), ['20px', '20px']);
 });
+
+test('V11.10: cycleListFormat cycles bullet -> numbered -> checklist -> plain and preserves indentation', async () => {
+  const { cycleListFormat, formatAutoListPrefix, toggleChecklistLine } = await import('../src/geometry.ts');
+
+  const plain = 'Alpha\n  Beta\n\nGamma';
+  const bulleted = cycleListFormat(plain);
+  assert.equal(bulleted, '• Alpha\n  • Beta\n\n• Gamma');
+
+  const numbered = cycleListFormat(bulleted);
+  assert.equal(numbered, '1. Alpha\n  2. Beta\n\n3. Gamma');
+
+  const checklist = cycleListFormat(numbered);
+  assert.equal(checklist, '☐ Alpha\n  ☐ Beta\n\n☐ Gamma');
+
+  const toggled = toggleChecklistLine(checklist, 1);
+  assert.equal(toggled, '☐ Alpha\n  ☑ Beta\n\n☐ Gamma');
+  assert.equal(toggleChecklistLine(toggled!, 1), checklist);
+  assert.equal(toggleChecklistLine(plain, 0), null);
+
+  // Cycling checklist back to plain strips both ☐ and ☑
+  assert.equal(cycleListFormat(toggled!), plain);
+
+  // Markdown auto-list prefix formatting
+  assert.equal(
+    formatAutoListPrefix('- item 1\n  [ ] task a\n[] task b\n[x] done\n[X] also done'),
+    '• item 1\n  ☐ task a\n☐ task b\n☑ done\n☑ also done',
+  );
+});

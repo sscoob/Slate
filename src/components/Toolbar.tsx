@@ -1126,7 +1126,7 @@ export const Toolbar: React.FC = () => {
             </button>
             <button
               className="mini-icon-btn"
-              title="Cycle List (Bullet / Numbered / Plain)"
+              title="Cycle List (Bullet / Numbered / Checklist / Plain)"
               onClick={() =>
                 updateTextNode((node) => ({ text: cycleListFormat(node.text || '') }))
               }

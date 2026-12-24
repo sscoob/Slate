@@ -30,6 +30,7 @@ import {
 } from 'react-konva';
 import {
   applyTextCase,
+  formatAutoListPrefix,
   formatKeybinding,
   collectSectionSubtree,
   computeAlignmentGuides,
@@ -56,6 +57,7 @@ import {
   pointNearStroke,
   rectsIntersect,
   shouldAllowEmptyCanvasDblClick,
+  toggleChecklistLine,
   worldToLocal,
   type AlignmentGuide,
   type SpacingGuide,
@@ -721,7 +723,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   });
 
   useEffect(() => {
-    registerStageExporter(async ({ selectionOnly, transparentBg }) => {
+    registerStageExporter(async ({ selectionOnly, transparentBg, pixelRatio }) => {
       const stage = stageRef.current;
       if (!stage) return null;
       const state = useSlateStore.getState();
@@ -776,8 +778,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         stage.position({ x: -(bounds.x - pad), y: -(bounds.y - pad) });
         stage.scale({ x: 1, y: 1 });
         stage.batchDraw();
+        const exportRatio = Math.max(1, Math.min(3, Math.round(pixelRatio ?? 2)));
         return stage.toDataURL({
-          pixelRatio: 2,
+          pixelRatio: exportRatio,
           x: 0,
           y: 0,
           width: Math.ceil(bounds.width + pad * 2),
@@ -1896,6 +1899,35 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         const next = hitsTopDown[(curIdx + 1) % hitsTopDown.length];
         setSelectedIds(expandGroupSelection([next.id]));
         return;
+      }
+    }
+
+    // Plain click directly on a checklist checkbox glyph (☐ / ☑) toggles it in place
+    if (!shiftKey && !ctrlKey && clientX !== undefined && clientY !== undefined) {
+      const clickedNode = nodeMap.get(id);
+      if (
+        clickedNode &&
+        !clickedNode.locked &&
+        (clickedNode.type === 'text' || clickedNode.type === 'sticky') &&
+        clickedNode.text &&
+        (clickedNode.text.includes('☐') || clickedNode.text.includes('☑')) &&
+        (clickedNode.textAlign || 'left') === 'left'
+      ) {
+        const [wx, wy] = toWorld(clientX, clientY);
+        const local = worldToLocal(clickedNode.x, clickedNode.y, clickedNode.rotation || 0, wx, wy);
+        const padX = clickedNode.type === 'sticky' ? 16 : clickedNode.hasBackground ? 12 : 4;
+        const padY = clickedNode.type === 'sticky' ? 16 : clickedNode.hasBackground ? 10 : 4;
+        const fontSize = clickedNode.fontSize || 16;
+        const linePx = fontSize * (clickedNode.lineHeight || 1.4);
+        if (local.x >= padX - 4 && local.x <= padX + fontSize * 1.5 && local.y >= padY - 2) {
+          const lineIdx = Math.floor((local.y - padY) / linePx);
+          const toggled = toggleChecklistLine(clickedNode.text, lineIdx);
+          if (toggled !== null) {
+            updateNode(clickedNode.id, { text: toggled }, true);
+            setSelectedIds(expandGroupSelection([id]));
+            return;
+          }
+        }
       }
     }
 
@@ -3574,8 +3606,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                 return;
               }
               let val = e.target.value;
-              // Clean bullet auto-formatting on "- " or "* " at line start
-              val = val.replace(/(^|\n)[-*] /g, '$1• ');
+              // Clean bullet & checklist auto-formatting on "- ", "* ", "[] ", "[ ] ", "[x] " at line start
+              val = formatAutoListPrefix(val);
               updateNode(editingNode.id, textPatch(val), false);
             }}
             onBlur={(e) => finishEdit(e.currentTarget.value)}
@@ -3640,28 +3672,66 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                 });
                 return;
               }
+              // Ctrl+Shift+X: toggle checklist checkbox (☐ <-> ☑) on the current line while typing
+              if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'x' && !isSection && !isLabelOnly) {
+                e.preventDefault();
+                const el = e.currentTarget;
+                const pos = el.selectionStart;
+                const lineIdx = el.value.slice(0, pos).split('\n').length - 1;
+                const toggled = toggleChecklistLine(el.value, lineIdx);
+                if (toggled !== null) {
+                  updateNode(editingNode.id, textPatch(toggled), false);
+                  requestAnimationFrame(() => {
+                    el.selectionStart = el.selectionEnd = pos;
+                  });
+                } else {
+                  const before = el.value.slice(0, pos);
+                  const lineStart = before.lastIndexOf('\n') + 1;
+                  const next = el.value.slice(0, lineStart) + '☐ ' + el.value.slice(lineStart);
+                  updateNode(editingNode.id, textPatch(next), false);
+                  requestAnimationFrame(() => {
+                    el.selectionStart = el.selectionEnd = pos + 2;
+                  });
+                }
+                return;
+              }
               if (e.key === 'Enter' && !e.shiftKey && !isSection) {
                 const el = e.currentTarget;
                 const pos = el.selectionStart;
                 const before = el.value.slice(0, pos);
                 const lineStart = before.lastIndexOf('\n') + 1;
                 const curLine = before.slice(lineStart);
-                const numMatch = curLine.match(/^(\d+)\.\s(.*)$/);
-                if (curLine === '• ' || (numMatch && numMatch[2] === '')) {
+                const numMatch = curLine.match(/^(\s*)(\d+)\.\s(.*)$/);
+                const bulletMatch = curLine.match(/^(\s*)•\s(.*)$/);
+                const checkMatch = curLine.match(/^(\s*)[☐☑]\s(.*)$/);
+                if (
+                  (bulletMatch && bulletMatch[2] === '') ||
+                  (numMatch && numMatch[3] === '') ||
+                  (checkMatch && checkMatch[2] === '')
+                ) {
                   e.preventDefault();
                   const next = el.value.slice(0, lineStart) + el.value.slice(pos);
                   updateNode(editingNode.id, textPatch(next), false);
-                } else if (curLine.startsWith('• ')) {
+                } else if (bulletMatch) {
                   e.preventDefault();
-                  const next = before + '\n• ' + el.value.slice(pos);
+                  const insert = `\n${bulletMatch[1]}• `;
+                  const next = before + insert + el.value.slice(pos);
                   updateNode(editingNode.id, textPatch(next), false);
                   requestAnimationFrame(() => {
-                    el.selectionStart = el.selectionEnd = pos + 3;
+                    el.selectionStart = el.selectionEnd = pos + insert.length;
+                  });
+                } else if (checkMatch) {
+                  e.preventDefault();
+                  const insert = `\n${checkMatch[1]}☐ `;
+                  const next = before + insert + el.value.slice(pos);
+                  updateNode(editingNode.id, textPatch(next), false);
+                  requestAnimationFrame(() => {
+                    el.selectionStart = el.selectionEnd = pos + insert.length;
                   });
                 } else if (numMatch) {
                   e.preventDefault();
-                  const nextNum = Number(numMatch[1]) + 1;
-                  const insert = `\n${nextNum}. `;
+                  const nextNum = Number(numMatch[2]) + 1;
+                  const insert = `\n${numMatch[1]}${nextNum}. `;
                   const next = before + insert + el.value.slice(pos);
                   updateNode(editingNode.id, textPatch(next), false);
                   requestAnimationFrame(() => {

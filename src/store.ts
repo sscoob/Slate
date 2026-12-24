@@ -10,6 +10,7 @@ import {
   distributeNodes,
   findInBoardItems,
   getNodeCenter,
+  getRotatedAABB,
   type InBoardMatch,
   flipSelectionItems,
   getNextCycleSelectionId,
@@ -67,6 +68,7 @@ export interface ContextMenuState {
 export type StagePngExporter = (opts: {
   selectionOnly: boolean;
   transparentBg: boolean;
+  pixelRatio?: number;
 }) => Promise<string | null>;
 
 let registeredStageExporter: StagePngExporter | null = null;
@@ -76,6 +78,7 @@ export function registerStageExporter(fn: StagePngExporter | null) {
 export async function exportStageToPngDataUrl(opts: {
   selectionOnly: boolean;
   transparentBg: boolean;
+  pixelRatio?: number;
 }): Promise<string | null> {
   return registeredStageExporter ? registeredStageExporter(opts) : null;
 }
@@ -151,6 +154,8 @@ interface SlateState {
   renameActiveBoard: (boardId: string, newName: string) => Promise<void>;
   deleteBoardById: (boardId: string) => Promise<void>;
   restoreDeletedBoard: () => Promise<void>;
+  restoreTrashedBoardById: (boardId: string) => Promise<boolean>;
+  restoreBoardBackup: (fileName: string) => Promise<boolean>;
   duplicateBoardById: (boardId: string) => Promise<void>;
   togglePinBoard: (boardId: string) => void;
   checkBoardPaths: () => Promise<void>;
@@ -194,6 +199,7 @@ interface SlateState {
   startViewportInertia: (vx: number, vy: number) => void;
   stopViewportMotion: () => void;
   jumpToNode: (nodeId: string) => void;
+  zoomToNode: (nodeId: string) => void;
   setSelectedIds: (ids: string[]) => void;
   expandGroupSelection: (ids: string[]) => string[];
   selectAllUnlocked: () => void;
@@ -817,14 +823,56 @@ export const useSlateStore = create<SlateState>((set, get) => {
     async restoreDeletedBoard() {
       const pending = get().undoDeleteBoard;
       if (!pending) return;
+      const ok = await get().restoreTrashedBoardById(pending.id);
+      if (ok) set({ undoDeleteBoard: null });
+    },
+
+    async restoreTrashedBoardById(boardId: string) {
       try {
-        const restored = await ipc.restoreTrashedBoard(pending.id);
+        const restored = await ipc.restoreTrashedBoard(boardId);
         const boards = await ipc.listBoards();
-        set({ boards, undoDeleteBoard: null });
+        set((s) => ({
+          boards,
+          undoDeleteBoard: s.undoDeleteBoard?.id === boardId ? null : s.undoDeleteBoard,
+        }));
         await get().selectBoard(restored.id);
         get().showToast(`Restored "${restored.name}"`);
+        return true;
       } catch (err) {
         get().showToast(`Restore failed: ${String(err)}`);
+        return false;
+      }
+    },
+
+    async restoreBoardBackup(fileName: string) {
+      const boardId = get().activeBoardId;
+      if (!boardId) return false;
+      try {
+        if (!await get().flushSaveNow()) return false;
+        const raw = await ipc.restoreBoardBackup(boardId, fileName);
+        const data = parseBoard(raw);
+        get().pushHistory();
+        set({
+          nodes: data.nodes,
+          edges: data.edges,
+          strokes: data.strokes,
+          boardDocument: data.boardDocument,
+          selectedIds: [],
+          editingNodeId: null,
+          editingEdgeId: null,
+          croppingNodeId: null,
+          drilledGroupNodeId: null,
+          contextMenu: null,
+          powerDupOrigin: null,
+          pendingExternalReload: false,
+          saveStatus: 'saved',
+        });
+        void get().checkBoardPaths();
+        get().showToast('Restored board snapshot (Ctrl+Z to undo)');
+        return true;
+      } catch (err) {
+        get().showToast(`Backup restore failed: ${String(err)}`);
+        return false;
       }
     },
 
@@ -1161,6 +1209,28 @@ export const useSlateStore = create<SlateState>((set, get) => {
       const node = get().nodes.find((n) => n.id === nodeId);
       if (!node) return;
       get().jumpToMatch({ id: nodeId, kind: 'node', center: getNodeCenter(node), label: '' });
+    },
+
+    zoomToNode: (nodeId) => {
+      const node = get().nodes.find((n) => n.id === nodeId);
+      if (!node) return;
+      const box = getRotatedAABB(node);
+      const pad = 96;
+      const availW = Math.max(200, window.innerWidth - pad * 2);
+      const availH = Math.max(200, window.innerHeight - pad * 2);
+      const scale = Math.min(
+        1.5,
+        Math.max(0.15, Math.min(availW / Math.max(1, box.width), availH / Math.max(1, box.height))),
+      );
+      const cx = box.x + box.width / 2;
+      const cy = box.y + box.height / 2;
+      get().setSelectedIds([nodeId]);
+      get().pulseNode(nodeId);
+      get().animateViewportTo({
+        scale,
+        x: Math.round(window.innerWidth / 2 - cx * scale),
+        y: Math.round(window.innerHeight / 2 - cy * scale),
+      });
     },
 
     jumpToMatch: ({ id, kind, center }) => {

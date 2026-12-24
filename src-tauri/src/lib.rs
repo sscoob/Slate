@@ -195,6 +195,14 @@ pub struct CleanupResult {
     pub freed_bytes: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardBackupMeta {
+    pub file_name: String,
+    pub timestamp_ms: u64,
+    pub size_bytes: u64,
+}
+
 fn default_storage_dir() -> Result<PathBuf, String> {
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
@@ -476,6 +484,110 @@ fn save_board_pretty_in(base: &Path, board_id: &str, pretty: &str) -> Result<(),
     }
     write_rolling_backup(base, board_id, &path, 60_000);
     atomic_write_bytes(&path, pretty.as_bytes())
+}
+
+fn parse_backup_timestamp(board_id: &str, file_name: &str) -> Option<u64> {
+    if file_name.contains('/') || file_name.contains('\\') || file_name.contains("..") {
+        return None;
+    }
+    let prefix = format!("{board_id}_");
+    let rest = file_name.strip_prefix(&prefix)?;
+    if rest.len() <= 7 || !rest[rest.len() - 7..].eq_ignore_ascii_case(".canvas") {
+        return None;
+    }
+    let digits = &rest[..rest.len() - 7];
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u64>().ok()
+}
+
+fn list_board_backups_in(base: &Path, board_id: &str) -> Result<Vec<BoardBackupMeta>, String> {
+    let _ = board_file_path(base, board_id)?;
+    let backups_dir = base.join(".backups");
+    if !backups_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut list = Vec::new();
+    let entries =
+        fs::read_dir(&backups_dir).map_err(|e| format!("Failed to read .backups dir: {e}"))?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if let Some(ts) = parse_backup_timestamp(board_id, name) {
+            let size_bytes = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            list.push(BoardBackupMeta {
+                file_name: name.to_string(),
+                timestamp_ms: ts,
+                size_bytes,
+            });
+        }
+    }
+    list.sort_by_key(|a| std::cmp::Reverse(a.timestamp_ms));
+    Ok(list)
+}
+
+fn restore_board_backup_in(base: &Path, board_id: &str, file_name: &str) -> Result<String, String> {
+    let dest_path = board_file_path(base, board_id)?;
+    if parse_backup_timestamp(board_id, file_name).is_none() {
+        return Err("Invalid backup file name".to_string());
+    }
+    let backup_path = base.join(".backups").join(file_name);
+    if !backup_path.is_file() {
+        return Err(format!("Backup '{file_name}' not found"));
+    }
+    let raw = fs::read_to_string(&backup_path)
+        .map_err(|e| format!("Failed to read backup file: {e}"))?;
+    serde_json::from_str::<serde::de::IgnoredAny>(&raw)
+        .map_err(|e| format!("Backup file is corrupted JSON: {e}"))?;
+    if dest_path.is_file() {
+        write_rolling_backup(base, board_id, &dest_path, 0);
+    }
+    atomic_write_bytes(&dest_path, raw.as_bytes())?;
+    Ok(raw)
+}
+
+fn list_trashed_boards_in(base: &Path) -> Result<Vec<BoardMeta>, String> {
+    let trash_dir = base.join(".trash");
+    if !trash_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    read_board_list(&trash_dir)
+}
+
+fn empty_trash_in(base: &Path) -> Result<CleanupResult, String> {
+    let trash_dir = base.join(".trash");
+    if !trash_dir.is_dir() {
+        return Ok(CleanupResult {
+            removed_count: 0,
+            freed_bytes: 0,
+        });
+    }
+    let mut removed_count = 0usize;
+    let mut freed_bytes = 0u64;
+    let entries = fs::read_dir(&trash_dir).map_err(|e| format!("Failed to read .trash dir: {e}"))?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file()
+            && p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("canvas"))
+        {
+            let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            fs::remove_file(&p).map_err(|e| format!("Failed to delete trashed board: {e}"))?;
+            removed_count += 1;
+            freed_bytes += size;
+        }
+    }
+    Ok(CleanupResult {
+        removed_count,
+        freed_bytes,
+    })
 }
 
 #[cfg(test)]
@@ -1998,6 +2110,60 @@ fn restore_trashed_board(
 }
 
 #[tauri::command]
+async fn list_board_backups(board_id: String) -> Result<Vec<BoardBackupMeta>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = default_storage_dir()?;
+        list_board_backups_in(&dir, &board_id)
+    })
+    .await
+    .map_err(|e| format!("Backup list task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn restore_board_backup(
+    state: tauri::State<'_, OwnWriteTracker>,
+    board_id: String,
+    file_name: String,
+) -> Result<String, String> {
+    let id_for_io = board_id.clone();
+    let raw = tauri::async_runtime::spawn_blocking(move || {
+        let dir = default_storage_dir()?;
+        restore_board_backup_in(&dir, &id_for_io, &file_name)
+    })
+    .await
+    .map_err(|e| format!("Backup restore task failed: {e}"))??;
+
+    let h = hash_str(&raw);
+    if let Ok(mut map) = state.known.lock() {
+        map.insert(board_id.clone(), h);
+    }
+    if let Ok(mut map) = state.watcher_own.lock() {
+        map.insert(board_id, h);
+    }
+    Ok(raw)
+}
+
+#[tauri::command]
+async fn list_trashed_boards() -> Result<Vec<BoardMeta>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let dir = default_storage_dir()?;
+        list_trashed_boards_in(&dir)
+    })
+    .await
+    .map_err(|e| format!("Trash list task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn empty_trash() -> Result<CleanupResult, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let dir = default_storage_dir()?;
+        empty_trash_in(&dir)
+    })
+    .await
+    .map_err(|e| format!("Empty trash task failed: {e}"))?
+}
+
+#[tauri::command]
 fn duplicate_board(
     state: tauri::State<'_, OwnWriteTracker>,
     board_id: String,
@@ -2656,6 +2822,10 @@ pub fn run() {
             extract_app_icon,
             launch_app,
             restore_trashed_board,
+            list_board_backups,
+            restore_board_backup,
+            list_trashed_boards,
+            empty_trash,
             duplicate_board,
             check_paths_exist,
             get_storage_stats,
@@ -2881,6 +3051,53 @@ mod tests {
             .flatten()
             .count();
         assert_eq!(count, 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_list_and_restore_board_backups_with_traversal_guard() {
+        let dir = temp_test_dir("backup_restore");
+        let b = create_board_in(&dir, "Roadmap").unwrap();
+        let path = board_file_path(&dir, &b.id).unwrap();
+
+        fs::write(&path, r#"{"nodes":[{"id":"v1"}],"edges":[]}"#).unwrap();
+        write_rolling_backup(&dir, &b.id, &path, 0);
+        std::thread::sleep(Duration::from_millis(5));
+        fs::write(&path, r#"{"nodes":[{"id":"v2"}],"edges":[]}"#).unwrap();
+        write_rolling_backup(&dir, &b.id, &path, 0);
+        fs::write(&path, r#"{"nodes":[{"id":"v3-live"}],"edges":[]}"#).unwrap();
+
+        let backups = list_board_backups_in(&dir, &b.id).unwrap();
+        assert_eq!(backups.len(), 2);
+        assert!(backups[0].timestamp_ms > backups[1].timestamp_ms);
+
+        // Path traversal and mismatched board prefix are rejected
+        assert!(restore_board_backup_in(&dir, &b.id, "../Roadmap.canvas").is_err());
+        assert!(restore_board_backup_in(&dir, &b.id, "Other_12345.canvas").is_err());
+
+        // Restoring older v1 snapshot succeeds and preserves live v3 in backups
+        let restored = restore_board_backup_in(&dir, &b.id, &backups[1].file_name).unwrap();
+        assert!(restored.contains("v1"));
+        assert!(load_board_in(&dir, &b.id).unwrap().contains("v1"));
+        assert_eq!(list_board_backups_in(&dir, &b.id).unwrap().len(), 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_list_and_empty_trash() {
+        let dir = temp_test_dir("empty_trash");
+        let a = create_board_in(&dir, "Board A").unwrap();
+        let b = create_board_in(&dir, "Board B").unwrap();
+        delete_board_in(&dir, &a.id).unwrap();
+        delete_board_in(&dir, &b.id).unwrap();
+
+        let trashed = list_trashed_boards_in(&dir).unwrap();
+        assert_eq!(trashed.len(), 2);
+
+        let cleared = empty_trash_in(&dir).unwrap();
+        assert_eq!(cleared.removed_count, 2);
+        assert!(cleared.freed_bytes > 0);
+        assert!(list_trashed_boards_in(&dir).unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 

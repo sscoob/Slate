@@ -1839,21 +1839,46 @@ export function applyTextCase(text: string, mode?: 'normal' | 'upper' | 'title')
 export function cycleListFormat(text: string): string {
   const lines = text.split('\n');
   const nonEmpty = lines.filter((l) => l.trim().length > 0);
-  const allBullet = nonEmpty.length > 0 && nonEmpty.every((l) => l.startsWith('• '));
-  const allNumbered = nonEmpty.length > 0 && nonEmpty.every((l) => /^\d+\.\s/.test(l));
+  const allBullet = nonEmpty.length > 0 && nonEmpty.every((l) => /^\s*•\s/.test(l));
+  const allNumbered = nonEmpty.length > 0 && nonEmpty.every((l) => /^\s*\d+\.\s/.test(l));
+  const allChecklist = nonEmpty.length > 0 && nonEmpty.every((l) => /^\s*[☐☑]\s/.test(l));
 
   if (allBullet) {
     let idx = 1;
     return lines
-      .map((l) => (l.trim() ? `${idx++}. ${l.replace(/^•\s+/, '')}` : l))
+      .map((l) => (l.trim() ? l.replace(/^(\s*)•\s+/, `$1${idx++}. `) : l))
       .join('\n');
   }
   if (allNumbered) {
-    return lines.map((l) => l.replace(/^\d+\.\s+/, '')).join('\n');
+    return lines
+      .map((l) => (l.trim() ? l.replace(/^(\s*)\d+\.\s+/, '$1☐ ') : l))
+      .join('\n');
+  }
+  if (allChecklist) {
+    return lines.map((l) => l.replace(/^(\s*)[☐☑]\s+/, '$1')).join('\n');
   }
   return lines
-    .map((l) => (l.trim() ? `• ${l.replace(/^([-*•]|\d+\.)\s+/, '')}` : l))
+    .map((l) => (l.trim() ? l.replace(/^(\s*)(?:[-*•☐☑]|\d+\.)\s+/, '$1').replace(/^(\s*)/, '$1• ') : l))
     .join('\n');
+}
+
+/** Auto-converts markdown list & checkbox prefixes at line starts while typing. */
+export function formatAutoListPrefix(text: string): string {
+  return text
+    .replace(/(^|\n)(\s*)\[ ?\] /g, '$1$2☐ ')
+    .replace(/(^|\n)(\s*)\[[xX]\] /g, '$1$2☑ ')
+    .replace(/(^|\n)(\s*)[-*] /g, '$1$2• ');
+}
+
+/** Toggles a checklist item (`☐ <-> ☑`) on the given 0-based line index. Returns null if not a checklist line. */
+export function toggleChecklistLine(text: string, lineIndex: number): string | null {
+  const lines = text.split('\n');
+  if (lineIndex < 0 || lineIndex >= lines.length) return null;
+  const line = lines[lineIndex];
+  const match = line.match(/^(\s*)([☐☑])(\s.*)$/);
+  if (!match) return null;
+  lines[lineIndex] = `${match[1]}${match[2] === '☐' ? '☑' : '☐'}${match[3]}`;
+  return lines.join('\n');
 }
 
 let measureCtx: CanvasRenderingContext2D | null = null;

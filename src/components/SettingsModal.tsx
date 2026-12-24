@@ -3,21 +3,25 @@ import { isMacOS } from '../platform.ts';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   FolderOpen,
+  History,
   Keyboard,
   Palette,
   RotateCcw,
   Search,
   Sliders,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
-import { formatKeybinding, normalizeKeyEvent } from '../geometry';
+import { formatKeybinding, formatRelativeTime, normalizeKeyEvent } from '../geometry';
 import { ipc } from '../ipc';
 import { useSlateStore } from '../store';
 import {
   DEFAULT_KEYBINDINGS,
   STROKE_COLORS,
   type ActionId,
+  type BoardBackupMeta,
+  type BoardMeta,
   type EdgeLineStyle,
 } from '../types';
 
@@ -127,9 +131,12 @@ export const SettingsModal: React.FC = () => {
   const open = useSlateStore((s) => s.settingsOpen);
   const settings = useSlateStore((s) => s.settings);
   const storageDir = useSlateStore((s) => s.storageDir);
+  const activeBoardId = useSlateStore((s) => s.activeBoardId);
   const setSettingsOpen = useSlateStore((s) => s.setSettingsOpen);
   const updateSettings = useSlateStore((s) => s.updateSettings);
   const resetKeybindings = useSlateStore((s) => s.resetKeybindings);
+  const restoreBoardBackup = useSlateStore((s) => s.restoreBoardBackup);
+  const restoreTrashedBoardById = useSlateStore((s) => s.restoreTrashedBoardById);
   const showToast = useSlateStore((s) => s.showToast);
 
   const [tab, setTab] = useState<SettingsTab>('workspace');
@@ -142,6 +149,9 @@ export const SettingsModal: React.FC = () => {
   } | null>(null);
   const [storageError, setStorageError] = useState(false);
   const [cleaning, setCleaning] = useState(false);
+  const [backups, setBackups] = useState<BoardBackupMeta[]>([]);
+  const [trashedBoards, setTrashedBoards] = useState<BoardMeta[]>([]);
+  const [recoveryBusy, setRecoveryBusy] = useState<string | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -160,8 +170,20 @@ export const SettingsModal: React.FC = () => {
       .catch(() => {
         if (current) setStorageError(true);
       });
+    if (activeBoardId) {
+      ipc
+        .listBoardBackups(activeBoardId)
+        .then((list) => { if (current) setBackups(list); })
+        .catch(() => { if (current) setBackups([]); });
+    } else {
+      setBackups([]);
+    }
+    ipc
+      .listTrashedBoards()
+      .then((list) => { if (current) setTrashedBoards(list); })
+      .catch(() => { if (current) setTrashedBoards([]); });
     return () => { current = false; };
-  }, [open]);
+  }, [open, activeBoardId]);
 
   useEffect(() => {
     if (!capturing) return;
@@ -373,6 +395,115 @@ export const SettingsModal: React.FC = () => {
                     </div>
                   )}
                 </section>
+
+                {matches('recovery backup history snapshot restore trash deleted') && (
+                  <section className="settings-section">
+                    <div className="settings-section-header">
+                      <span className="settings-section-title">Recovery (Backups &amp; Trash)</span>
+                      {trashedBoards.length > 0 && (
+                        <button
+                          className="mini-pill-btn danger-pill"
+                          disabled={Boolean(recoveryBusy)}
+                          onClick={async () => {
+                            setRecoveryBusy('empty-trash');
+                            try {
+                              const res = await ipc.emptyTrash();
+                              setTrashedBoards([]);
+                              showToast(
+                                res.removedCount > 0
+                                  ? `Emptied ${res.removedCount} trashed board${res.removedCount === 1 ? '' : 's'} (${(res.freedBytes / 1024).toFixed(1)} KB freed)`
+                                  : 'Trash is already empty',
+                              );
+                            } catch (err) {
+                              showToast(`Empty trash failed: ${String(err)}`);
+                            } finally {
+                              setRecoveryBusy(null);
+                            }
+                          }}
+                        >
+                          <Trash2 size={11} /> Empty Trash
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="recovery-block">
+                      <div className="recovery-subhead">
+                        <History size={12} /> Snapshots for {activeBoardId || 'current board'}
+                      </div>
+                      {backups.length === 0 ? (
+                        <div className="recovery-empty">
+                          Automatic rolling backups appear here as you edit.
+                        </div>
+                      ) : (
+                        backups.map((bk) => (
+                          <div key={bk.fileName} className="setting-row recovery-row">
+                            <div className="setting-meta">
+                              <span>{new Date(bk.timestampMs).toLocaleString()}</span>
+                              <small>
+                                {formatRelativeTime(Math.floor(bk.timestampMs / 1000))} · {(bk.sizeBytes / 1024).toFixed(1)} KB
+                              </small>
+                            </div>
+                            <button
+                              className="btn-secondary sm"
+                              disabled={Boolean(recoveryBusy)}
+                              onClick={async () => {
+                                setRecoveryBusy(bk.fileName);
+                                try {
+                                  const ok = await restoreBoardBackup(bk.fileName);
+                                  if (ok && activeBoardId) {
+                                    const next = await ipc.listBoardBackups(activeBoardId).catch(() => []);
+                                    setBackups(next);
+                                  }
+                                } finally {
+                                  setRecoveryBusy(null);
+                                }
+                              }}
+                            >
+                              {recoveryBusy === bk.fileName ? 'Restoring...' : 'Restore'}
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    <div className="recovery-block">
+                      <div className="recovery-subhead">
+                        <Trash2 size={12} /> Deleted boards ({trashedBoards.length})
+                      </div>
+                      {trashedBoards.length === 0 ? (
+                        <div className="recovery-empty">Trash is empty.</div>
+                      ) : (
+                        trashedBoards.map((tb) => (
+                          <div key={tb.id} className="setting-row recovery-row">
+                            <div className="setting-meta">
+                              <span>{tb.name}</span>
+                              <small>
+                                {tb.updatedAt > 0 ? `Deleted ${formatRelativeTime(tb.updatedAt)}` : 'In trash'}
+                              </small>
+                            </div>
+                            <button
+                              className="btn-secondary sm"
+                              disabled={Boolean(recoveryBusy)}
+                              onClick={async () => {
+                                setRecoveryBusy(`trash-${tb.id}`);
+                                try {
+                                  const ok = await restoreTrashedBoardById(tb.id);
+                                  if (ok) {
+                                    setTrashedBoards((prev) => prev.filter((item) => item.id !== tb.id));
+                                  }
+                                } finally {
+                                  setRecoveryBusy(null);
+                                }
+                              }}
+                            >
+                              {recoveryBusy === `trash-${tb.id}` ? 'Restoring...' : 'Restore'}
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </section>
+                )}
 
                 <section className="settings-section">
                   <div className="settings-section-title">Motion & Accessibility</div>

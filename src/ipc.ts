@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  BoardBackupMeta,
   BoardMeta,
   CleanupResult,
   InstalledAppInfo,
@@ -56,6 +57,11 @@ export const ipc = {
   extractAppIcon: (path: string) => invoke<SavedAsset | null>('extract_app_icon', { path }),
   launchApp: (path: string) => invoke<void>('launch_app', { path }),
   restoreTrashedBoard: (boardId: string) => invoke<BoardMeta>('restore_trashed_board', { boardId }),
+  listBoardBackups: (boardId: string) => invoke<BoardBackupMeta[]>('list_board_backups', { boardId }),
+  restoreBoardBackup: (boardId: string, fileName: string) =>
+    invoke<string>('restore_board_backup', { boardId, fileName }),
+  listTrashedBoards: () => invoke<BoardMeta[]>('list_trashed_boards'),
+  emptyTrash: () => invoke<CleanupResult>('empty_trash'),
   duplicateBoard: (boardId: string) => invoke<BoardMeta>('duplicate_board', { boardId }),
   readClipboardFilePaths: () => invoke<string[]>('read_clipboard_file_paths'),
   checkPathsExist: (paths: string[]) => invoke<string[]>('check_paths_exist', { paths }),
