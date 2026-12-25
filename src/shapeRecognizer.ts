@@ -7,6 +7,12 @@ export type RecognizedShape =
       points: [number, number, number, number];
     }
   | {
+      kind: 'arrow';
+      label: 'Arrow';
+      fromPoint: [number, number];
+      toPoint: [number, number];
+    }
+  | {
       kind: Extract<ShapeKind, 'circle' | 'rect' | 'triangle' | 'diamond'>;
       label: 'Circle' | 'Ellipse' | 'Rectangle' | 'Triangle' | 'Diamond';
       x: number;
@@ -148,6 +154,79 @@ export function recognizeDrawnShape(
           Math.round(fy * 100) / 100,
         ],
       };
+    }
+  }
+
+  // 1b. Hand-drawn single-stroke Arrow: straight shaft to farthest tip + compact arrowhead barb folding back
+  let tipIdx = 0;
+  let maxStartDist = 0;
+  for (let i = 1; i < count; i++) {
+    const d = dist(sx, sy, points[i * 2], points[i * 2 + 1]);
+    if (d > maxStartDist) {
+      maxStartDist = d;
+      tipIdx = i;
+    }
+  }
+  if (tipIdx >= 2 && tipIdx <= count - 2 && maxStartDist >= minPathLen) {
+    const tx = points[tipIdx * 2];
+    const ty = points[tipIdx * 2 + 1];
+    let shaftPath = 0;
+    for (let i = 1; i <= tipIdx; i++) {
+      shaftPath += dist(points[(i - 1) * 2], points[(i - 1) * 2 + 1], points[i * 2], points[i * 2 + 1]);
+    }
+    const headPath = pathLen - shaftPath;
+    if (
+      shaftPath > 0 &&
+      maxStartDist / shaftPath >= 0.92 &&
+      headPath >= Math.max(10 / scale, 0.08 * maxStartDist) &&
+      headPath <= 0.72 * maxStartDist
+    ) {
+      let maxShaftDev = 0;
+      for (let i = 1; i < tipIdx; i++) {
+        const d = pointToSegDist(points[i * 2], points[i * 2 + 1], sx, sy, tx, ty);
+        if (d > maxShaftDev) maxShaftDev = d;
+      }
+      if (maxShaftDev <= Math.max(10 / scale, 0.08 * maxStartDist)) {
+        const ux = (tx - sx) / maxStartDist;
+        const uy = (ty - sy) / maxStartDist;
+        let headMaxTipDist = 0;
+        let headMaxPerp = 0;
+        let hasBackBarb = false;
+        for (let i = tipIdx + 1; i < count; i++) {
+          const hx = points[i * 2] - tx;
+          const hy = points[i * 2 + 1] - ty;
+          const td = Math.hypot(hx, hy);
+          if (td > headMaxTipDist) headMaxTipDist = td;
+          const perp = Math.abs(hx * -uy + hy * ux);
+          if (perp > headMaxPerp) headMaxPerp = perp;
+          const along = hx * ux + hy * uy;
+          if (td >= Math.max(8 / scale, 0.06 * maxStartDist) && along < -0.25 * td) {
+            hasBackBarb = true;
+          }
+        }
+        if (
+          hasBackBarb &&
+          headMaxTipDist <= 0.45 * maxStartDist &&
+          headMaxPerp >= Math.max(4 / scale, 0.05 * maxStartDist)
+        ) {
+          let fx = tx;
+          let fy = ty;
+          const angle = Math.atan2(ty - sy, tx - sx);
+          const deg = (angle * 180) / Math.PI;
+          const nearest = Math.round(deg / 45) * 45;
+          if (Math.abs(deg - nearest) <= 6) {
+            const rad = (nearest * Math.PI) / 180;
+            fx = sx + Math.cos(rad) * maxStartDist;
+            fy = sy + Math.sin(rad) * maxStartDist;
+          }
+          return {
+            kind: 'arrow',
+            label: 'Arrow',
+            fromPoint: [Math.round(sx * 100) / 100, Math.round(sy * 100) / 100],
+            toPoint: [Math.round(fx * 100) / 100, Math.round(fy * 100) / 100],
+          };
+        }
+      }
     }
   }
 

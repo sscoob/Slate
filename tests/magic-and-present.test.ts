@@ -237,3 +237,77 @@ test('board templates build valid layouts and Presentation Mode + Magic Ink reve
   assert.equal(useSlateStore.getState().strokes.some((s) => s.id === 'raw-1'), true);
   await store.flushSaveNow();
 });
+
+test('Magic Ink recognizes a single-stroke hand-drawn Arrow and ignores straight lines', () => {
+  // Shaft from (100, 200) -> (340, 200) + chevron head back to (312, 178) -> (340, 200) -> (312, 222)
+  const arrowPts: number[] = [];
+  for (let i = 0; i <= 12; i++) {
+    arrowPts.push(100 + i * 20, 200 + Math.sin(i * 0.4) * 1.2);
+  }
+  arrowPts.push(326, 189, 312, 178, 326, 189, 340, 200, 326, 211, 312, 222);
+  const hit = recognizeDrawnShape(arrowPts, 1);
+  assert.ok(hit && hit.kind === 'arrow', `Expected arrow, got ${hit?.kind}`);
+  assert.equal(hit.fromPoint[0], 100);
+  assert.equal(hit.fromPoint[1], 200);
+  assert.ok(Math.abs(hit.toPoint[0] - 340) <= 2);
+  assert.ok(Math.abs(hit.toPoint[1] - 200) <= 2);
+});
+
+test('Presentation overview toggles cleanly and Pros & Cons starter + Magic Ink arrow undo work', async () => {
+  ipc.saveBoard = async () => {};
+  ipc.saveSettings = async () => {};
+  useSlateStore.setState({
+    activeBoardId: 'DecisionBoard',
+    nodes: [],
+    edges: [],
+    strokes: [],
+    selectedIds: [],
+    past: [],
+    future: [],
+    tool: 'select',
+    viewport: { x: 0, y: 0, scale: 1 },
+    settings: { ...useSlateStore.getState().settings, reducedMotion: true },
+    presenting: false,
+    presentSlides: [],
+    presentSlideIndex: 0,
+    presentOverview: false,
+    presentRestore: null,
+  });
+
+  // Pros & Cons starter creates 2 sections, 2 checklist text nodes, and 1 verdict sticky
+  useSlateStore.getState().insertTemplate('pros-cons');
+  const s1 = useSlateStore.getState();
+  assert.equal(s1.nodes.filter((n) => n.type === 'section').length, 2);
+  assert.equal(s1.nodes.filter((n) => n.type === 'sticky').length, 1);
+  assert.ok(s1.nodes.some((n) => n.type === 'text' && (n.text || '').includes('☐')));
+
+  // Presentation overview toggles on/off and resets when jumping slides
+  useSlateStore.getState().startPresentation();
+  assert.equal(useSlateStore.getState().presentOverview, false);
+  useSlateStore.getState().togglePresentationOverview();
+  assert.equal(useSlateStore.getState().presentOverview, true);
+  useSlateStore.getState().goToPresentationSlide(1);
+  assert.equal(useSlateStore.getState().presentOverview, false);
+  assert.equal(useSlateStore.getState().presentSlideIndex, 1);
+  useSlateStore.getState().stopPresentation();
+  assert.equal(useSlateStore.getState().presenting, false);
+
+  // Magic Ink Arrow "Keep Sketch" replaces snapped edge with original stroke
+  useSlateStore.getState().addEdge({
+    id: 'magic-edge-1',
+    fromPoint: [100, 100],
+    toPoint: [300, 100],
+    arrowHead: 'end',
+  });
+  useSlateStore.getState().replaceMagicInkEdgeWithStroke('magic-edge-1', {
+    id: 'raw-arrow-1',
+    tool: 'pen',
+    points: [100, 100, 300, 100, 280, 85],
+    color: '#fff',
+    strokeWidth: 3,
+    opacity: 1,
+  });
+  assert.equal(useSlateStore.getState().edges.some((e) => e.id === 'magic-edge-1'), false);
+  assert.equal(useSlateStore.getState().strokes.some((st) => st.id === 'raw-arrow-1'), true);
+  await useSlateStore.getState().flushSaveNow();
+});

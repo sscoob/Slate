@@ -3134,3 +3134,109 @@ body {
   border-radius: 999px;
   padding: 4px 10px;
 }
+
+/* v12.1: Presentation Slide Picker Popover & Trigger */
+.present-slide-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  transition: background 140ms var(--ease-out);
+}
+
+.present-slide-trigger:hover,
+.present-slide-trigger.active {
+  background: var(--panel-hover);
+}
+
+.present-dot {
+  color: var(--muted);
+  opacity: 0.6;
+}
+
+.present-slide-popover {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  min-width: 220px;
+  max-width: 300px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--panel-solid);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--depth);
+  z-index: 50;
+}
+
+.present-slide-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms var(--ease-out);
+}
+
+.present-slide-option:hover {
+  background: var(--panel-hover);
+}
+
+.present-slide-option.active {
+  background: var(--accent-bg);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.present-slide-num {
+  width: 20px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.72;
+  flex-shrink: 0;
+}
+
+.present-slide-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* v12.1: Bottom-left selection dimensions quick-fit pill */
+.bottom-left-sel-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  height: 26px;
+  border: none;
+  border-radius: 7px;
+  background: var(--accent-bg);
+  color: var(--accent-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 140ms var(--ease-out);
+}
+
+.bottom-left-sel-pill:hover {
+  opacity: 0.88;
+}

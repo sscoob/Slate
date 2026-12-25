@@ -7,7 +7,6 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { availableMonitors, getCurrentWindow } from '@tauri-apps/api/window';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { CanvasStage, getLastCursorWorld } from './components/CanvasStage';
-import { PresentationHud } from './components/PresentationHud';
 import { Sidebar } from './components/Sidebar';
 import { Toolbar } from './components/Toolbar';
 import { copyPngToSystemClipboard } from './clipboardPng';
@@ -37,6 +36,9 @@ const LinkModal = lazy(() =>
 );
 const MiniMap = lazy(() =>
   import('./components/MiniMap').then((m) => ({ default: m.MiniMap })),
+);
+const PresentationHud = lazy(() =>
+  import('./components/PresentationHud').then((m) => ({ default: m.PresentationHud })),
 );
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })),
@@ -525,7 +527,12 @@ export const App: React.FC = () => {
 
       // Presentation Mode owns navigation keys cleanly (no accidental board edits)
       if (state.presenting) {
-        if (e.key === 'Escape' || e.key === 'F5') {
+        const presentCombo = normalizeKeyEvent(e);
+        if (
+          e.key === 'Escape' ||
+          e.key === 'F5' ||
+          (presentCombo && presentCombo === state.settings.keybindings.startPresentation)
+        ) {
           e.preventDefault();
           state.stopPresentation();
           return;
@@ -549,6 +556,21 @@ export const App: React.FC = () => {
           e.preventDefault();
           state.goToPresentationSlide(state.presentSlides.length - 1);
           return;
+        }
+        if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+          if (e.key === 'o' || e.key === 'O' || e.key === 'g' || e.key === 'G') {
+            e.preventDefault();
+            state.togglePresentationOverview();
+            return;
+          }
+          if (e.key >= '1' && e.key <= '9') {
+            const targetIdx = Number(e.key) - 1;
+            if (targetIdx < state.presentSlides.length) {
+              e.preventDefault();
+              state.goToPresentationSlide(targetIdx);
+            }
+            return;
+          }
         }
         return;
       }
@@ -1050,8 +1072,8 @@ export const App: React.FC = () => {
       <CanvasStage spacePressed={spacePressed} />
       <Toolbar />
       <Sidebar />
-      <PresentationHud />
       <Suspense fallback={null}>
+        {presenting && <PresentationHud />}
         {findOpen && <FindBar />}
         {minimapOpen && <MiniMap />}
         {contextMenuOpen && <ContextMenu />}

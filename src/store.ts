@@ -120,6 +120,7 @@ interface SlateState {
   presenting: boolean;
   presentSlideIndex: number;
   presentSlides: PresentationSlide[];
+  presentOverview: boolean;
   presentRestore: { viewport: Viewport; tool: Tool; zenMode: boolean } | null;
   linkModalOpen: boolean;
   appPickerOpen: boolean;
@@ -187,8 +188,10 @@ interface SlateState {
   stopPresentation: () => void;
   goToPresentationSlide: (index: number) => void;
   stepPresentation: (delta: -1 | 1) => void;
+  togglePresentationOverview: () => void;
   insertTemplate: (templateId: BoardTemplateId) => void;
   replaceMagicInkNodeWithStroke: (nodeId: string, rawStroke: Stroke) => void;
+  replaceMagicInkEdgeWithStroke: (edgeId: string, rawStroke: Stroke) => void;
   setLinkModalOpen: (open: boolean) => void;
   setAppPickerOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
@@ -507,6 +510,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
       presenting: false,
       presentSlideIndex: 0,
       presentSlides: [],
+      presentOverview: false,
       presentRestore: null,
       brokenPaths: new Set<string>(),
       pendingExternalReload: false,
@@ -548,6 +552,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
     presenting: false,
     presentSlideIndex: 0,
     presentSlides: [],
+    presentOverview: false,
     presentRestore: null,
     linkModalOpen: false,
     appPickerOpen: false,
@@ -1086,6 +1091,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
         presenting: true,
         presentSlides: boardSlides,
         presentSlideIndex: startIdx,
+        presentOverview: false,
         presentRestore: restore,
         selectedIds: [],
         editingNodeId: null,
@@ -1108,7 +1114,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
       if (!s.presenting || s.presentSlides.length === 0) return;
       const clamped = Math.max(0, Math.min(s.presentSlides.length - 1, index));
       const slide = s.presentSlides[clamped];
-      set({ presentSlideIndex: clamped });
+      set({ presentSlideIndex: clamped, presentOverview: false });
       const winW = typeof window !== 'undefined' ? window.innerWidth : 1280;
       const winH = typeof window !== 'undefined' ? window.innerHeight : 800;
       const padX = 72;
@@ -1136,6 +1142,17 @@ export const useSlateStore = create<SlateState>((set, get) => {
       get().goToPresentationSlide(s.presentSlideIndex + delta);
     },
 
+    togglePresentationOverview: () => {
+      const s = get();
+      if (!s.presenting) return;
+      if (s.presentOverview) {
+        get().goToPresentationSlide(s.presentSlideIndex);
+        return;
+      }
+      set({ presentOverview: true });
+      get().zoomToFit(false);
+    },
+
     stopPresentation: () => {
       const s = get();
       if (!s.presenting) return;
@@ -1144,6 +1161,7 @@ export const useSlateStore = create<SlateState>((set, get) => {
         presenting: false,
         presentSlideIndex: 0,
         presentSlides: [],
+        presentOverview: false,
         presentRestore: null,
         tool: restore?.tool ?? 'select',
         zenMode: restore?.zenMode ?? false,
@@ -1189,6 +1207,19 @@ export const useSlateStore = create<SlateState>((set, get) => {
         nodes: st.nodes.filter((n) => n.id !== nodeId),
         strokes: [...st.strokes, norm],
         selectedIds: st.selectedIds.filter((id) => id !== nodeId),
+      }));
+      scheduleSave();
+      get().showToast('Kept original sketch');
+    },
+    replaceMagicInkEdgeWithStroke: (edgeId, rawStroke) => {
+      const s = get();
+      if (!s.edges.some((e) => e.id === edgeId)) return;
+      const norm = normalizeStroke(rawStroke);
+      get().pushHistory();
+      set((st) => ({
+        edges: st.edges.filter((e) => e.id !== edgeId),
+        strokes: [...st.strokes, norm],
+        selectedIds: st.selectedIds.filter((id) => id !== edgeId),
       }));
       scheduleSave();
       get().showToast('Kept original sketch');

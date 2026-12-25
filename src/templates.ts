@@ -1,6 +1,6 @@
 import type { CanvasEdge, CanvasNode } from './types';
 
-export type BoardTemplateId = 'flowchart' | 'kanban' | 'mindmap' | 'slides';
+export type BoardTemplateId = 'flowchart' | 'kanban' | 'mindmap' | 'slides' | 'pros-cons';
 
 export interface BoardTemplateMeta {
   id: BoardTemplateId;
@@ -13,6 +13,7 @@ export const BOARD_TEMPLATES: BoardTemplateMeta[] = [
   { id: 'kanban', label: 'Kanban Sprint', subtitle: '3 columns + checklists' },
   { id: 'mindmap', label: 'Mind Map', subtitle: 'Hub + 4 curved branches' },
   { id: 'slides', label: 'Slide Deck', subtitle: '3 frames · press F5 to present' },
+  { id: 'pros-cons', label: 'Pros & Cons', subtitle: '2 columns + checklist + verdict' },
 ];
 
 export interface GeneratedTemplate {
@@ -272,6 +273,85 @@ export function buildBoardTemplate(
       });
     }
     return { nodes, edges, label: 'Mind Map' };
+  }
+
+  if (id === 'pros-cons') {
+    const colW = 300;
+    const colH = 310;
+    const gap = 36;
+    const leftX = cx - colW - gap / 2;
+    const rightX = cx + gap / 2;
+    const topY = cy - colH / 2 - 40;
+    const sections: CanvasNode[] = [
+      {
+        id: makeId('section'),
+        type: 'section',
+        x: leftX,
+        y: topY,
+        width: colW,
+        height: colH,
+        color: 'rgba(16, 185, 129, 0.10)',
+        strokeColor: '#10b981',
+        strokeWidth: 1.5,
+        text: 'Pros',
+      },
+      {
+        id: makeId('section'),
+        type: 'section',
+        x: rightX,
+        y: topY,
+        width: colW,
+        height: colH,
+        color: 'rgba(244, 63, 94, 0.10)',
+        strokeColor: '#f43f5e',
+        strokeWidth: 1.5,
+        text: 'Cons',
+      },
+    ];
+    const contents: CanvasNode[] = [
+      {
+        id: makeId('text'),
+        type: 'text',
+        x: leftX + 20,
+        y: topY + 28,
+        width: colW - 40,
+        height: 220,
+        text: '☐ Fast to ship\n☐ Zero extra dependencies\n☐ Easy to maintain',
+        fontSize: 15,
+        lineHeight: 1.65,
+        textColor: '#e2e8f0',
+        textAlign: 'left',
+      },
+      {
+        id: makeId('text'),
+        type: 'text',
+        x: rightX + 20,
+        y: topY + 28,
+        width: colW - 40,
+        height: 220,
+        text: '☐ Needs user testing\n☐ Trade-off to revisit later',
+        fontSize: 15,
+        lineHeight: 1.65,
+        textColor: '#e2e8f0',
+        textAlign: 'left',
+      },
+      {
+        id: makeId('sticky'),
+        type: 'sticky',
+        x: cx - 150,
+        y: topY + colH + 28,
+        width: 300,
+        height: 112,
+        color: '#2b2416',
+        strokeColor: '#f59e0b',
+        strokeWidth: 1.5,
+        text: 'Verdict\nWrite the final call here...',
+        fontSize: 14.5,
+        textColor: '#fef3c7',
+        textAlign: 'left',
+      },
+    ];
+    return { nodes: [...sections, ...contents], edges: [], label: 'Pros & Cons' };
   }
 
   // 'slides' — 3 crisp 16:9 Presentation Sections ready for F5

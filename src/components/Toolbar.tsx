@@ -62,6 +62,7 @@ import {
 } from 'lucide-react';
 import {
   applyTextCase,
+  computeBoundsForItems,
   cycleListFormat,
   extractDocumentColors,
   formatCompactKeybind,
@@ -1782,7 +1783,7 @@ export const Toolbar: React.FC = () => {
         )}
       </div>
 
-      {/* Bottom-Left Compact Grid Toggle */}
+      {/* Bottom-Left Compact Grid Toggle + Multi-Select Quick-Fit Pill */}
       <div className="floating-bar bottom-left">
         <button
           className={`icon-btn ${settings.gridStyle !== 'off' ? 'active' : ''}`}
@@ -1791,6 +1792,7 @@ export const Toolbar: React.FC = () => {
         >
           <Grid3X3 size={15} />
         </button>
+        <SelectionBoundsPill />
       </div>
 
       {/* Bottom-Right Subtle Zoom Pill (isolated so zooming never re-renders the main Toolbar) */}
@@ -1798,6 +1800,47 @@ export const Toolbar: React.FC = () => {
     </>
   );
 };
+
+const SelectionBoundsPill: React.FC = React.memo(() => {
+  const selectedIds = useSlateStore((s) => s.selectedIds);
+  const nodes = useSlateStore((s) => s.nodes);
+  const edges = useSlateStore((s) => s.edges);
+  const strokes = useSlateStore((s) => s.strokes);
+  const zoomToFit = useSlateStore((s) => s.zoomToFit);
+
+  const info = useMemo(() => {
+    if (selectedIds.length < 2) return null;
+    const selSet = new Set(selectedIds);
+    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+    const bounds = computeBoundsForItems(
+      nodes.filter((n) => selSet.has(n.id)),
+      edges.filter((e) => selSet.has(e.id)),
+      strokes.filter((st) => selSet.has(st.id)),
+      nodeMap,
+    );
+    if (!bounds) return null;
+    return {
+      count: selectedIds.length,
+      w: Math.round(bounds.width),
+      h: Math.round(bounds.height),
+    };
+  }, [selectedIds, nodes, edges, strokes]);
+
+  if (!info) return null;
+  return (
+    <>
+      <div className="divider" />
+      <button
+        type="button"
+        className="bottom-left-sel-pill"
+        title="Zoom to fit selection (Shift+2)"
+        onClick={() => zoomToFit(true)}
+      >
+        {info.count} · {info.w} × {info.h}
+      </button>
+    </>
+  );
+});
 
 const ZoomPill: React.FC = React.memo(() => {
   const zoomPct = useSlateStore((s) => Math.round(s.viewport.scale * 100));

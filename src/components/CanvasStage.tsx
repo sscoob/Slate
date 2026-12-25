@@ -14,7 +14,7 @@ import {
 } from '../strokeSmoothing.ts';
 import { recognizeDrawnShape, type RecognizedShape } from '../shapeRecognizer.ts';
 import { BOARD_TEMPLATES, type BoardTemplateId } from '../templates';
-import { GitBranch, Kanban, Network, Presentation } from 'lucide-react';
+import { GitBranch, Kanban, Network, Presentation, Scale } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Konva from 'konva';
 import { useCanvasMotion, skipSpawnFx, suppressSpawnFx } from '../canvasMotion';
@@ -1536,6 +1536,35 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
               st.addStroke(rawStroke);
             },
           });
+        } else if (snapped.kind === 'arrow') {
+          const edgeId = makeId('edge');
+          const snapR = 24 / viewport.scale;
+          const fromSnap = findMagneticAnchor(snapped.fromPoint[0], snapped.fromPoint[1], nodes, snapR);
+          const toSnap = findMagneticAnchor(
+            snapped.toPoint[0],
+            snapped.toPoint[1],
+            nodes,
+            snapR,
+            fromSnap?.nodeId,
+          );
+          addEdge({
+            id: edgeId,
+            fromNode: fromSnap?.nodeId,
+            fromSide: fromSnap?.side,
+            fromPoint: fromSnap ? undefined : snapped.fromPoint,
+            toNode: toSnap?.nodeId,
+            toSide: toSnap?.side,
+            toPoint: toSnap ? undefined : snapped.toPoint,
+            color: draftStroke.color,
+            strokeWidth: Math.max(2, Math.min(8, draftStroke.strokeWidth)),
+            strokeStyle: 'solid',
+            lineStyle: 'straight',
+            arrowHead: 'end',
+          });
+          showToast('Snapped to Arrow', {
+            label: 'Keep Sketch',
+            run: () => useSlateStore.getState().replaceMagicInkEdgeWithStroke(edgeId, rawStroke),
+          });
         } else {
           const id = makeId(snapped.kind);
           addNode({
@@ -2384,8 +2413,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                   ? GitBranch
                   : tpl.id === 'kanban'
                     ? Kanban
-                    : tpl.id === 'mindmap'
-                      ? Network
+                  : tpl.id === 'mindmap'
+                    ? Network
+                    : tpl.id === 'pros-cons'
+                      ? Scale
                       : Presentation;
               return (
                 <button
@@ -2507,11 +2538,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
             const topX =
               magicSnapPreview.kind === 'line'
                 ? (magicSnapPreview.points[0] + magicSnapPreview.points[2]) / 2
-                : magicSnapPreview.x + magicSnapPreview.width / 2;
+                : magicSnapPreview.kind === 'arrow'
+                  ? (magicSnapPreview.fromPoint[0] + magicSnapPreview.toPoint[0]) / 2
+                  : magicSnapPreview.x + magicSnapPreview.width / 2;
             const topY =
               magicSnapPreview.kind === 'line'
                 ? Math.min(magicSnapPreview.points[1], magicSnapPreview.points[3]) - 14 / s
-                : magicSnapPreview.y - 14 / s;
+                : magicSnapPreview.kind === 'arrow'
+                  ? Math.min(magicSnapPreview.fromPoint[1], magicSnapPreview.toPoint[1]) - 14 / s
+                  : magicSnapPreview.y - 14 / s;
             return (
               <Group listening={false}>
                 {magicSnapPreview.kind === 'line' ? (
@@ -2520,6 +2555,24 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                     stroke={settings.accentColor}
                     strokeWidth={draftStroke.strokeWidth}
                     lineCap="round"
+                    shadowColor={settings.accentColor}
+                    shadowBlur={10 / s}
+                  />
+                ) : magicSnapPreview.kind === 'arrow' ? (
+                  <Arrow
+                    points={[
+                      magicSnapPreview.fromPoint[0],
+                      magicSnapPreview.fromPoint[1],
+                      magicSnapPreview.toPoint[0],
+                      magicSnapPreview.toPoint[1],
+                    ]}
+                    stroke={settings.accentColor}
+                    fill={settings.accentColor}
+                    strokeWidth={Math.max(2, Math.min(8, draftStroke.strokeWidth))}
+                    pointerLength={11 / Math.min(1.5, Math.max(0.6, s))}
+                    pointerWidth={10 / Math.min(1.5, Math.max(0.6, s))}
+                    lineCap="round"
+                    lineJoin="round"
                     shadowColor={settings.accentColor}
                     shadowBlur={10 / s}
                   />
@@ -3423,11 +3476,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
             const topX =
               magicSnapPreview.kind === 'line'
                 ? (magicSnapPreview.points[0] + magicSnapPreview.points[2]) / 2
-                : magicSnapPreview.x + magicSnapPreview.width / 2;
+                : magicSnapPreview.kind === 'arrow'
+                  ? (magicSnapPreview.fromPoint[0] + magicSnapPreview.toPoint[0]) / 2
+                  : magicSnapPreview.x + magicSnapPreview.width / 2;
             const topY =
               magicSnapPreview.kind === 'line'
                 ? Math.min(magicSnapPreview.points[1], magicSnapPreview.points[3]) - 14 / s
-                : magicSnapPreview.y - 14 / s;
+                : magicSnapPreview.kind === 'arrow'
+                  ? Math.min(magicSnapPreview.fromPoint[1], magicSnapPreview.toPoint[1]) - 14 / s
+                  : magicSnapPreview.y - 14 / s;
             return (
               <Group listening={false}>
                 {magicSnapPreview.kind === 'line' ? (
@@ -3436,6 +3493,24 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                     stroke={settings.accentColor}
                     strokeWidth={draftStroke.strokeWidth}
                     lineCap="round"
+                    shadowColor={settings.accentColor}
+                    shadowBlur={10 / s}
+                  />
+                ) : magicSnapPreview.kind === 'arrow' ? (
+                  <Arrow
+                    points={[
+                      magicSnapPreview.fromPoint[0],
+                      magicSnapPreview.fromPoint[1],
+                      magicSnapPreview.toPoint[0],
+                      magicSnapPreview.toPoint[1],
+                    ]}
+                    stroke={settings.accentColor}
+                    fill={settings.accentColor}
+                    strokeWidth={Math.max(2, Math.min(8, draftStroke.strokeWidth))}
+                    pointerLength={11 / Math.min(1.5, Math.max(0.6, s))}
+                    pointerWidth={10 / Math.min(1.5, Math.max(0.6, s))}
+                    lineCap="round"
+                    lineJoin="round"
                     shadowColor={settings.accentColor}
                     shadowBlur={10 / s}
                   />
