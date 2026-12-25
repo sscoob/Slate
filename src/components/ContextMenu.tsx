@@ -23,6 +23,7 @@ import {
   Palette,
   Paintbrush,
   Pencil,
+  Play,
   RotateCcw,
   Scissors,
   Trash2,
@@ -71,6 +72,7 @@ const ContextMenuInner: React.FC<{ menu: NonNullable<ReturnType<typeof useSlateS
   const updateNode = useSlateStore((s) => s.updateNode);
   const pulseNode = useSlateStore((s) => s.pulseNode);
   const fitSectionToContents = useSlateStore((s) => s.fitSectionToContents);
+  const startPresentation = useSlateStore((s) => s.startPresentation);
   const addNode = useSlateStore((s) => s.addNode);
   const showToast = useSlateStore((s) => s.showToast);
   const copiedStyle = useSlateStore((s) => s.copiedStyle);
@@ -213,6 +215,15 @@ const ContextMenuInner: React.FC<{ menu: NonNullable<ReturnType<typeof useSlateS
                 }}
               >
                 <Maximize2 size={14} /> Fit to Contents
+              </button>
+              <button
+                onClick={() => {
+                  const sid = targetSectionNode.id;
+                  close();
+                  startPresentation(sid);
+                }}
+              >
+                <Play size={14} /> Present from Here
               </button>
               <div className="menu-sep" />
             </>

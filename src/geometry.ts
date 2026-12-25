@@ -3114,3 +3114,61 @@ export function flipSelectionItems(
 
   return { nodes: nextNodes, strokes: nextStrokes, edges: nextEdges, changed: true };
 }
+
+export interface PresentationSlide {
+  id: string | null;
+  title: string;
+  box: RectBox;
+}
+
+/**
+ * Orders labeled Section frames in clean reading order (top-to-bottom rows with
+ * vertical overlap tolerance, left-to-right within each row) for Presentation Mode.
+ */
+export function orderPresentationSections(nodes: CanvasNode[]): PresentationSlide[] {
+  const sections = nodes
+    .filter((n) => n.type === 'section')
+    .map((n) => ({ node: n, box: getRotatedAABB(n) }));
+  if (sections.length === 0) return [];
+
+  sections.sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x);
+  const rows: Array<{ top: number; bottom: number; items: typeof sections }> = [];
+  for (const item of sections) {
+    const midY = item.box.y + item.box.height / 2;
+    const row = rows.find((r) => midY >= r.top && midY <= r.bottom);
+    if (row) {
+      row.items.push(item);
+      row.top = Math.min(row.top, item.box.y);
+      row.bottom = Math.max(row.bottom, item.box.y + item.box.height);
+    } else {
+      rows.push({ top: item.box.y, bottom: item.box.y + item.box.height, items: [item] });
+    }
+  }
+
+  const ordered: PresentationSlide[] = [];
+  for (const row of rows) {
+    row.items.sort((a, b) => a.box.x - b.box.x);
+    for (const item of row.items) {
+      const label = (item.node.text || '').trim() || `Slide ${ordered.length + 1}`;
+      ordered.push({ id: item.node.id, title: label, box: item.box });
+    }
+  }
+  return ordered;
+}
+
+/**
+ * Computes a zoom-adaptive CSS grid spacing (steps by powers of 2 when zoomed out
+ * so dots/lines never crowd into visual mush) and subtle screen-space opacity.
+ */
+export function computeAdaptiveGrid(
+  baseSpacing: number,
+  scale: number,
+): { spacingPx: number; opacity: number } {
+  const safeBase = Math.max(8, Number.isFinite(baseSpacing) ? baseSpacing : 28);
+  const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  let spacing = safeBase * safeScale;
+  while (spacing < 16) spacing *= 2;
+  while (spacing > 120) spacing /= 2;
+  const opacity = safeScale < 0.25 ? 0.55 : safeScale < 0.5 ? 0.78 : 1;
+  return { spacingPx: Math.round(spacing * 100) / 100, opacity };
+}

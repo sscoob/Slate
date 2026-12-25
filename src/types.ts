@@ -303,6 +303,7 @@ export type ActionId =
   | 'zoomOut'
   | 'toggleSidebar'
   | 'toggleZenMode'
+  | 'startPresentation'
   | 'openSettings'
   | 'commandPalette'
   | 'findInBoard'
@@ -322,6 +323,7 @@ export interface SlateSettings {
   invertZoom: boolean;
   snapToObjects: boolean;
   snapToGrid: boolean;
+  magicInkSnap?: boolean;
   showTextHoverOutline: boolean;
   gridStyle: 'dots' | 'lines' | 'off';
   gridSpacing: number;
@@ -386,6 +388,7 @@ export const DEFAULT_KEYBINDINGS: Record<ActionId, string> = {
   zoomOut: 'ctrl+-',
   toggleSidebar: 'ctrl+b',
   toggleZenMode: 'ctrl+\\',
+  startPresentation: 'f5',
   openSettings: 'ctrl+,',
   commandPalette: 'ctrl+k',
   findInBoard: 'ctrl+f',
@@ -402,6 +405,7 @@ export const DEFAULT_SETTINGS: SlateSettings = {
   invertZoom: false,
   snapToObjects: true,
   snapToGrid: false,
+  magicInkSnap: true,
   showTextHoverOutline: true,
   gridStyle: 'dots',
   gridSpacing: 28,

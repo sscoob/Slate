@@ -42,6 +42,7 @@ import {
   MousePointer2,
   Pencil,
   Pipette,
+  Play,
   Plus,
   RectangleHorizontal,
   Redo2,
@@ -1521,6 +1522,8 @@ export const Toolbar: React.FC = () => {
         {/* Contextual Pill: Align & Distribute (2+ items) */}
         {showAlignBar && (
           <div className="floating-bar sub-bar">
+            <span className="sel-count-badge">{selectedIds.length} selected</span>
+            <div className="divider" />
             <span className="sub-label">Align</span>
             <button className="mini-icon-btn" title="Align Left" onClick={() => alignSelected('left')}>
               <AlignStartVertical size={14} />
@@ -1804,6 +1807,7 @@ const ZoomPill: React.FC = React.memo(() => {
   const zoomToFit = useSlateStore((s) => s.zoomToFit);
   const resetViewport = useSlateStore((s) => s.resetViewport);
   const setMinimapOpen = useSlateStore((s) => s.setMinimapOpen);
+  const startPresentation = useSlateStore((s) => s.startPresentation);
 
   return (
     <div className="floating-bar bottom-right zoom-pill">
@@ -1844,6 +1848,13 @@ const ZoomPill: React.FC = React.memo(() => {
         onClick={() => setMinimapOpen(!minimapOpen)}
       >
         <MapIcon size={14} />
+      </button>
+      <button
+        className="icon-btn sm"
+        title={`Present Slides (${formatKeybinding(kb.startPresentation)})`}
+        onClick={() => startPresentation()}
+      >
+        <Play size={13} />
       </button>
     </div>
   );

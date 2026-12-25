@@ -102,6 +102,7 @@ const KEYBIND_GROUPS: KeybindGroup[] = [
       { id: 'zoomOut', label: 'Zoom Out' },
       { id: 'toggleSidebar', label: 'Toggle Boards Sidebar' },
       { id: 'toggleZenMode', label: 'Toggle Zen Mode' },
+      { id: 'startPresentation', label: 'Present Board Slides' },
       { id: 'openSettings', label: 'Open Settings' },
       { id: 'commandPalette', label: 'Command Palette' },
       { id: 'findInBoard', label: 'Find on Board' },
@@ -631,6 +632,21 @@ export const SettingsModal: React.FC = () => {
                         checked={settings.snapToGrid}
                         onChange={(e) =>
                           updateSettings({ snapToGrid: e.target.checked })
+                        }
+                      />
+                    </label>
+                  )}
+                  {matches('magic ink hold pen snap shapes draw recognize') && (
+                    <label className="setting-row clickable-row">
+                      <div className="setting-meta">
+                        <span>Magic Ink (Hold pen to snap shapes)</span>
+                        <small>Pause briefly at the end of a Pen stroke to snap into a clean circle, box, diamond, triangle, or line</small>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={settings.magicInkSnap !== false}
+                        onChange={(e) =>
+                          updateSettings({ magicInkSnap: e.target.checked })
                         }
                       />
                     </label>

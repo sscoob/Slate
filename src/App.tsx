@@ -7,6 +7,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { availableMonitors, getCurrentWindow } from '@tauri-apps/api/window';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { CanvasStage, getLastCursorWorld } from './components/CanvasStage';
+import { PresentationHud } from './components/PresentationHud';
 import { Sidebar } from './components/Sidebar';
 import { Toolbar } from './components/Toolbar';
 import { copyPngToSystemClipboard } from './clipboardPng';
@@ -133,6 +134,7 @@ export const App: React.FC = () => {
   const sidebarOpen = useSlateStore((s) => s.sidebarOpen);
   const zenMode = useSlateStore((s) => s.zenMode);
   const setZenMode = useSlateStore((s) => s.setZenMode);
+  const presenting = useSlateStore((s) => s.presenting);
   const linkModalOpen = useSlateStore((s) => s.linkModalOpen);
   const appPickerOpen = useSlateStore((s) => s.appPickerOpen);
   const settingsOpen = useSlateStore((s) => s.settingsOpen);
@@ -498,6 +500,10 @@ export const App: React.FC = () => {
         case 'toggleZenMode':
           state.toggleZenMode();
           break;
+        case 'startPresentation':
+          if (state.presenting) state.stopPresentation();
+          else state.startPresentation();
+          break;
         case 'openSettings':
           state.setSettingsOpen(!state.settingsOpen);
           break;
@@ -516,6 +522,36 @@ export const App: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
       const state = useSlateStore.getState();
+
+      // Presentation Mode owns navigation keys cleanly (no accidental board edits)
+      if (state.presenting) {
+        if (e.key === 'Escape' || e.key === 'F5') {
+          e.preventDefault();
+          state.stopPresentation();
+          return;
+        }
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === ' ') {
+          e.preventDefault();
+          state.stepPresentation(1);
+          return;
+        }
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Backspace') {
+          e.preventDefault();
+          state.stepPresentation(-1);
+          return;
+        }
+        if (e.key === 'Home') {
+          e.preventDefault();
+          state.goToPresentationSlide(0);
+          return;
+        }
+        if (e.key === 'End') {
+          e.preventDefault();
+          state.goToPresentationSlide(state.presentSlides.length - 1);
+          return;
+        }
+        return;
+      }
 
       // Close modals on Escape
       if (e.key === 'Escape') {
@@ -1009,10 +1045,12 @@ export const App: React.FC = () => {
     <div
       className={`slate-app ${zenMode ? 'zen-mode' : ''}`}
       data-sidebar-open={sidebarOpen ? 'true' : 'false'}
+      data-presenting={presenting ? 'true' : undefined}
     >
       <CanvasStage spacePressed={spacePressed} />
       <Toolbar />
       <Sidebar />
+      <PresentationHud />
       <Suspense fallback={null}>
         {findOpen && <FindBar />}
         {minimapOpen && <MiniMap />}

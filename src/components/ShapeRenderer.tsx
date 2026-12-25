@@ -26,6 +26,14 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
   const strokeWidth = node.strokeWidth ?? (sticky ? STICKY_STYLE.strokeWidth : 2);
   const dash = node.strokeStyle === 'dashed' ? DASH_PATTERN : undefined;
   const opacity = node.opacity ?? 1;
+  const shapeShadow = fill
+    ? {
+        shadowColor: '#000',
+        shadowOpacity: 0.24,
+        shadowBlur: 10,
+        shadowOffsetY: 3,
+      }
+    : {};
 
   const renderGeom = () => {
     switch (node.type) {
@@ -42,17 +50,24 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
               dash={dash}
               opacity={opacity}
               shadowColor="#000"
-              shadowOpacity={0.32}
-              shadowBlur={8}
-              shadowOffsetY={3}
+              shadowOpacity={0.34}
+              shadowBlur={14}
+              shadowOffsetY={5}
               perfectDrawEnabled={false}
               shadowForStrokeEnabled={false}
+            />
+            <Line
+              points={[6, 1.5, Math.max(8, w - 6), 1.5]}
+              stroke="rgba(255, 255, 255, 0.14)"
+              strokeWidth={1}
+              listening={false}
+              perfectDrawEnabled={false}
             />
             <Line
               points={corner}
               closed
               fill={stroke}
-              opacity={opacity * 0.35}
+              opacity={opacity * 0.42}
               listening={false}
               perfectDrawEnabled={false}
             />
@@ -69,7 +84,8 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
             strokeWidth={strokeWidth}
             dash={dash}
             opacity={opacity}
-            cornerRadius={2}
+            cornerRadius={3}
+            {...shapeShadow}
             perfectDrawEnabled={false}
             shadowForStrokeEnabled={false}
           />
@@ -85,6 +101,7 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
             dash={dash}
             opacity={opacity}
             cornerRadius={Math.min(18, Math.min(w, h) * 0.22)}
+            {...shapeShadow}
             perfectDrawEnabled={false}
             shadowForStrokeEnabled={false}
           />
@@ -100,6 +117,7 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
             dash={dash}
             opacity={opacity}
             cornerRadius={Math.min(w, h) / 2}
+            {...shapeShadow}
             perfectDrawEnabled={false}
             shadowForStrokeEnabled={false}
           />
@@ -116,6 +134,7 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
             strokeWidth={strokeWidth}
             dash={dash}
             opacity={opacity}
+            {...shapeShadow}
             perfectDrawEnabled={false}
             shadowForStrokeEnabled={false}
           />
@@ -131,6 +150,7 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
             dash={dash}
             opacity={opacity}
             lineJoin="round"
+            {...shapeShadow}
             perfectDrawEnabled={false}
             shadowForStrokeEnabled={false}
           />
@@ -146,6 +166,7 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
             dash={dash}
             opacity={opacity}
             lineJoin="round"
+            {...shapeShadow}
             perfectDrawEnabled={false}
             shadowForStrokeEnabled={false}
           />
@@ -161,6 +182,7 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
             dash={dash}
             opacity={opacity}
             lineJoin="round"
+            {...shapeShadow}
             perfectDrawEnabled={false}
             shadowForStrokeEnabled={false}
           />
@@ -176,6 +198,7 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
             dash={dash}
             opacity={opacity}
             lineJoin="round"
+            {...shapeShadow}
             perfectDrawEnabled={false}
             shadowForStrokeEnabled={false}
           />

@@ -1,5 +1,5 @@
 import { formatPlatformHint } from '../platform.ts';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Lock, MoreHorizontal, Paintbrush, Trash2, Unlock } from 'lucide-react';
 import { computeBoundsForItems, composeCropRect, computeCroppedFrame, worldToLocal } from '../geometry';
 import { useSlateStore } from '../store';
@@ -185,6 +185,14 @@ const SelectionOverlayInner: React.FC<SelectionOverlayProps> = ({
     return { bounds, locked };
   }, [nodes, edges, strokes, selectedIds]);
 
+  const [topClearance, setTopClearance] = useState(128);
+  useLayoutEffect(() => {
+    const stack = document.querySelector('.floating-stack.top-center');
+    const bottom = stack ? stack.getBoundingClientRect().bottom : 0;
+    const next = Math.max(128 * uiScale, Math.ceil(bottom + 14));
+    setTopClearance((prev) => (Math.abs(prev - next) >= 1 ? next : prev));
+  }, [selectedIds, uiScale, showPill]);
+
   let pillPos: { left: number; top: number } | null = null;
   const anyLocked = selectionInfo?.locked ?? false;
   if (showPill && selectionInfo?.bounds) {
@@ -192,7 +200,7 @@ const SelectionOverlayInner: React.FC<SelectionOverlayProps> = ({
     const minLeft = (sidebarOpen ? 286 : 120) * uiScale;
     const maxLeft = Math.max(minLeft, window.innerWidth - 120 * uiScale);
     const centerX = (bounds.x + bounds.width / 2) * viewport.scale + viewport.x;
-    const safeTop = 128 * uiScale;
+    const safeTop = Math.max(128 * uiScale, topClearance);
     const aboveY = bounds.y * viewport.scale + viewport.y - 52 * uiScale;
     const belowY = (bounds.y + bounds.height) * viewport.scale + viewport.y + 54 * uiScale;
     const chosenTop =

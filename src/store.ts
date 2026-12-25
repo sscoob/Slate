@@ -18,13 +18,16 @@ import {
   normalizeHexColor,
   normalizeNode,
   normalizeStroke,
+  orderPresentationSections,
   selectionPlainText,
   SWAPPABLE_SHAPE_KINDS,
   STICKY_STYLE,
   findSimilarItemIds,
   swapEdgeEndpoints,
   tidyUpNodes,
+  type PresentationSlide,
 } from './geometry';
+import { buildBoardTemplate, type BoardTemplateId } from './templates';
 import { ipc } from './ipc';
 import {
   DEFAULT_KEYBINDINGS,
@@ -114,6 +117,10 @@ interface SlateState {
   pulseNodeId: string | null;
   sidebarOpen: boolean;
   zenMode: boolean;
+  presenting: boolean;
+  presentSlideIndex: number;
+  presentSlides: PresentationSlide[];
+  presentRestore: { viewport: Viewport; tool: Tool; zenMode: boolean } | null;
   linkModalOpen: boolean;
   appPickerOpen: boolean;
   settingsOpen: boolean;
@@ -176,6 +183,12 @@ interface SlateState {
   setSidebarOpen: (open: boolean) => void;
   setZenMode: (open: boolean) => void;
   toggleZenMode: () => void;
+  startPresentation: (startSectionId?: string) => void;
+  stopPresentation: () => void;
+  goToPresentationSlide: (index: number) => void;
+  stepPresentation: (delta: -1 | 1) => void;
+  insertTemplate: (templateId: BoardTemplateId) => void;
+  replaceMagicInkNodeWithStroke: (nodeId: string, rawStroke: Stroke) => void;
   setLinkModalOpen: (open: boolean) => void;
   setAppPickerOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
@@ -491,6 +504,10 @@ export const useSlateStore = create<SlateState>((set, get) => {
       findQuery: '',
       findMatchIndex: -1,
       pulseNodeId: null,
+      presenting: false,
+      presentSlideIndex: 0,
+      presentSlides: [],
+      presentRestore: null,
       brokenPaths: new Set<string>(),
       pendingExternalReload: false,
       saveStatus: 'saved',
@@ -528,6 +545,10 @@ export const useSlateStore = create<SlateState>((set, get) => {
     pulseNodeId: null,
     sidebarOpen: false,
     zenMode: false,
+    presenting: false,
+    presentSlideIndex: 0,
+    presentSlides: [],
+    presentRestore: null,
     linkModalOpen: false,
     appPickerOpen: false,
     settingsOpen: false,
@@ -1038,6 +1059,140 @@ export const useSlateStore = create<SlateState>((set, get) => {
       const next = !get().zenMode;
       set({ zenMode: next, ...(next ? { sidebarOpen: false, findOpen: false } : {}) });
     },
+
+    startPresentation: (startSectionId) => {
+      const s = get();
+      const slides = orderPresentationSections(s.nodes);
+      const boardSlides: PresentationSlide[] =
+        slides.length > 0
+          ? slides
+          : (() => {
+              const nodeMap = new Map(s.nodes.map((n) => [n.id, n]));
+              const b = computeBoundsForItems(s.nodes, s.edges, s.strokes, nodeMap);
+              if (!b) return [];
+              return [{ id: null, title: s.activeBoardId || 'Board', box: b }];
+            })();
+      if (boardSlides.length === 0) {
+        get().showToast('Nothing to present on this board');
+        return;
+      }
+      const startIdx = startSectionId
+        ? Math.max(0, boardSlides.findIndex((sl) => sl.id === startSectionId))
+        : 0;
+      const restore = s.presenting
+        ? s.presentRestore
+        : { viewport: { ...s.viewport }, tool: s.tool, zenMode: s.zenMode };
+      set({
+        presenting: true,
+        presentSlides: boardSlides,
+        presentSlideIndex: startIdx,
+        presentRestore: restore,
+        selectedIds: [],
+        editingNodeId: null,
+        editingEdgeId: null,
+        croppingNodeId: null,
+        contextMenu: null,
+        sidebarOpen: false,
+        minimapOpen: false,
+        findOpen: false,
+        commandPaletteOpen: false,
+        toast: null,
+        toastAction: null,
+        tool: 'laser',
+      });
+      get().goToPresentationSlide(startIdx);
+    },
+
+    goToPresentationSlide: (index) => {
+      const s = get();
+      if (!s.presenting || s.presentSlides.length === 0) return;
+      const clamped = Math.max(0, Math.min(s.presentSlides.length - 1, index));
+      const slide = s.presentSlides[clamped];
+      set({ presentSlideIndex: clamped });
+      const winW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+      const winH = typeof window !== 'undefined' ? window.innerHeight : 800;
+      const padX = 72;
+      const padTop = 54;
+      const padBottom = 92;
+      const availW = Math.max(200, winW - padX * 2);
+      const availH = Math.max(180, winH - padTop - padBottom);
+      const scale = Math.min(
+        2.2,
+        Math.max(0.15, Math.min(availW / Math.max(40, slide.box.width), availH / Math.max(40, slide.box.height))),
+      );
+      const cx = slide.box.x + slide.box.width / 2;
+      const cy = slide.box.y + slide.box.height / 2;
+      const centerY = padTop + availH / 2;
+      get().animateViewportTo({
+        scale,
+        x: winW / 2 - cx * scale,
+        y: centerY - cy * scale,
+      });
+    },
+
+    stepPresentation: (delta) => {
+      const s = get();
+      if (!s.presenting) return;
+      get().goToPresentationSlide(s.presentSlideIndex + delta);
+    },
+
+    stopPresentation: () => {
+      const s = get();
+      if (!s.presenting) return;
+      const restore = s.presentRestore;
+      set({
+        presenting: false,
+        presentSlideIndex: 0,
+        presentSlides: [],
+        presentRestore: null,
+        tool: restore?.tool ?? 'select',
+        zenMode: restore?.zenMode ?? false,
+      });
+      if (restore?.viewport) {
+        get().animateViewportTo(restore.viewport);
+      }
+    },
+
+    insertTemplate: (templateId) => {
+      const s = get();
+      const wasEmpty = s.nodes.length === 0 && s.edges.length === 0 && s.strokes.length === 0;
+      const winW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+      const winH = typeof window !== 'undefined' ? window.innerHeight : 800;
+      const center = {
+        x: (winW / 2 - s.viewport.x) / s.viewport.scale,
+        y: (winH / 2 - s.viewport.y) / s.viewport.scale,
+      };
+      const generated = buildBoardTemplate(templateId, center, s.settings.accentColor, makeId);
+      const sections = generated.nodes.filter((n) => n.type === 'section');
+      const others = generated.nodes.filter((n) => n.type !== 'section');
+      get().pushHistory();
+      set((st) => ({
+        nodes: [...sections, ...st.nodes, ...others],
+        edges: [...st.edges, ...generated.edges],
+        selectedIds: wasEmpty ? [] : generated.nodes.map((n) => n.id),
+        tool: 'select',
+        toolLocked: false,
+      }));
+      scheduleSave();
+      if (wasEmpty) {
+        get().zoomToFit(false);
+      }
+      get().showToast(`Inserted ${generated.label}`);
+    },
+
+    replaceMagicInkNodeWithStroke: (nodeId, rawStroke) => {
+      const s = get();
+      if (!s.nodes.some((n) => n.id === nodeId)) return;
+      const norm = normalizeStroke(rawStroke);
+      get().pushHistory();
+      set((st) => ({
+        nodes: st.nodes.filter((n) => n.id !== nodeId),
+        strokes: [...st.strokes, norm],
+        selectedIds: st.selectedIds.filter((id) => id !== nodeId),
+      }));
+      scheduleSave();
+      get().showToast('Kept original sketch');
+    },
     setLinkModalOpen: (linkModalOpen) => set({ linkModalOpen }),
     setAppPickerOpen: (appPickerOpen) => set({ appPickerOpen }),
     setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
@@ -1190,8 +1345,10 @@ export const useSlateStore = create<SlateState>((set, get) => {
       }
 
       const pad = 96;
-      const availW = Math.max(200, window.innerWidth - pad * 2);
-      const availH = Math.max(200, window.innerHeight - pad * 2);
+      const winW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+      const winH = typeof window !== 'undefined' ? window.innerHeight : 800;
+      const availW = Math.max(200, winW - pad * 2);
+      const availH = Math.max(200, winH - pad * 2);
       const scale = Math.min(
         2,
         Math.max(0.1, Math.min(availW / bounds.width, availH / bounds.height)),
@@ -1200,8 +1357,8 @@ export const useSlateStore = create<SlateState>((set, get) => {
       const cy = bounds.y + bounds.height / 2;
       get().animateViewportTo({
         scale,
-        x: Math.round(window.innerWidth / 2 - cx * scale),
-        y: Math.round(window.innerHeight / 2 - cy * scale),
+        x: Math.round(winW / 2 - cx * scale),
+        y: Math.round(winH / 2 - cy * scale),
       });
     },
 

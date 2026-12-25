@@ -21,6 +21,8 @@ import {
   Palette,
   PanelLeft,
   Pencil,
+  Play,
+  Presentation,
   Redo2,
   RotateCcw,
   Shapes,
@@ -36,6 +38,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useSlateStore } from '../store';
+import { BOARD_TEMPLATES } from '../templates';
 
 interface PaletteItem {
   id: string;
@@ -319,6 +322,28 @@ const CommandPaletteInner: React.FC = () => {
           toggleZenMode();
         },
       },
+      {
+        id: 'act-present',
+        group: 'Actions',
+        label: 'Present Board Slides',
+        hint: formatKeybinding(settings.keybindings.startPresentation),
+        icon: <Play size={14} />,
+        run: () => {
+          close();
+          useSlateStore.getState().startPresentation();
+        },
+      },
+      ...BOARD_TEMPLATES.map((tpl) => ({
+        id: `act-tpl-${tpl.id}`,
+        group: 'Actions' as const,
+        label: `Insert Template: ${tpl.label}`,
+        hint: tpl.subtitle,
+        icon: <Presentation size={14} />,
+        run: () => {
+          close();
+          useSlateStore.getState().insertTemplate(tpl.id);
+        },
+      })),
       {
         id: 'act-map',
         group: 'Actions',

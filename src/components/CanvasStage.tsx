@@ -12,6 +12,9 @@ import {
   finalizeStrokePoints,
   traceSmoothStrokePath,
 } from '../strokeSmoothing.ts';
+import { recognizeDrawnShape, type RecognizedShape } from '../shapeRecognizer.ts';
+import { BOARD_TEMPLATES, type BoardTemplateId } from '../templates';
+import { GitBranch, Kanban, Network, Presentation } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Konva from 'konva';
 import { useCanvasMotion, skipSpawnFx, suppressSpawnFx } from '../canvasMotion';
@@ -33,6 +36,7 @@ import {
   formatAutoListPrefix,
   formatKeybinding,
   collectSectionSubtree,
+  computeAdaptiveGrid,
   computeAlignmentGuides,
   computeAppCardLayout,
   computeAppTileLayout,
@@ -570,6 +574,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   const findMatches = useSlateStore(selectFindMatches);
   const brokenPaths = useSlateStore((s) => s.brokenPaths);
   const formatPainterActive = useSlateStore((s) => s.formatPainterActive);
+  const presenting = useSlateStore((s) => s.presenting);
+  const insertTemplate = useSlateStore((s) => s.insertTemplate);
   const settings = useSlateStore((s) => s.settings);
 
   const setViewport = useSlateStore((s) => s.setViewport);
@@ -628,6 +634,21 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   const draftStrokePointsRef = useRef<number[]>([]);
   const draftShapeRef = useRef<Konva.Shape | null>(null);
   const draftPointerMoveSeenRef = useRef(false);
+  const [magicSnapPreview, setMagicSnapPreview] = useState<RecognizedShape | null>(null);
+  const magicSnapRef = useRef<RecognizedShape | null>(null);
+  const magicTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const magicAnchorRef = useRef<{ x: number; y: number } | null>(null);
+  const clearMagicInk = useCallback(() => {
+    if (magicTimerRef.current !== null) {
+      clearTimeout(magicTimerRef.current);
+      magicTimerRef.current = null;
+    }
+    magicAnchorRef.current = null;
+    if (magicSnapRef.current) {
+      magicSnapRef.current = null;
+      setMagicSnapPreview(null);
+    }
+  }, []);
   const laserLayerRef = useRef<Konva.Layer | null>(null);
   const laserActiveRef = useRef(false);
   const laserPointsRef = useRef<{ x: number; y: number; t: number }[]>([]);
@@ -1107,6 +1128,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     // (macOS Control-click counts as right-click.)
     if (button === 2) {
       evt.preventDefault();
+      if (presenting) return;
       if (e.target === stage) {
         setEditingNodeId(null);
         setEditingEdgeId(null);
@@ -1497,9 +1519,50 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       return;
     }
     if (draftStroke) {
+      const snapped = magicSnapRef.current;
+      clearMagicInk();
       const rawPts = draftStrokePointsRef.current.length >= 2 ? draftStrokePointsRef.current : draftStroke.points;
       const finalPts = finalizeStrokePoints(rawPts, viewport.scale);
-      if (finalPts.length >= 4) {
+      if (snapped) {
+        const rawStroke: Stroke = { ...draftStroke, points: finalPts };
+        if (snapped.kind === 'line') {
+          const lineId = draftStroke.id;
+          addStroke({ ...draftStroke, points: snapped.points });
+          showToast('Snapped to Straight Line', {
+            label: 'Keep Sketch',
+            run: () => {
+              const st = useSlateStore.getState();
+              st.removeStroke(lineId, true);
+              st.addStroke(rawStroke);
+            },
+          });
+        } else {
+          const id = makeId(snapped.kind);
+          addNode({
+            id,
+            type: snapped.kind,
+            x: snapped.x,
+            y: snapped.y,
+            width: snapped.width,
+            height: snapped.height,
+            ...(snapped.flipY ? { flipY: true } : {}),
+            color: 'transparent',
+            strokeColor: draftStroke.color,
+            strokeWidth: draftStroke.strokeWidth,
+            strokeStyle: 'solid',
+            opacity: 1,
+            text: '',
+            textColor: settings.defaultTextColor,
+            fontSize: 15,
+            fontFamily: 'sans',
+            textAlign: 'center',
+          });
+          showToast(`Snapped to ${snapped.label}`, {
+            label: 'Keep Sketch',
+            run: () => useSlateStore.getState().replaceMagicInkNodeWithStroke(id, rawStroke),
+          });
+        }
+      } else if (finalPts.length >= 4) {
         addStroke({ ...draftStroke, points: finalPts });
       }
       draftStrokePointsRef.current = [];
@@ -1654,6 +1717,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       clickIntentRef.current.isDown = false;
       draftStrokePointsRef.current = [];
       draftPointerMoveSeenRef.current = false;
+      clearMagicInk();
       setDraftStroke(null);
       setDraftShape(null);
       setDraftArrow(null);
@@ -1762,6 +1826,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       const pts = draftStrokePointsRef.current;
 
       if (evt.shiftKey && pts.length >= 2) {
+        clearMagicInk();
         const wx = (evt.clientX - rect.left - vp.x) / vp.scale;
         const wy = (evt.clientY - rect.top - vp.y) / vp.scale;
         const startPt = { x: pts[0], y: pts[1] };
@@ -1785,12 +1850,39 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       if (changed) {
         draftShapeRef.current?.getLayer()?.batchDraw();
       }
+
+      // Magic Ink: hold pen still for ~420ms at the end of a stroke to snap into a crisp geometric shape
+      if (
+        draftStroke.tool === 'pen' &&
+        useSlateStore.getState().settings.magicInkSnap !== false
+      ) {
+        const anchor = magicAnchorRef.current;
+        const moved = !anchor || Math.hypot(evt.clientX - anchor.x, evt.clientY - anchor.y) > 6;
+        if (moved) {
+          magicAnchorRef.current = { x: evt.clientX, y: evt.clientY };
+          if (magicSnapRef.current) {
+            magicSnapRef.current = null;
+            setMagicSnapPreview(null);
+          }
+          if (magicTimerRef.current !== null) clearTimeout(magicTimerRef.current);
+          magicTimerRef.current = setTimeout(() => {
+            magicTimerRef.current = null;
+            const latestVp = useSlateStore.getState().viewport;
+            const rec = recognizeDrawnShape(draftStrokePointsRef.current, latestVp.scale);
+            if (rec) {
+              magicSnapRef.current = rec;
+              setMagicSnapPreview(rec);
+            }
+          }, 420);
+        }
+      }
     };
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     return () => {
       window.removeEventListener('pointermove', onPointerMove);
+      clearMagicInk();
     };
-  }, [draftStroke]);
+  }, [draftStroke, clearMagicInk]);
 
   // Esc while drawing a stroke, shape, arrow, marquee, or dragging cancels cleanly.
   const draftActiveRef = useRef(false);
@@ -2201,19 +2293,21 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   const singleSelectedNode =
     selectedIds.length === 1 ? nodeMap.get(selectedIds[0]) : undefined;
 
-  // Grid styling
-  const gridSpacing = Math.max(10, settings.gridSpacing * viewport.scale);
+  // Zoom-adaptive grid styling (steps by powers of 2 when zoomed out so dots never crowd)
+  const adaptiveGrid = computeAdaptiveGrid(settings.gridSpacing, viewport.scale);
   const bgStyle: React.CSSProperties = {
     backgroundColor: settings.canvasBg,
     backgroundPosition: `${viewport.x}px ${viewport.y}px`,
-    backgroundSize: `${gridSpacing}px ${gridSpacing}px`,
+    backgroundSize: `${adaptiveGrid.spacingPx}px ${adaptiveGrid.spacingPx}px`,
   };
   if (settings.gridStyle === 'dots') {
+    const dotAlpha = +(0.22 * adaptiveGrid.opacity).toFixed(3);
     bgStyle.backgroundImage =
-      'radial-gradient(circle, rgba(148, 163, 184, 0.22) 1.2px, transparent 1.2px)';
+      `radial-gradient(circle, rgba(148, 163, 184, ${dotAlpha}) 1.2px, transparent 1.2px)`;
   } else if (settings.gridStyle === 'lines') {
+    const lineAlpha = +(0.09 * adaptiveGrid.opacity).toFixed(3);
     bgStyle.backgroundImage =
-      'linear-gradient(to right, rgba(148, 163, 184, 0.09) 1px, transparent 1px), linear-gradient(to bottom, rgba(148, 163, 184, 0.09) 1px, transparent 1px)';
+      `linear-gradient(to right, rgba(148, 163, 184, ${lineAlpha}) 1px, transparent 1px), linear-gradient(to bottom, rgba(148, 163, 184, ${lineAlpha}) 1px, transparent 1px)`;
   } else {
     bgStyle.backgroundImage = 'none';
   }
@@ -2274,10 +2368,40 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       style={{ ...bgStyle, cursor: stageCursor }}
       onContextMenu={(e) => e.preventDefault()}
     >
-      {isBoardEmpty && (
-        <div className="empty-board-hint" aria-hidden="true">
-          <strong>Double-click anywhere to type</strong>
-          Drop images, files or apps · <kbd>{formatKeybinding(settings.keybindings.showShortcuts)}</kbd> Shortcuts
+      {isBoardEmpty && !presenting && !draftStroke && !draftShape && !draftArrow && !marquee && (
+        <div className="empty-board-hint">
+          <div className="empty-hint-copy">
+            <strong>Double-click anywhere to write</strong>
+            <span>
+              Drop images, files or apps · Hold pen to snap shapes ·{' '}
+              <kbd>{formatKeybinding(settings.keybindings.showShortcuts)}</kbd> Shortcuts
+            </span>
+          </div>
+          <div className="empty-starter-row" role="group" aria-label="Quick-start templates">
+            {BOARD_TEMPLATES.map((tpl) => {
+              const Icon =
+                tpl.id === 'flowchart'
+                  ? GitBranch
+                  : tpl.id === 'kanban'
+                    ? Kanban
+                    : tpl.id === 'mindmap'
+                      ? Network
+                      : Presentation;
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  className="empty-starter-btn"
+                  title={tpl.subtitle}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={() => insertTemplate(tpl.id as BoardTemplateId)}
+                >
+                  <Icon size={14} />
+                  <span>{tpl.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
       <Stage
@@ -2294,6 +2418,22 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         onDblClick={handleStageDblClick}
       >
         <Layer>
+          {/* Subtle world origin (0, 0) crosshair when grid is visible */}
+          {!exportImages && !presenting && settings.gridStyle !== 'off' && (
+            <Group listening={false} opacity={0.32}>
+              <Line
+                points={[-10 / viewport.scale, 0, 10 / viewport.scale, 0]}
+                stroke={settings.accentColor}
+                strokeWidth={1 / viewport.scale}
+              />
+              <Line
+                points={[0, -10 / viewport.scale, 0, 10 / viewport.scale]}
+                stroke={settings.accentColor}
+                strokeWidth={1 / viewport.scale}
+              />
+            </Group>
+          )}
+
           {/* Highlighter strokes behind cards/text so text stays crisp */}
           {visibleHighlighterStrokes.map((st) => {
             const isSelected = !exportImages && selectedSet.has(st.id);
@@ -2350,13 +2490,85 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
               }}
               stroke={draftStroke.color}
               strokeWidth={draftStroke.strokeWidth}
-              opacity={draftStroke.opacity}
+              opacity={magicSnapPreview ? draftStroke.opacity * 0.22 : draftStroke.opacity}
               lineCap="round"
               lineJoin="round"
               listening={false}
               perfectDrawEnabled={false}
             />
           )}
+
+          {/* Magic Ink Live Snap Ghost Preview */}
+          {draftStroke && magicSnapPreview && (() => {
+            const s = viewport.scale;
+            const badgeText = magicSnapPreview.label;
+            const badgeW = (badgeText.length * 6.8 + 16) / s;
+            const badgeH = 20 / s;
+            const topX =
+              magicSnapPreview.kind === 'line'
+                ? (magicSnapPreview.points[0] + magicSnapPreview.points[2]) / 2
+                : magicSnapPreview.x + magicSnapPreview.width / 2;
+            const topY =
+              magicSnapPreview.kind === 'line'
+                ? Math.min(magicSnapPreview.points[1], magicSnapPreview.points[3]) - 14 / s
+                : magicSnapPreview.y - 14 / s;
+            return (
+              <Group listening={false}>
+                {magicSnapPreview.kind === 'line' ? (
+                  <Line
+                    points={magicSnapPreview.points}
+                    stroke={settings.accentColor}
+                    strokeWidth={draftStroke.strokeWidth}
+                    lineCap="round"
+                    shadowColor={settings.accentColor}
+                    shadowBlur={10 / s}
+                  />
+                ) : (
+                  <Group x={magicSnapPreview.x} y={magicSnapPreview.y}>
+                    <ShapeRenderer
+                      node={{
+                        id: '__magic_snap__',
+                        type: magicSnapPreview.kind,
+                        x: 0,
+                        y: 0,
+                        width: magicSnapPreview.width,
+                        height: magicSnapPreview.height,
+                        ...(magicSnapPreview.flipY ? { flipY: true } : {}),
+                        color: 'transparent',
+                        strokeColor: settings.accentColor,
+                        strokeWidth: draftStroke.strokeWidth,
+                        strokeStyle: 'solid',
+                        opacity: 0.96,
+                      }}
+                      isSelected={false}
+                      isEditing={false}
+                      accentColor={settings.accentColor}
+                    />
+                  </Group>
+                )}
+                <Rect
+                  x={topX - badgeW / 2}
+                  y={topY - badgeH}
+                  width={badgeW}
+                  height={badgeH}
+                  fill={settings.accentColor}
+                  cornerRadius={10 / s}
+                />
+                <Text
+                  x={topX - badgeW / 2}
+                  y={topY - badgeH}
+                  width={badgeW}
+                  height={badgeH}
+                  text={badgeText}
+                  fill="#0b0f17"
+                  fontSize={11 / s}
+                  fontStyle="bold"
+                  align="center"
+                  verticalAlign="middle"
+                />
+              </Group>
+            );
+          })()}
 
           {/* Nodes (viewport-culled) */}
           {visibleItems.nodes.map((node) => {
@@ -3194,13 +3406,85 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
               }}
               stroke={draftStroke.color}
               strokeWidth={draftStroke.strokeWidth}
-              opacity={draftStroke.opacity}
+              opacity={magicSnapPreview ? draftStroke.opacity * 0.22 : draftStroke.opacity}
               lineCap="round"
               lineJoin="round"
               listening={false}
               perfectDrawEnabled={false}
             />
           )}
+
+          {/* Magic Ink Live Snap Ghost Preview */}
+          {draftStroke && magicSnapPreview && (() => {
+            const s = viewport.scale;
+            const badgeText = magicSnapPreview.label;
+            const badgeW = (badgeText.length * 6.8 + 16) / s;
+            const badgeH = 20 / s;
+            const topX =
+              magicSnapPreview.kind === 'line'
+                ? (magicSnapPreview.points[0] + magicSnapPreview.points[2]) / 2
+                : magicSnapPreview.x + magicSnapPreview.width / 2;
+            const topY =
+              magicSnapPreview.kind === 'line'
+                ? Math.min(magicSnapPreview.points[1], magicSnapPreview.points[3]) - 14 / s
+                : magicSnapPreview.y - 14 / s;
+            return (
+              <Group listening={false}>
+                {magicSnapPreview.kind === 'line' ? (
+                  <Line
+                    points={magicSnapPreview.points}
+                    stroke={settings.accentColor}
+                    strokeWidth={draftStroke.strokeWidth}
+                    lineCap="round"
+                    shadowColor={settings.accentColor}
+                    shadowBlur={10 / s}
+                  />
+                ) : (
+                  <Group x={magicSnapPreview.x} y={magicSnapPreview.y}>
+                    <ShapeRenderer
+                      node={{
+                        id: '__magic_snap__',
+                        type: magicSnapPreview.kind,
+                        x: 0,
+                        y: 0,
+                        width: magicSnapPreview.width,
+                        height: magicSnapPreview.height,
+                        ...(magicSnapPreview.flipY ? { flipY: true } : {}),
+                        color: 'transparent',
+                        strokeColor: settings.accentColor,
+                        strokeWidth: draftStroke.strokeWidth,
+                        strokeStyle: 'solid',
+                        opacity: 0.96,
+                      }}
+                      isSelected={false}
+                      isEditing={false}
+                      accentColor={settings.accentColor}
+                    />
+                  </Group>
+                )}
+                <Rect
+                  x={topX - badgeW / 2}
+                  y={topY - badgeH}
+                  width={badgeW}
+                  height={badgeH}
+                  fill={settings.accentColor}
+                  cornerRadius={10 / s}
+                />
+                <Text
+                  x={topX - badgeW / 2}
+                  y={topY - badgeH}
+                  width={badgeW}
+                  height={badgeH}
+                  text={badgeText}
+                  fill="#0b0f17"
+                  fontSize={11 / s}
+                  fontStyle="bold"
+                  align="center"
+                  verticalAlign="middle"
+                />
+              </Group>
+            );
+          })()}
 
           {/* Draft Shape Preview */}
           {draftShape && (
@@ -3436,31 +3720,50 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
               ctx.lineJoin = 'round';
 
               if (pts.length >= 2) {
-                for (let i = 1; i < pts.length; i++) {
-                  const p0 = pts[i - 1];
-                  const p1 = pts[i];
-                  const age = (now - p1.t) / life;
-                  const alpha = Math.max(0, 1 - age);
-                  if (alpha <= 0.01) continue;
-                  const taper = alpha * alpha;
+                const livePts = pts.filter((p) => (now - p.t) / life < 0.99);
+                if (livePts.length >= 2) {
+                  const fillTaperedRibbon = (
+                    maxHalfWidth: number,
+                    fillStyle: string,
+                    alpha: number,
+                    blurPx: number,
+                  ) => {
+                    const left: Array<[number, number]> = [];
+                    const right: Array<[number, number]> = [];
+                    for (let i = 0; i < livePts.length; i++) {
+                      const prev = livePts[Math.max(0, i - 1)];
+                      const next = livePts[Math.min(livePts.length - 1, i + 1)];
+                      const dx = next.x - prev.x;
+                      const dy = next.y - prev.y;
+                      const len = Math.hypot(dx, dy) || 1;
+                      const nx = -dy / len;
+                      const ny = dx / len;
+                      const p = livePts[i];
+                      const lifeFactor = Math.max(0, 1 - (now - p.t) / life);
+                      const posFactor = i / Math.max(1, livePts.length - 1);
+                      const r = maxHalfWidth * lifeFactor * (0.15 + 0.85 * posFactor) * invScale;
+                      left.push([p.x + nx * r, p.y + ny * r]);
+                      right.push([p.x - nx * r, p.y - ny * r]);
+                    }
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.moveTo(left[0][0], left[0][1]);
+                    for (let i = 1; i < left.length; i++) ctx.lineTo(left[i][0], left[i][1]);
+                    for (let i = right.length - 1; i >= 0; i--) ctx.lineTo(right[i][0], right[i][1]);
+                    ctx.closePath();
+                    ctx.fillStyle = fillStyle;
+                    ctx.globalAlpha = alpha;
+                    if (blurPx > 0) {
+                      ctx.shadowColor = accent;
+                      ctx.shadowBlur = blurPx;
+                    }
+                    ctx.fill();
+                    ctx.restore();
+                  };
 
-                  // Outer accent glow ribbon
-                  ctx.beginPath();
-                  ctx.moveTo(p0.x, p0.y);
-                  ctx.lineTo(p1.x, p1.y);
-                  ctx.strokeStyle = accent;
-                  ctx.globalAlpha = alpha * 0.45;
-                  ctx.lineWidth = (2 + 12 * taper) * invScale;
-                  ctx.stroke();
-
-                  // Crisp bright inner core
-                  ctx.beginPath();
-                  ctx.moveTo(p0.x, p0.y);
-                  ctx.lineTo(p1.x, p1.y);
-                  ctx.strokeStyle = '#ffffff';
-                  ctx.globalAlpha = alpha * 0.92;
-                  ctx.lineWidth = (1 + 4 * taper) * invScale;
-                  ctx.stroke();
+                  // Liquid-smooth glowing outer ribbon + crisp white core (zero joint beads)
+                  fillTaperedRibbon(6.5, accent, 0.52, 10);
+                  fillTaperedRibbon(2.4, '#ffffff', 0.96, 0);
                 }
               }
 
