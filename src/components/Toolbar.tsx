@@ -69,6 +69,7 @@ import {
   formatKeybinding,
   measureTightTextHeight,
   normalizeHexColor,
+  STICKY_THEMES,
   SWAPPABLE_SHAPE_KINDS,
 } from '../geometry';
 import { ipc } from '../ipc';
@@ -543,6 +544,9 @@ export const Toolbar: React.FC = () => {
         (n) => n.type === 'text' || (isShapeType(n.type) && Boolean(n.text)),
       );
   const selectedShapeTargets = unlockedSelectedNodes.filter((n) => isShapeType(n.type));
+  const primaryShape = selectedShapeTargets[0];
+  const allSelectedStickies =
+    selectedShapeTargets.length > 0 && selectedShapeTargets.every((n) => n.type === 'sticky');
 
   const primaryNode =
     editingNodeId
@@ -1320,9 +1324,9 @@ export const Toolbar: React.FC = () => {
         )}
 
         {/* Contextual Pill: Shape Styling */}
-        {showShapeBar && primaryNode && (
+        {showShapeBar && primaryShape && (
           <div className="floating-bar sub-bar">
-            {!primaryNode.locked && SWAPPABLE_SHAPE_KINDS.includes(primaryNode.type as ShapeKind) && (
+            {!primaryShape.locked && SWAPPABLE_SHAPE_KINDS.includes(primaryShape.type as ShapeKind) && (
               <>
                 <div className="popover-anchor" ref={swapShapeAnchorRef}>
                   <button
@@ -1330,7 +1334,7 @@ export const Toolbar: React.FC = () => {
                     title="Swap Shape Type"
                     onClick={() => setSwapShapeOpen((v) => !v)}
                   >
-                    {SWAPPABLE_SHAPE_OPTIONS.find((o) => o.kind === primaryNode.type)?.icon ?? (
+                    {SWAPPABLE_SHAPE_OPTIONS.find((o) => o.kind === primaryShape.type)?.icon ?? (
                       <Shapes size={14} />
                     )}
                   </button>
@@ -1339,7 +1343,7 @@ export const Toolbar: React.FC = () => {
                       {SWAPPABLE_SHAPE_OPTIONS.map((opt) => (
                         <button
                           key={opt.kind}
-                          className={`shape-opt ${primaryNode.type === opt.kind ? 'active' : ''}`}
+                          className={`shape-opt ${primaryShape.type === opt.kind ? 'active' : ''}`}
                           title={`Convert to ${opt.label}`}
                           onClick={() => {
                             convertSelectedShapes(opt.kind);
@@ -1355,11 +1359,45 @@ export const Toolbar: React.FC = () => {
                 <div className="divider" />
               </>
             )}
+            {allSelectedStickies && (
+              <>
+                <span className="sub-label">Theme</span>
+                {STICKY_THEMES.map((preset) => {
+                  const active =
+                    (primaryShape.color || '').toLowerCase() === preset.color &&
+                    (primaryShape.strokeColor || '').toLowerCase() === preset.strokeColor;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className={`swatch sm sticky-theme-swatch ${active ? 'selected' : ''}`}
+                      style={{
+                        background: preset.color,
+                        borderColor: preset.strokeColor,
+                      }}
+                      title={`${preset.label} Sticky Theme`}
+                      aria-label={`${preset.label} Sticky Theme`}
+                      onClick={() =>
+                        updateShapeTargets(
+                          {
+                            color: preset.color,
+                            strokeColor: preset.strokeColor,
+                            textColor: preset.textColor,
+                          },
+                          true,
+                        )
+                      }
+                    />
+                  );
+                })}
+                <div className="divider" />
+              </>
+            )}
             <span className="sub-label">Fill</span>
             {FILL_COLORS.slice(0, 6).map((c) => (
               <button
                 key={c}
-                className={`swatch sm ${c === 'transparent' ? 'transparent-swatch' : ''} ${(primaryNode.color || '#1b1f27') === c ? 'selected' : ''}`}
+                className={`swatch sm ${c === 'transparent' ? 'transparent-swatch' : ''} ${(primaryShape.color || '#1b1f27') === c ? 'selected' : ''}`}
                 style={c === 'transparent' ? undefined : { background: c }}
                 title={c === 'transparent' ? 'No Fill' : c}
                 onClick={() => {
@@ -1369,7 +1407,7 @@ export const Toolbar: React.FC = () => {
               />
             ))}
             <ColorPopoverButton
-              value={primaryNode.color || '#1b1f27'}
+              value={primaryShape.color || '#1b1f27'}
               title="Fill Color"
               docColors={docColors}
               recentColors={recentColors}
@@ -1385,7 +1423,7 @@ export const Toolbar: React.FC = () => {
             {STROKE_COLORS.slice(0, 6).map((c) => (
               <button
                 key={c}
-                className={`swatch sm ${(primaryNode.strokeColor || '#60a5fa') === c ? 'selected' : ''}`}
+                className={`swatch sm ${(primaryShape.strokeColor || '#60a5fa') === c ? 'selected' : ''}`}
                 style={{ background: c }}
                 onClick={() => updateShapeTargets({ strokeColor: c }, true)}
               />
@@ -1397,7 +1435,7 @@ export const Toolbar: React.FC = () => {
                 {docColors.slice(0, 4).map((c) => (
                   <button
                     key={`sdoc-${c}`}
-                    className={`swatch sm ${primaryNode.color === c ? 'selected' : ''}`}
+                    className={`swatch sm ${primaryShape.color === c ? 'selected' : ''}`}
                     style={{ background: c }}
                     title={`On This Board (Fill): ${c}`}
                     onClick={() => updateShapeTargets({ color: c }, true)}
@@ -1409,17 +1447,17 @@ export const Toolbar: React.FC = () => {
             {[1, 2, 4].map((w) => (
               <button
                 key={w}
-                className={`mini-pill-btn ${(primaryNode.strokeWidth ?? 2) === w ? 'active' : ''}`}
+                className={`mini-pill-btn ${(primaryShape.strokeWidth ?? 2) === w ? 'active' : ''}`}
                 onClick={() => updateShapeTargets({ strokeWidth: w }, true)}
               >
                 {w}px
               </button>
             ))}
             <button
-              className={`mini-pill-btn ${primaryNode.strokeStyle === 'dashed' ? 'active' : ''}`}
+              className={`mini-pill-btn ${primaryShape.strokeStyle === 'dashed' ? 'active' : ''}`}
               onClick={() =>
                 updateShapeTargets(
-                  { strokeStyle: primaryNode.strokeStyle === 'dashed' ? 'solid' : 'dashed' },
+                  { strokeStyle: primaryShape.strokeStyle === 'dashed' ? 'solid' : 'dashed' },
                   true,
                 )
               }
@@ -1436,7 +1474,7 @@ export const Toolbar: React.FC = () => {
               step={0.05}
               className="mini-slider"
               title="Opacity"
-              value={primaryNode.opacity ?? 1}
+              value={primaryShape.opacity ?? 1}
               onChange={(e) => {
                 sliderHistory();
                 updateShapeTargets({ opacity: Number(e.target.value) }, false);
@@ -1756,7 +1794,7 @@ export const Toolbar: React.FC = () => {
           ((primaryNode.type === 'file' && primaryNode.file && brokenPaths.has(primaryNode.file)) ||
             (primaryNode.type === 'app' && primaryNode.appPath && brokenPaths.has(primaryNode.appPath))) && (
             <div className="floating-bar sub-bar">
-              <span className="sub-label" style={{ color: '#fbbf24' }}>
+              <span className="sub-label" style={{ color: 'var(--warning)' }}>
                 Target missing on disk
               </span>
               <button
@@ -1806,6 +1844,7 @@ const SelectionBoundsPill: React.FC = React.memo(() => {
   const nodes = useSlateStore((s) => s.nodes);
   const edges = useSlateStore((s) => s.edges);
   const strokes = useSlateStore((s) => s.strokes);
+  const kb = useSlateStore((s) => s.settings.keybindings);
   const zoomToFit = useSlateStore((s) => s.zoomToFit);
 
   const info = useMemo(() => {
@@ -1833,7 +1872,7 @@ const SelectionBoundsPill: React.FC = React.memo(() => {
       <button
         type="button"
         className="bottom-left-sel-pill"
-        title="Zoom to fit selection (Shift+2)"
+        title={`Zoom to fit selection (${formatKeybinding(kb.zoomFitSelection)})`}
         onClick={() => zoomToFit(true)}
       >
         {info.count} · {info.w} × {info.h}

@@ -36,6 +36,7 @@ import {
   formatAutoListPrefix,
   formatKeybinding,
   collectSectionSubtree,
+  collectSectionSubtreeWithStrokes,
   computeAdaptiveGrid,
   computeAlignmentGuides,
   computeAppCardLayout,
@@ -49,7 +50,6 @@ import {
   computeViewportWorldBox,
   constrainStraightLinePoint,
   extractFirstUrl,
-  edgesWithinSelection,
   filterVisibleBoardItems,
   findMagneticAnchor,
   getNodeAnchors,
@@ -651,6 +651,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   }, []);
   const laserLayerRef = useRef<Konva.Layer | null>(null);
   const laserActiveRef = useRef(false);
+  const laserPointerMoveSeenRef = useRef(false);
   const laserPointsRef = useRef<{ x: number; y: number; t: number }[]>([]);
   const laserRafRef = useRef<number | null>(null);
   const [draftShape, setDraftShape] = useState<{
@@ -748,16 +749,21 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       const stage = stageRef.current;
       if (!stage) return null;
       const state = useSlateStore.getState();
-      const selSet = new Set(state.selectedIds);
+      const sub = selectionOnly
+        ? collectSectionSubtreeWithStrokes(state.selectedIds, state.nodes, state.edges, state.strokes)
+        : null;
+      const exportIdSet = sub
+        ? new Set<string>([...sub.nodeIds, ...sub.edgeIds, ...sub.strokeIds])
+        : null;
       const nMap = new Map(state.nodes.map((n) => [n.id, n]));
-      const tNodes = selectionOnly
-        ? state.nodes.filter((n) => selSet.has(n.id))
+      const tNodes = sub
+        ? state.nodes.filter((n) => sub.nodeIds.has(n.id))
         : state.nodes;
-      const tEdges = selectionOnly
-        ? edgesWithinSelection(state.edges, selSet)
+      const tEdges = sub
+        ? state.edges.filter((e) => sub.edgeIds.has(e.id))
         : state.edges;
-      const tStrokes = selectionOnly
-        ? state.strokes.filter((s) => selSet.has(s.id))
+      const tStrokes = sub
+        ? state.strokes.filter((s) => sub.strokeIds.has(s.id))
         : state.strokes;
       const bounds = computeBoundsForItems(tNodes, tEdges, tStrokes, nMap);
       if (!bounds) return null;
@@ -777,7 +783,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       const prevScale = stage.scale();
       const layer = stage.getLayers()[0];
       const hidden = layer.getChildren().filter((item) =>
-        item.visible() && (!item.id() || (selectionOnly && !selSet.has(item.id()))));
+        item.visible() && (!item.id() || (exportIdSet !== null && !exportIdSet.has(item.id()))));
       let bgRect: Konva.Rect | null = null;
 
       try {
@@ -1172,6 +1178,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       setEditingNodeId(null);
       setEditingEdgeId(null);
       laserActiveRef.current = true;
+      laserPointerMoveSeenRef.current = false;
       const now = performance.now();
       laserPointsRef.current.push({ x: wx, y: wy, t: now });
       startLaserLoop();
@@ -1341,8 +1348,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     const [wx, wy] = toWorld(pointer.x, pointer.y);
 
     if (laserActiveRef.current) {
-      laserActiveRef.current = false;
-      startLaserLoop();
+      // High-frequency window pointermove handles real input; keep fallback for synthetic MouseEvents
+      if (!laserPointerMoveSeenRef.current) {
+        const now = performance.now();
+        const pts = laserPointsRef.current;
+        const prev = pts[pts.length - 1];
+        if (!prev || Math.hypot(wx - prev.x, wy - prev.y) >= 1.5 / viewport.scale) {
+          pts.push({ x: wx, y: wy, t: now });
+        }
+        if (pts.length > 240) pts.splice(0, pts.length - 240);
+        startLaserLoop();
+      }
       return;
     }
     if (draggingEndpoint) {
@@ -1530,11 +1546,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
           addStroke({ ...draftStroke, points: snapped.points });
           showToast('Snapped to Straight Line', {
             label: 'Keep Sketch',
-            run: () => {
-              const st = useSlateStore.getState();
-              st.removeStroke(lineId, true);
-              st.addStroke(rawStroke);
-            },
+            run: () => useSlateStore.getState().replaceMagicInkStroke(lineId, rawStroke),
           });
         } else if (snapped.kind === 'arrow') {
           const edgeId = makeId('edge');
@@ -1799,6 +1811,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     if (tool !== 'laser') return;
     const onPointerMove = (evt: PointerEvent) => {
       if (!laserActiveRef.current) return;
+      laserPointerMoveSeenRef.current = true;
       const container = stageRef.current?.container();
       if (!container) return;
       const rect = container.getBoundingClientRect();
@@ -2026,27 +2039,64 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     // Plain click directly on a checklist checkbox glyph (☐ / ☑) toggles it in place
     if (!shiftKey && !ctrlKey && clientX !== undefined && clientY !== undefined) {
       const clickedNode = nodeMap.get(id);
+      const sticky = clickedNode?.type === 'sticky';
       if (
         clickedNode &&
         !clickedNode.locked &&
-        (clickedNode.type === 'text' || clickedNode.type === 'sticky') &&
+        (clickedNode.type === 'text' || sticky) &&
         clickedNode.text &&
-        (clickedNode.text.includes('☐') || clickedNode.text.includes('☑')) &&
-        (clickedNode.textAlign || 'left') === 'left'
+        (clickedNode.text.includes('☐') || clickedNode.text.includes('☑'))
       ) {
         const [wx, wy] = toWorld(clientX, clientY);
         const local = worldToLocal(clickedNode.x, clickedNode.y, clickedNode.rotation || 0, wx, wy);
-        const padX = clickedNode.type === 'sticky' ? 16 : clickedNode.hasBackground ? 12 : 4;
-        const padY = clickedNode.type === 'sticky' ? 16 : clickedNode.hasBackground ? 10 : 4;
-        const fontSize = clickedNode.fontSize || 16;
-        const linePx = fontSize * (clickedNode.lineHeight || 1.4);
-        if (local.x >= padX - 4 && local.x <= padX + fontSize * 1.5 && local.y >= padY - 2) {
-          const lineIdx = Math.floor((local.y - padY) / linePx);
-          const toggled = toggleChecklistLine(clickedNode.text, lineIdx);
-          if (toggled !== null) {
-            updateNode(clickedNode.id, { text: toggled }, true);
-            setSelectedIds(expandGroupSelection([id]));
-            return;
+        const padX = sticky ? 16 : clickedNode.hasBackground ? 12 : 4;
+        const padY = sticky ? 16 : clickedNode.hasBackground ? 10 : 4;
+        const fontSize = clickedNode.fontSize || (sticky ? 15 : 16);
+        const linePx = fontSize * (clickedNode.lineHeight || (sticky ? 1.35 : 1.4));
+        const lines = clickedNode.text.split('\n');
+        const innerW = Math.max(16, clickedNode.width - padX * 2);
+        const innerH = Math.max(16, clickedNode.height - padY * 2);
+        const vAlign = sticky ? (clickedNode.verticalAlign || 'middle') : 'top';
+        const textH = lines.length * linePx;
+        const startY =
+          vAlign === 'middle'
+            ? padY + Math.max(0, (innerH - textH) / 2)
+            : vAlign === 'bottom'
+              ? padY + Math.max(0, innerH - textH)
+              : padY;
+        const lineIdx = Math.floor((local.y - startY) / linePx);
+        if (lineIdx >= 0 && lineIdx < lines.length) {
+          const rawLine = lines[lineIdx];
+          const indentStr = rawLine.match(/^(\s*)/)?.[1] ?? '';
+          const align = clickedNode.textAlign || (sticky ? 'center' : 'left');
+          let lineStartX = padX;
+          let indentW = indentStr.length * fontSize * 0.45;
+          if (align !== 'left' || indentStr.length > 0) {
+            const mCanvas = document.createElement('canvas');
+            const mCtx = mCanvas.getContext('2d');
+            if (mCtx) {
+              const weight = clickedNode.fontWeight === 'bold' ? 'bold ' : '';
+              const style = clickedNode.fontStyle === 'italic' ? 'italic ' : '';
+              mCtx.font = `${style}${weight}${fontSize}px ${fontCss(clickedNode.fontFamily)}`;
+              const measuredLineW = Math.min(innerW, mCtx.measureText(rawLine).width);
+              if (align === 'center') {
+                lineStartX = padX + Math.max(0, (innerW - measuredLineW) / 2);
+              } else if (align === 'right') {
+                lineStartX = padX + Math.max(0, innerW - measuredLineW);
+              }
+              if (indentStr.length > 0) {
+                indentW = mCtx.measureText(indentStr).width;
+              }
+            }
+          }
+          const glyphX = lineStartX + indentW;
+          if (local.x >= glyphX - 6 && local.x <= glyphX + fontSize * 1.6) {
+            const toggled = toggleChecklistLine(clickedNode.text, lineIdx);
+            if (toggled !== null) {
+              updateNode(clickedNode.id, { text: toggled }, true);
+              setSelectedIds(expandGroupSelection([id]));
+              return;
+            }
           }
         }
       }
@@ -2069,6 +2119,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   const openObjectContextMenu = (e: Konva.KonvaEventObject<MouseEvent>, id: string) => {
     e.evt.preventDefault();
     e.cancelBubble = true;
+    if (presenting) return;
     if (!selectedIds.includes(id)) setSelectedIds(expandGroupSelection([id]));
     const [wx, wy] = toWorld(e.evt.clientX, e.evt.clientY);
     setContextMenu({
@@ -2521,107 +2572,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
               }}
               stroke={draftStroke.color}
               strokeWidth={draftStroke.strokeWidth}
-              opacity={magicSnapPreview ? draftStroke.opacity * 0.22 : draftStroke.opacity}
+              opacity={draftStroke.opacity}
               lineCap="round"
               lineJoin="round"
               listening={false}
               perfectDrawEnabled={false}
             />
           )}
-
-          {/* Magic Ink Live Snap Ghost Preview */}
-          {draftStroke && magicSnapPreview && (() => {
-            const s = viewport.scale;
-            const badgeText = magicSnapPreview.label;
-            const badgeW = (badgeText.length * 6.8 + 16) / s;
-            const badgeH = 20 / s;
-            const topX =
-              magicSnapPreview.kind === 'line'
-                ? (magicSnapPreview.points[0] + magicSnapPreview.points[2]) / 2
-                : magicSnapPreview.kind === 'arrow'
-                  ? (magicSnapPreview.fromPoint[0] + magicSnapPreview.toPoint[0]) / 2
-                  : magicSnapPreview.x + magicSnapPreview.width / 2;
-            const topY =
-              magicSnapPreview.kind === 'line'
-                ? Math.min(magicSnapPreview.points[1], magicSnapPreview.points[3]) - 14 / s
-                : magicSnapPreview.kind === 'arrow'
-                  ? Math.min(magicSnapPreview.fromPoint[1], magicSnapPreview.toPoint[1]) - 14 / s
-                  : magicSnapPreview.y - 14 / s;
-            return (
-              <Group listening={false}>
-                {magicSnapPreview.kind === 'line' ? (
-                  <Line
-                    points={magicSnapPreview.points}
-                    stroke={settings.accentColor}
-                    strokeWidth={draftStroke.strokeWidth}
-                    lineCap="round"
-                    shadowColor={settings.accentColor}
-                    shadowBlur={10 / s}
-                  />
-                ) : magicSnapPreview.kind === 'arrow' ? (
-                  <Arrow
-                    points={[
-                      magicSnapPreview.fromPoint[0],
-                      magicSnapPreview.fromPoint[1],
-                      magicSnapPreview.toPoint[0],
-                      magicSnapPreview.toPoint[1],
-                    ]}
-                    stroke={settings.accentColor}
-                    fill={settings.accentColor}
-                    strokeWidth={Math.max(2, Math.min(8, draftStroke.strokeWidth))}
-                    pointerLength={11 / Math.min(1.5, Math.max(0.6, s))}
-                    pointerWidth={10 / Math.min(1.5, Math.max(0.6, s))}
-                    lineCap="round"
-                    lineJoin="round"
-                    shadowColor={settings.accentColor}
-                    shadowBlur={10 / s}
-                  />
-                ) : (
-                  <Group x={magicSnapPreview.x} y={magicSnapPreview.y}>
-                    <ShapeRenderer
-                      node={{
-                        id: '__magic_snap__',
-                        type: magicSnapPreview.kind,
-                        x: 0,
-                        y: 0,
-                        width: magicSnapPreview.width,
-                        height: magicSnapPreview.height,
-                        ...(magicSnapPreview.flipY ? { flipY: true } : {}),
-                        color: 'transparent',
-                        strokeColor: settings.accentColor,
-                        strokeWidth: draftStroke.strokeWidth,
-                        strokeStyle: 'solid',
-                        opacity: 0.96,
-                      }}
-                      isSelected={false}
-                      isEditing={false}
-                      accentColor={settings.accentColor}
-                    />
-                  </Group>
-                )}
-                <Rect
-                  x={topX - badgeW / 2}
-                  y={topY - badgeH}
-                  width={badgeW}
-                  height={badgeH}
-                  fill={settings.accentColor}
-                  cornerRadius={10 / s}
-                />
-                <Text
-                  x={topX - badgeW / 2}
-                  y={topY - badgeH}
-                  width={badgeW}
-                  height={badgeH}
-                  text={badgeText}
-                  fill="#0b0f17"
-                  fontSize={11 / s}
-                  fontStyle="bold"
-                  align="center"
-                  verticalAlign="middle"
-                />
-              </Group>
-            );
-          })()}
 
           {/* Nodes (viewport-culled) */}
           {visibleItems.nodes.map((node) => {
@@ -2658,6 +2615,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                 onContextMenu={(e) => openObjectContextMenu(e, node.id)}
                 onDblClick={(e) => {
                   e.cancelBubble = true;
+                  if (presenting || tool !== 'select') return;
                   if (node.locked) {
                     const st = useSlateStore.getState();
                     st.showToast(`Locked. Press ${formatKeybinding(st.settings.keybindings.toggleLock)} to unlock`);
@@ -3225,6 +3183,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                     }}
                     onDblClick={(e) => {
                       e.cancelBubble = true;
+                      if (presenting || tool !== 'select') return;
                       if (!edge.locked) setEditingEdgeId(edge.id);
                     }}
                     onContextMenu={(e) => openObjectContextMenu(e, edge.id)}
@@ -3252,6 +3211,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                     }}
                     onDblClick={(e) => {
                       e.cancelBubble = true;
+                      if (presenting || tool !== 'select') return;
                       if (!edge.locked) setEditingEdgeId(edge.id);
                     }}
                     onContextMenu={(e) => openObjectContextMenu(e, edge.id)}
@@ -3264,6 +3224,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                     y={geom.mid.y}
                     onDblClick={(e) => {
                       e.cancelBubble = true;
+                      if (presenting || tool !== 'select') return;
                       if (!edge.locked) setEditingEdgeId(edge.id);
                     }}
                   >
@@ -3350,6 +3311,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
                   }}
                   onDblClick={(e) => {
                     e.cancelBubble = true;
+                    if (presenting || tool !== 'select') return;
                     updateEdge(selectedEdge.id, { bendOffset: undefined }, true);
                   }}
                 />

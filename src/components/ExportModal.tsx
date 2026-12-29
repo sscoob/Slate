@@ -1,9 +1,9 @@
 import { ModalBackdrop } from './ModalBackdrop';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Konva from 'konva';
 import { Copy, Download, X } from 'lucide-react';
 import { copyPngToSystemClipboard } from '../clipboardPng';
-import { buildSvgExport, edgesWithinSelection } from '../geometry';
+import { buildMarkdownExport, buildSvgExport, collectSectionSubtreeWithStrokes } from '../geometry';
 import { ipc } from '../ipc';
 import { exportStageToPngDataUrl, useSlateStore } from '../store';
 
@@ -14,33 +14,41 @@ export const ExportModal: React.FC = () => {
   const selectedIds = useSlateStore((s) => s.selectedIds);
   const showToast = useSlateStore((s) => s.showToast);
 
-  const [format, setFormat] = useState<'png' | 'svg'>('png');
+  const [format, setFormat] = useState<'png' | 'svg' | 'md'>('png');
   const [scope, setScope] = useState<'all' | 'selection'>('all');
   const [scale, setScale] = useState<1 | 2 | 3>(2);
   const [transparentBg, setTransparentBg] = useState(false);
   const [busy, setBusy] = useState<'save' | 'copy' | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setScope(useSlateStore.getState().selectedIds.length > 0 ? 'selection' : 'all');
+    }
+  }, [open]);
 
   if (!open) return null;
 
   const hasSelection = selectedIds.length > 0;
   const effectiveScope = scope === 'selection' && hasSelection ? 'selection' : 'all';
 
-  const generateSvg = async (): Promise<string | null> => {
+  const getScopedItems = () => {
     const s = useSlateStore.getState();
-    const selSet = new Set(s.selectedIds);
     const nodeMap = new Map(s.nodes.map((n) => [n.id, n]));
-    const nodes =
-      effectiveScope === 'selection'
-        ? s.nodes.filter((n) => selSet.has(n.id))
-        : s.nodes;
-    const edges =
-      effectiveScope === 'selection'
-        ? edgesWithinSelection(s.edges, selSet)
-        : s.edges;
-    const strokes =
-      effectiveScope === 'selection'
-        ? s.strokes.filter((st) => selSet.has(st.id))
-        : s.strokes;
+    if (effectiveScope !== 'selection') {
+      return { state: s, nodeMap, nodes: s.nodes, edges: s.edges, strokes: s.strokes };
+    }
+    const sub = collectSectionSubtreeWithStrokes(s.selectedIds, s.nodes, s.edges, s.strokes);
+    return {
+      state: s,
+      nodeMap,
+      nodes: s.nodes.filter((n) => sub.nodeIds.has(n.id)),
+      edges: s.edges.filter((e) => sub.edgeIds.has(e.id)),
+      strokes: s.strokes.filter((st) => sub.strokeIds.has(st.id)),
+    };
+  };
+
+  const generateSvg = async (): Promise<string | null> => {
+    const { state: s, nodeMap, nodes, edges, strokes } = getScopedItems();
     if (nodes.length === 0 && edges.length === 0 && strokes.length === 0) {
       return null;
     }
@@ -77,6 +85,13 @@ export const ExportModal: React.FC = () => {
     );
   };
 
+  const generateMarkdown = (): string | null => {
+    const { state: s, nodes, edges } = getScopedItems();
+    const title = s.boards.find((b) => b.id === s.activeBoardId)?.name || s.activeBoardId || 'Slate Board';
+    const md = buildMarkdownExport(title, nodes, edges);
+    return md || null;
+  };
+
   const handleExport = async () => {
     if (busy) return;
     setBusy('save');
@@ -94,15 +109,26 @@ export const ExportModal: React.FC = () => {
           return;
         }
         const saved = await ipc.saveExportFile(baseName, 'png', dataUrl, true);
-        if (saved) showToast(`Exported ${scale}x PNG to ${saved}`);
-      } else {
+        if (!saved) return;
+        showToast(`Exported ${scale}x PNG to ${saved}`);
+      } else if (format === 'svg') {
         const svg = await generateSvg();
         if (!svg) {
           showToast('Nothing to export');
           return;
         }
         const saved = await ipc.saveExportFile(baseName, 'svg', svg, false);
-        if (saved) showToast(`Exported SVG to ${saved}`);
+        if (!saved) return;
+        showToast(`Exported SVG to ${saved}`);
+      } else {
+        const md = generateMarkdown();
+        if (!md) {
+          showToast('Nothing to export');
+          return;
+        }
+        const saved = await ipc.saveExportFile(baseName, 'md', md, false);
+        if (!saved) return;
+        showToast(`Exported Markdown to ${saved}`);
       }
       setExportModalOpen(false);
     } catch (err) {
@@ -126,7 +152,7 @@ export const ExportModal: React.FC = () => {
           return;
         }
         showToast(`Copied ${scale}x PNG to clipboard`);
-      } else {
+      } else if (format === 'svg') {
         const svg = await generateSvg();
         if (!svg) {
           showToast('Nothing to copy');
@@ -134,6 +160,14 @@ export const ExportModal: React.FC = () => {
         }
         await navigator.clipboard.writeText(svg);
         showToast('Copied SVG to clipboard');
+      } else {
+        const md = generateMarkdown();
+        if (!md) {
+          showToast('Nothing to copy');
+          return;
+        }
+        await navigator.clipboard.writeText(md);
+        showToast('Copied Markdown to clipboard');
       }
       setExportModalOpen(false);
     } catch (err) {
@@ -177,6 +211,12 @@ export const ExportModal: React.FC = () => {
             >
               SVG
             </button>
+            <button
+              className={format === 'md' ? 'active' : ''}
+              onClick={() => setFormat('md')}
+            >
+              MD
+            </button>
           </div>
         </div>
 
@@ -217,14 +257,16 @@ export const ExportModal: React.FC = () => {
           </div>
         )}
 
-        <label className="setting-row">
-          <span>Transparent background</span>
-          <input
-            type="checkbox"
-            checked={transparentBg}
-            onChange={(e) => setTransparentBg(e.target.checked)}
-          />
-        </label>
+        {format !== 'md' && (
+          <label className="setting-row">
+            <span>Transparent background</span>
+            <input
+              type="checkbox"
+              checked={transparentBg}
+              onChange={(e) => setTransparentBg(e.target.checked)}
+            />
+          </label>
+        )}
 
         <div className="modal-actions">
           <button className="btn-secondary" onClick={() => setExportModalOpen(false)}>

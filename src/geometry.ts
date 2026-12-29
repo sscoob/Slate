@@ -25,10 +25,27 @@ export const SWAPPABLE_SHAPE_KINDS: ShapeKind[] = [
   'line',
 ];
 
+export interface StickyThemePreset {
+  id: string;
+  label: string;
+  color: string;
+  strokeColor: string;
+  textColor: string;
+}
+
+export const STICKY_THEMES: readonly StickyThemePreset[] = [
+  { id: 'amber', label: 'Amber', color: '#2b2416', strokeColor: '#f59e0b', textColor: '#fef3c7' },
+  { id: 'sky', label: 'Sky', color: '#172536', strokeColor: '#38bdf8', textColor: '#e0f2fe' },
+  { id: 'mint', label: 'Mint', color: '#162a23', strokeColor: '#34d399', textColor: '#d1fae5' },
+  { id: 'rose', label: 'Rose', color: '#2d1922', strokeColor: '#fb7185', textColor: '#ffe4e6' },
+  { id: 'violet', label: 'Violet', color: '#231b32', strokeColor: '#a78bfa', textColor: '#ede9fe' },
+  { id: 'slate', label: 'Slate', color: '#1b1f27', strokeColor: '#94a3b8', textColor: '#f1f5f9' },
+];
+
 export const STICKY_STYLE = {
-  color: '#2b2416',
-  strokeColor: '#f59e0b',
-  textColor: '#fef3c7',
+  color: STICKY_THEMES[0].color,
+  strokeColor: STICKY_THEMES[0].strokeColor,
+  textColor: STICKY_THEMES[0].textColor,
   strokeWidth: 1,
 };
 
@@ -2841,6 +2858,259 @@ export function collectSectionSubtree(
   }
 
   return { nodeIds, edgeIds };
+}
+
+/**
+ * Expands a selection for artboard-grade export: if any selected item is a Section,
+ * includes all nodes (even locked ones), internal edges, and strokes contained inside it.
+ */
+export function collectSectionSubtreeWithStrokes(
+  selectedIds: string[],
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+  strokes: Stroke[],
+): { nodeIds: Set<string>; edgeIds: Set<string>; strokeIds: Set<string> } {
+  const { nodeIds, edgeIds } = collectSectionSubtree(selectedIds, nodes, edges);
+  const strokeIds = new Set<string>();
+  const selSet = new Set(selectedIds);
+
+  const selectedSections = nodes
+    .filter((n) => selSet.has(n.id) && n.type === 'section')
+    .map((sec) => ({ sec, box: getRotatedAABB(sec) }));
+
+  if (selectedSections.length > 0) {
+    for (const n of nodes) {
+      if (nodeIds.has(n.id) || n.type === 'section') continue;
+      const c = getNodeCenter(n);
+      if (
+        selectedSections.some(
+          ({ box }) =>
+            c.x >= box.x &&
+            c.x <= box.x + box.width &&
+            c.y >= box.y &&
+            c.y <= box.y + box.height,
+        )
+      ) {
+        nodeIds.add(n.id);
+      }
+    }
+    // Re-check edges now that locked section children may have been added
+    for (const e of edges) {
+      if (!edgeIds.has(e.id) && e.fromNode && e.toNode && nodeIds.has(e.fromNode) && nodeIds.has(e.toNode)) {
+        edgeIds.add(e.id);
+      }
+    }
+  }
+
+  for (const st of strokes) {
+    if (selSet.has(st.id)) {
+      strokeIds.add(st.id);
+      continue;
+    }
+    if (selectedSections.length === 0) continue;
+    const sb = getStrokeBounds(st);
+    const cx = sb.x + sb.width / 2;
+    const cy = sb.y + sb.height / 2;
+    if (
+      selectedSections.some(
+        ({ box }) =>
+          cx >= box.x &&
+          cx <= box.x + box.width &&
+          cy >= box.y &&
+          cy <= box.y + box.height,
+      )
+    ) {
+      strokeIds.add(st.id);
+    }
+  }
+
+  return { nodeIds, edgeIds, strokeIds };
+}
+
+/**
+ * Computes the top-left (x, y) that keeps an item's visual center invariant when resetting rotation to 0°.
+ */
+export function computeResetRotationPosition(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  rotation: number,
+): Point {
+  const center = localToWorld(x, y, rotation, width / 2, height / 2);
+  return {
+    x: Math.round(center.x - width / 2),
+    y: Math.round(center.y - height / 2),
+  };
+}
+
+function normalizeMarkdownLine(line: string): string {
+  const mCheck = line.match(/^(\s*)(☐|☑)\s?(.*)$/);
+  if (mCheck) {
+    return `${mCheck[1]}- [${mCheck[2] === '☑' ? 'x' : ' '}] ${mCheck[3]}`;
+  }
+  const mBullet = line.match(/^(\s*)•\s?(.*)$/);
+  if (mBullet) {
+    return `${mBullet[1]}- ${mBullet[2]}`;
+  }
+  return line;
+}
+
+function formatNodeAsMarkdown(n: CanvasNode): string | null {
+  if (n.type === 'section' || n.type === 'line') return null;
+  if (n.type === 'link') {
+    const url = (n.url || '').trim();
+    const label = (n.label || '').trim();
+    if (!url && !label) return null;
+    if (url && label && label !== url) return `- [${label}](${url})`;
+    return url ? `- ${url}` : `- ${label}`;
+  }
+  if (n.type === 'board') {
+    const target = (n.boardTarget || '').trim();
+    const label = (n.label || '').trim();
+    if (!target && !label) return null;
+    if (target && label && label !== target) return `- [[${target}|${label}]]`;
+    return `- [[${target || label}]]`;
+  }
+  if (n.type === 'file') {
+    const file = (n.file || '').trim();
+    const label = (n.label || '').trim();
+    if (!file && !label) return null;
+    return label && file && label !== file ? `- \`${label}\` (\`${file}\`)` : `- \`${file || label}\``;
+  }
+  if (n.type === 'app') {
+    const label = (n.label || '').trim();
+    const appPath = (n.appPath || '').trim();
+    if (!label && !appPath) return null;
+    return label && appPath ? `- **${label}** (\`${appPath}\`)` : `- **${label || appPath}**`;
+  }
+  if (n.type === 'image') {
+    const file = (n.file || '').trim();
+    const label = (n.label || 'Image').trim();
+    if (!file) return null;
+    return `- ![${label}](${file})`;
+  }
+  const raw = applyTextCase((n.text || '').trim(), n.textCase);
+  if (!raw) return null;
+  const lines = raw.split('\n').map(normalizeMarkdownLine);
+  if (n.type === 'sticky') {
+    return lines.map((l) => (l ? `> ${l}` : '>')).join('\n');
+  }
+  if (n.type === 'text') {
+    return lines.join('\n');
+  }
+  if (lines.length === 1 && !/^(\s*[-*]|\s*\d+\.)\s/.test(lines[0])) {
+    return `- ${lines[0]}`;
+  }
+  return lines.join('\n');
+}
+
+function conciseNodeLabel(n: CanvasNode): string {
+  const raw =
+    n.type === 'link'
+      ? n.label || n.url
+      : n.type === 'file'
+        ? n.label || n.file
+        : n.type === 'app'
+          ? n.label || n.appPath
+          : n.type === 'board'
+            ? n.label || n.boardTarget
+            : n.text || n.label;
+  const firstLine = (raw || '').trim().split('\n')[0]?.trim() || '';
+  return firstLine.replace(/^[☐☑•]\s*/, '').slice(0, 60);
+}
+
+/**
+ * Generates an Obsidian-ready Markdown outline from board nodes and connections.
+ * Sections become H2 headings in reading order, checklists become `- [ ]` / `- [x]`,
+ * sticky notes become blockquotes, board links become `[[wikilinks]]`, and edges summarize under Connections.
+ */
+export function buildMarkdownExport(
+  boardTitle: string,
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+): string {
+  const title = (boardTitle || 'Slate Board').trim() || 'Slate Board';
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const orderedSlides = orderPresentationSections(nodes);
+  const assignedNodeIds = new Set<string>();
+  const sectionBlocks: string[] = [];
+
+  const sortReadingOrder = (list: CanvasNode[]) =>
+    [...list].sort((a, b) => {
+      const rowDiff = Math.round(a.y / 32) - Math.round(b.y / 32);
+      return rowDiff !== 0 ? rowDiff : a.x - b.x;
+    });
+
+  for (const slide of orderedSlides) {
+    const secNode = slide.id ? nodeMap.get(slide.id) : undefined;
+    if (!secNode) continue;
+    assignedNodeIds.add(secNode.id);
+    const children = sortReadingOrder(
+      nodes.filter((n) => {
+        if (n.id === secNode.id || n.type === 'section' || assignedNodeIds.has(n.id)) return false;
+        const c = getNodeCenter(n);
+        return (
+          c.x >= slide.box.x &&
+          c.x <= slide.box.x + slide.box.width &&
+          c.y >= slide.box.y &&
+          c.y <= slide.box.y + slide.box.height
+        );
+      }),
+    );
+    const formatted: string[] = [];
+    for (const child of children) {
+      assignedNodeIds.add(child.id);
+      const md = formatNodeAsMarkdown(child);
+      if (md) formatted.push(md);
+    }
+    sectionBlocks.push(
+      formatted.length > 0 ? `## ${slide.title}\n\n${formatted.join('\n\n')}` : `## ${slide.title}`,
+    );
+  }
+
+  const looseNodes = sortReadingOrder(
+    nodes.filter((n) => n.type !== 'section' && !assignedNodeIds.has(n.id)),
+  );
+  const looseFormatted = looseNodes
+    .map(formatNodeAsMarkdown)
+    .filter((v): v is string => Boolean(v));
+
+  const connectionLines: string[] = [];
+  for (const e of edges) {
+    const from = e.fromNode ? nodeMap.get(e.fromNode) : undefined;
+    const to = e.toNode ? nodeMap.get(e.toNode) : undefined;
+    const fromLbl = from ? conciseNodeLabel(from) : '';
+    const toLbl = to ? conciseNodeLabel(to) : '';
+    const edgeLbl = (e.label || '').trim();
+    if (fromLbl && toLbl) {
+      connectionLines.push(
+        edgeLbl ? `- ${fromLbl} — *${edgeLbl}* → ${toLbl}` : `- ${fromLbl} → ${toLbl}`,
+      );
+    } else if (edgeLbl) {
+      connectionLines.push(`- ${edgeLbl}`);
+    }
+  }
+
+  if (sectionBlocks.length === 0 && looseFormatted.length === 0 && connectionLines.length === 0) {
+    return '';
+  }
+
+  const out: string[] = [`# ${title}`];
+  if (sectionBlocks.length > 0) {
+    out.push(...sectionBlocks);
+    if (looseFormatted.length > 0) {
+      out.push(`## Notes\n\n${looseFormatted.join('\n\n')}`);
+    }
+  } else if (looseFormatted.length > 0) {
+    out.push(looseFormatted.join('\n\n'));
+  }
+
+  if (connectionLines.length > 0) {
+    out.push(`## Connections\n\n${connectionLines.join('\n')}`);
+  }
+
+  return `${out.join('\n\n')}\n`;
 }
 
 export function getNextCycleSelectionId(

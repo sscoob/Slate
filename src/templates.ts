@@ -1,3 +1,4 @@
+import { STICKY_THEMES } from './geometry.ts';
 import type { CanvasEdge, CanvasNode } from './types';
 
 export type BoardTemplateId = 'flowchart' | 'kanban' | 'mindmap' | 'slides' | 'pros-cons';
@@ -161,30 +162,31 @@ export function buildBoardTemplate(
     const gap = 36;
     const startX = cx - Math.round((colW * 3 + gap * 2) / 2);
     const startY = cy - Math.round(colH / 2);
+    const [amberTheme, skyTheme, mintTheme] = STICKY_THEMES;
     const cols = [
       {
         title: 'To Do',
         stroke: '#94a3b8',
         note: '☐ Scope next feature\n☐ Sketch layout\n☐ Write tests',
-        fill: '#2b2416',
-        noteStroke: '#f59e0b',
-        textCol: '#fef3c7',
+        fill: amberTheme.color,
+        noteStroke: amberTheme.strokeColor,
+        textCol: amberTheme.textColor,
       },
       {
         title: 'In Progress',
         stroke: accent,
         note: '☐ Implement core\n☐ Verify edge cases',
-        fill: '#1e293b',
-        noteStroke: accent,
-        textCol: '#f1f5f9',
+        fill: skyTheme.color,
+        noteStroke: skyTheme.strokeColor,
+        textCol: skyTheme.textColor,
       },
       {
         title: 'Done',
-        stroke: '#34d399',
+        stroke: mintTheme.strokeColor,
         note: '☑ Shipped last build\n☑ Cleaned workspace',
-        fill: '#1b2e26',
-        noteStroke: '#34d399',
-        textCol: '#ecfdf5',
+        fill: mintTheme.color,
+        noteStroke: mintTheme.strokeColor,
+        textCol: mintTheme.textColor,
       },
     ];
     // Sections first so they render behind sticky notes
@@ -342,12 +344,12 @@ export function buildBoardTemplate(
         y: topY + colH + 28,
         width: 300,
         height: 112,
-        color: '#2b2416',
-        strokeColor: '#f59e0b',
+        color: STICKY_THEMES[0].color,
+        strokeColor: STICKY_THEMES[0].strokeColor,
         strokeWidth: 1.5,
         text: 'Verdict\nWrite the final call here...',
         fontSize: 14.5,
-        textColor: '#fef3c7',
+        textColor: STICKY_THEMES[0].textColor,
         textAlign: 'left',
       },
     ];

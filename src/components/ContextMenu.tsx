@@ -225,6 +225,21 @@ const ContextMenuInner: React.FC<{ menu: NonNullable<ReturnType<typeof useSlateS
               >
                 <Play size={14} /> Present from Here
               </button>
+              <button
+                onClick={() => {
+                  const sid = targetSectionNode.id;
+                  close();
+                  const st = useSlateStore.getState();
+                  if (!st.selectedIds.includes(sid)) {
+                    st.setSelectedIds([sid]);
+                  }
+                  copyPngToSystemClipboard(true)
+                    .then((ok) => showToast(ok ? 'Copied section as PNG' : 'Nothing to copy'))
+                    .catch((err) => showToast(`Copy PNG failed: ${String(err)}`));
+                }}
+              >
+                <Copy size={14} /> Copy Section as PNG
+              </button>
               <div className="menu-sep" />
             </>
           )}

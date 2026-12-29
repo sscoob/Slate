@@ -6,6 +6,7 @@ import {
   computeAnchoredResize,
   computeBoundsForItems,
   computeCenterLockedRotation,
+  computeResetRotationPosition,
   computeResizeSnap,
   localToWorld,
   measureTightTextHeight,
@@ -656,10 +657,10 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = React.memo(({
 
     for (const n of selNodes) {
       if ((n.rotation || 0) === 0) continue;
-      const center = localToWorld(n.width / 2, n.height / 2, n.x, n.y, n.rotation || 0);
+      const pos = computeResetRotationPosition(n.x, n.y, n.width, n.height, n.rotation || 0);
       nodesPatch.set(n.id, {
-        x: Math.round(center.x - n.width / 2),
-        y: Math.round(center.y - n.height / 2),
+        x: pos.x,
+        y: pos.y,
         rotation: 0,
       });
     }
@@ -669,10 +670,10 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = React.memo(({
       const sy = st.y ?? 0;
       const sw = Math.max(8, st.width ?? 8);
       const sh = Math.max(8, st.height ?? 8);
-      const center = localToWorld(sw / 2, sh / 2, sx, sy, st.rotation || 0);
+      const pos = computeResetRotationPosition(sx, sy, sw, sh, st.rotation || 0);
       strokesPatch.set(st.id, {
-        x: Math.round(center.x - sw / 2),
-        y: Math.round(center.y - sh / 2),
+        x: pos.x,
+        y: pos.y,
         rotation: 0,
       });
     }

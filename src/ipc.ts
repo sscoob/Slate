@@ -39,7 +39,7 @@ export const ipc = {
   pickImageFiles: () => invoke<SavedAsset[]>('pick_image_files'),
   saveExportFile: (
     defaultName: string,
-    extension: 'png' | 'svg',
+    extension: 'png' | 'svg' | 'md',
     data: string,
     isBase64: boolean,
   ) =>

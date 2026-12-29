@@ -192,6 +192,7 @@ interface SlateState {
   insertTemplate: (templateId: BoardTemplateId) => void;
   replaceMagicInkNodeWithStroke: (nodeId: string, rawStroke: Stroke) => void;
   replaceMagicInkEdgeWithStroke: (edgeId: string, rawStroke: Stroke) => void;
+  replaceMagicInkStroke: (strokeId: string, rawStroke: Stroke) => void;
   setLinkModalOpen: (open: boolean) => void;
   setAppPickerOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
@@ -1163,6 +1164,10 @@ export const useSlateStore = create<SlateState>((set, get) => {
         presentSlides: [],
         presentOverview: false,
         presentRestore: null,
+        editingNodeId: null,
+        editingEdgeId: null,
+        croppingNodeId: null,
+        contextMenu: null,
         tool: restore?.tool ?? 'select',
         zenMode: restore?.zenMode ?? false,
       });
@@ -1220,6 +1225,18 @@ export const useSlateStore = create<SlateState>((set, get) => {
         edges: st.edges.filter((e) => e.id !== edgeId),
         strokes: [...st.strokes, norm],
         selectedIds: st.selectedIds.filter((id) => id !== edgeId),
+      }));
+      scheduleSave();
+      get().showToast('Kept original sketch');
+    },
+    replaceMagicInkStroke: (strokeId, rawStroke) => {
+      const s = get();
+      if (!s.strokes.some((st) => st.id === strokeId)) return;
+      const norm = normalizeStroke(rawStroke);
+      get().pushHistory();
+      set((st) => ({
+        strokes: st.strokes.map((item) => (item.id === strokeId ? norm : item)),
+        selectedIds: st.selectedIds.filter((id) => id !== strokeId),
       }));
       scheduleSave();
       get().showToast('Kept original sketch');

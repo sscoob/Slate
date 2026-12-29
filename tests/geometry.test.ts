@@ -708,3 +708,70 @@ test('V11.10: cycleListFormat cycles bullet -> numbered -> checklist -> plain an
     '• item 1\n  ☐ task a\n☐ task b\n☑ done\n☑ also done',
   );
 });
+
+test('V12.2: computeResetRotationPosition preserves rotated visual center without teleporting', async () => {
+  const { computeResetRotationPosition, localToWorld } = await import('../src/geometry.ts');
+
+  for (const [x, y, w, h, rot] of [
+    [240, 180, 160, 90, 45],
+    [-120, 340, 200, 60, -90],
+    [500, 250, 120, 120, 180],
+    [80, 95, 210, 140, 27],
+  ] as const) {
+    const origCenter = localToWorld(x, y, rot, w / 2, h / 2);
+    const resetPos = computeResetRotationPosition(x, y, w, h, rot);
+    const nextCenter = { x: resetPos.x + w / 2, y: resetPos.y + h / 2 };
+    assert.ok(Math.abs(nextCenter.x - origCenter.x) <= 1, `x drift for rot=${rot}`);
+    assert.ok(Math.abs(nextCenter.y - origCenter.y) <= 1, `y drift for rot=${rot}`);
+  }
+});
+
+test('V12.2: collectSectionSubtreeWithStrokes includes locked children, internal edges, and inner strokes', async () => {
+  const { collectSectionSubtreeWithStrokes, normalizeStroke } = await import('../src/geometry.ts');
+
+  const nodes: CanvasNode[] = [
+    { id: 'sec', type: 'section', x: 0, y: 0, width: 400, height: 300, text: 'Artboard' },
+    { id: 'in-1', type: 'rect', x: 30, y: 40, width: 100, height: 60, text: 'Inside' },
+    { id: 'in-locked', type: 'image', x: 200, y: 50, width: 120, height: 80, locked: true },
+    { id: 'out-1', type: 'rect', x: 600, y: 40, width: 100, height: 60, text: 'Outside' },
+  ];
+  const edges: CanvasEdge[] = [
+    { id: 'e-in', fromNode: 'in-1', toNode: 'in-locked' },
+    { id: 'e-cross', fromNode: 'in-1', toNode: 'out-1' },
+  ];
+  const strokes = [
+    normalizeStroke({ id: 'st-in', tool: 'pen', points: [40, 180, 160, 220], color: '#fff', strokeWidth: 3, opacity: 1 }),
+    normalizeStroke({ id: 'st-out', tool: 'pen', points: [620, 180, 740, 220], color: '#fff', strokeWidth: 3, opacity: 1 }),
+  ];
+
+  const sub = collectSectionSubtreeWithStrokes(['sec'], nodes, edges, strokes);
+  assert.deepEqual([...sub.nodeIds].sort(), ['in-1', 'in-locked', 'sec']);
+  assert.deepEqual([...sub.edgeIds], ['e-in']);
+  assert.deepEqual([...sub.strokeIds], ['st-in']);
+});
+
+test('V12.2: buildMarkdownExport formats sections, checklists, stickies, links, wikilinks, and connections', async () => {
+  const { buildMarkdownExport } = await import('../src/geometry.ts');
+
+  assert.equal(buildMarkdownExport('Empty', [], []), '');
+
+  const nodes: CanvasNode[] = [
+    { id: 'sec-2', type: 'section', x: 500, y: 0, width: 320, height: 260, text: 'Next Steps' },
+    { id: 'sec-1', type: 'section', x: 0, y: 0, width: 320, height: 260, text: 'Overview' },
+    { id: 't1', type: 'text', x: 20, y: 40, width: 220, height: 80, text: '☐ Draft spec\n  ☑ Review PR\n• Bullet item' },
+    { id: 'st1', type: 'sticky', x: 520, y: 40, width: 200, height: 120, text: 'Ship v12.2.0\n☐ Verify DMG' },
+    { id: 'lnk', type: 'link', x: 520, y: 180, width: 200, height: 48, label: 'Slate Repo', url: 'https://github.com/sscoob/Slate' },
+    { id: 'brd', type: 'board', x: 20, y: 340, width: 180, height: 48, boardTarget: 'Roadmap', label: 'Q2 Roadmap' },
+  ];
+  const edges: CanvasEdge[] = [
+    { id: 'e1', fromNode: 't1', toNode: 'st1', label: 'leads to' },
+  ];
+
+  const md = buildMarkdownExport('Daily Plan', nodes, edges);
+  assert.ok(md.startsWith('# Daily Plan\n\n## Overview\n\n'));
+  assert.ok(md.includes('- [ ] Draft spec\n  - [x] Review PR\n- Bullet item'));
+  assert.ok(md.includes('## Next Steps\n\n> Ship v12.2.0\n> - [ ] Verify DMG'));
+  assert.ok(md.includes('- [Slate Repo](https://github.com/sscoob/Slate)'));
+  assert.ok(md.includes('## Notes\n\n- [[Roadmap|Q2 Roadmap]]'));
+  assert.ok(md.includes('## Connections\n\n- Draft spec — *leads to* → Ship v12.2.0'));
+});

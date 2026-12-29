@@ -232,8 +232,10 @@ export const Sidebar: React.FC = () => {
                     }}
                     title={`Click to open · Double-click to rename${b.updatedAt ? ` · Edited ${formatRelativeTime(b.updatedAt)}` : ''}`}
                   >
-                    {isPinned && <Pin size={11} className="pin-indicator" />}
-                    <span className="board-row-name">{b.name}</span>
+                    <span className="board-row-title">
+                      {isPinned && <Pin size={11} className="pin-indicator" />}
+                      <span className="board-row-name">{b.name}</span>
+                    </span>
                     {b.updatedAt > 0 && (
                       <span className="board-row-time">{formatRelativeTime(b.updatedAt)}</span>
                     )}

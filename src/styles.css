@@ -18,6 +18,7 @@
   --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   --panel-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.045);
   --danger: #f87171;
+  --warning: #fbbf24;
   --ui-scale: 1;
 }
 
@@ -33,6 +34,7 @@
   --hover: rgb(30 38 52 / 6%);
   --accent-ink: color-mix(in srgb, var(--accent) 48%, black);
   --danger: #b42332;
+  --warning: #b45309;
   --depth: 0 1px 3px rgb(15 23 42 / 12%), 0 8px 24px rgb(15 23 42 / 16%);
 }
 
@@ -531,6 +533,10 @@ body,
   box-shadow: 0 0 0 2px var(--accent-line);
 }
 
+.sticky-theme-swatch.selected {
+  box-shadow: 0 0 0 2px var(--accent-ink);
+}
+
 .transparent-swatch {
   background: linear-gradient(135deg, #1e293b 45%, #f87171 45%, #f87171 55%, #1e293b 55%);
 }
@@ -705,7 +711,15 @@ body,
   cursor: pointer;
 }
 
+.board-row-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
 .board-row-name {
+  min-width: 0;
   max-width: 100%;
   display: block;
   font-size: 13px;
@@ -1431,6 +1445,7 @@ body,
 .floating-bar.bottom-left,
 .floating-bar.bottom-right,
 .floating-stack.top-center,
+.present-hud,
 .sidebar,
 .modal-card,
 .palette-card,
@@ -2037,7 +2052,6 @@ body,
 .pin-indicator {
   color: var(--accent-ink);
   flex-shrink: 0;
-  margin-right: 5px;
 }
 
 /* V10: Resize Dimension Pills, Zen Mode & Hex Color Popover */
@@ -2129,7 +2143,7 @@ body,
   width: 10px;
   height: 10px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.35);
+  border: 1px solid var(--border);
 }
 
 .color-hex-popover {
@@ -3034,7 +3048,7 @@ body {
 }
 
 .empty-starter-btn svg {
-  color: var(--accent);
+  color: var(--accent-ink);
   flex-shrink: 0;
 }
 
@@ -3093,7 +3107,7 @@ body {
   gap: 6px;
   border-radius: 999px;
   box-shadow: var(--depth);
-  animation: slate-toast-in 240ms var(--ease-out);
+  animation: slate-modal-in 240ms var(--ease-out);
 }
 
 .present-counter {
@@ -3151,7 +3165,7 @@ body {
 
 .present-slide-trigger:hover,
 .present-slide-trigger.active {
-  background: var(--panel-hover);
+  background: var(--hover);
 }
 
 .present-dot {
@@ -3195,7 +3209,7 @@ body {
 }
 
 .present-slide-option:hover {
-  background: var(--panel-hover);
+  background: var(--hover);
 }
 
 .present-slide-option.active {

@@ -1,6 +1,6 @@
 import { ModalBackdrop } from './ModalBackdrop';
 import { copyPngToSystemClipboard } from '../clipboardPng';
-import { formatKeybinding, fuzzyScore, searchExcerpt, SWAPPABLE_SHAPE_KINDS } from '../geometry';
+import { buildMarkdownExport, collectSectionSubtreeWithStrokes, formatKeybinding, fuzzyScore, searchExcerpt, SWAPPABLE_SHAPE_KINDS } from '../geometry';
 import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
@@ -291,9 +291,59 @@ const CommandPaletteInner: React.FC = () => {
         },
       },
       {
+        id: 'act-copy-md-board',
+        group: 'Actions',
+        label: 'Copy Board as Markdown',
+        hint: 'Obsidian outline',
+        icon: <FileText size={14} />,
+        run: () => {
+          close();
+          const s = useSlateStore.getState();
+          const title = s.boards.find((b) => b.id === s.activeBoardId)?.name || s.activeBoardId || 'Slate Board';
+          const md = buildMarkdownExport(title, s.nodes, s.edges);
+          if (!md) {
+            s.showToast('Nothing to copy');
+            return;
+          }
+          navigator.clipboard
+            .writeText(md)
+            .then(() => s.showToast('Copied Markdown outline'))
+            .catch((err) => s.showToast(`Copy Markdown failed: ${String(err)}`));
+        },
+      },
+      ...(selectedIds.length > 0
+        ? [
+            {
+              id: 'act-copy-md-sel',
+              group: 'Actions' as const,
+              label: 'Copy Selection as Markdown',
+              icon: <FileText size={14} />,
+              run: () => {
+                close();
+                const s = useSlateStore.getState();
+                const title = s.boards.find((b) => b.id === s.activeBoardId)?.name || s.activeBoardId || 'Slate Board';
+                const sub = collectSectionSubtreeWithStrokes(s.selectedIds, s.nodes, s.edges, s.strokes);
+                const md = buildMarkdownExport(
+                  title,
+                  s.nodes.filter((n) => sub.nodeIds.has(n.id)),
+                  s.edges.filter((e) => sub.edgeIds.has(e.id)),
+                );
+                if (!md) {
+                  s.showToast('Nothing to copy');
+                  return;
+                }
+                navigator.clipboard
+                  .writeText(md)
+                  .then(() => s.showToast('Copied selection as Markdown'))
+                  .catch((err) => s.showToast(`Copy Markdown failed: ${String(err)}`));
+              },
+            },
+          ]
+        : []),
+      {
         id: 'act-export',
         group: 'Actions',
-        label: 'Export PNG / SVG...',
+        label: 'Export PNG / SVG / Markdown...',
         icon: <Download size={14} />,
         run: () => {
           close();

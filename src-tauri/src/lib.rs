@@ -1307,7 +1307,11 @@ async fn save_export_file(
 ) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let ext = extension.trim().trim_start_matches('.').to_lowercase();
-        let filter_name = if ext == "svg" { "SVG Image" } else { "PNG Image" };
+        let filter_name = match ext.as_str() {
+            "svg" => "SVG Image",
+            "md" | "markdown" => "Markdown Document",
+            _ => "PNG Image",
+        };
         let picked = app
             .dialog()
             .file()

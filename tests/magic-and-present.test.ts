@@ -311,3 +311,77 @@ test('Presentation overview toggles cleanly and Pros & Cons starter + Magic Ink 
   assert.equal(useSlateStore.getState().strokes.some((st) => st.id === 'raw-arrow-1'), true);
   await useSlateStore.getState().flushSaveNow();
 });
+
+test('V12.2: replaceMagicInkStroke swaps in 1 undo step, ignores missing stroke, and stopPresentation clears modal/edit state', async () => {
+  const { STICKY_STYLE, STICKY_THEMES } = await import('../src/geometry.ts');
+  assert.equal(STICKY_THEMES.length, 6);
+  assert.equal(STICKY_STYLE.color, STICKY_THEMES[0].color);
+  assert.equal(STICKY_STYLE.strokeColor, STICKY_THEMES[0].strokeColor);
+
+  ipc.saveBoard = async () => {};
+  useSlateStore.setState({
+    activeBoardId: 'MagicStrokeTest',
+    nodes: [{ id: 'sec-1', type: 'section', x: 0, y: 0, width: 400, height: 240, text: 'S1' }],
+    edges: [],
+    strokes: [],
+    selectedIds: [],
+    past: [],
+    future: [],
+    presenting: false,
+    presentSlides: [],
+    presentSlideIndex: 0,
+    presentRestore: null,
+  });
+
+  // Add snapped straight line, then revert via replaceMagicInkStroke
+  useSlateStore.getState().addStroke({
+    id: 'line-1',
+    tool: 'pen',
+    points: [0, 0, 200, 0],
+    color: '#fff',
+    strokeWidth: 3,
+    opacity: 1,
+  });
+  assert.equal(useSlateStore.getState().past.length, 1);
+
+  useSlateStore.getState().replaceMagicInkStroke('line-1', {
+    id: 'line-1-raw',
+    tool: 'pen',
+    points: [0, 0, 100, 14, 200, 0],
+    color: '#fff',
+    strokeWidth: 3,
+    opacity: 1,
+  });
+  assert.equal(useSlateStore.getState().past.length, 2, 'Should record exactly 1 undo step for Keep Sketch');
+  assert.equal(useSlateStore.getState().strokes.length, 1);
+  assert.equal(useSlateStore.getState().strokes[0].id, 'line-1-raw');
+
+  // Calling again on an already-replaced/deleted stroke must be a safe no-op (no resurrection)
+  useSlateStore.getState().replaceMagicInkStroke('line-1', {
+    id: 'should-not-appear',
+    tool: 'pen',
+    points: [0, 0, 50, 50],
+    color: '#fff',
+    strokeWidth: 3,
+    opacity: 1,
+  });
+  assert.equal(useSlateStore.getState().strokes.length, 1);
+  assert.equal(useSlateStore.getState().strokes[0].id, 'line-1-raw');
+
+  // stopPresentation clears any stray editing/crop/menu state
+  useSlateStore.getState().startPresentation();
+  useSlateStore.setState({
+    editingNodeId: 'sec-1',
+    editingEdgeId: 'e-ghost',
+    croppingNodeId: 'img-ghost',
+    contextMenu: { x: 10, y: 10, worldX: 10, worldY: 10 },
+  });
+  useSlateStore.getState().stopPresentation();
+  const after = useSlateStore.getState();
+  assert.equal(after.presenting, false);
+  assert.equal(after.editingNodeId, null);
+  assert.equal(after.editingEdgeId, null);
+  assert.equal(after.croppingNodeId, null);
+  assert.equal(after.contextMenu, null);
+  await after.flushSaveNow();
+});
