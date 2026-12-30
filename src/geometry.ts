@@ -614,52 +614,61 @@ export function computeAlignmentGuides(
   let vGuide: AlignmentGuide | null = null;
   let hGuide: AlignmentGuide | null = null;
 
-  const mXs = [
-    { val: moving.x, offset: 0 },
-    { val: moving.x + moving.width / 2, offset: moving.width / 2 },
-    { val: moving.x + moving.width, offset: moving.width },
-  ];
-  const mYs = [
-    { val: moving.y, offset: 0 },
-    { val: moving.y + moving.height / 2, offset: moving.height / 2 },
-    { val: moving.y + moving.height, offset: moving.height },
-  ];
+  const mx0 = moving.x;
+  const mx1 = moving.x + moving.width * 0.5;
+  const mx2 = moving.x + moving.width;
+  const my0 = moving.y;
+  const my1 = moving.y + moving.height * 0.5;
+  const my2 = moving.y + moving.height;
+  const hw = moving.width * 0.5;
+  const hh = moving.height * 0.5;
 
-  for (const o of others) {
-    const oXs = [o.x, o.x + o.width / 2, o.x + o.width];
-    const oYs = [o.y, o.y + o.height / 2, o.y + o.height];
+  for (let i = 0; i < others.length; i++) {
+    const o = others[i];
+    const ox0 = o.x;
+    const ox1 = o.x + o.width * 0.5;
+    const ox2 = o.x + o.width;
+    const oy0 = o.y;
+    const oy1 = o.y + o.height * 0.5;
+    const oy2 = o.y + o.height;
 
-    for (const mx of mXs) {
-      for (const ox of oXs) {
-        const d = Math.abs(mx.val - ox);
-        if (d < bestDx) {
-          bestDx = d;
-          snappedX = ox - mx.offset;
-          vGuide = {
-            orientation: 'v',
-            pos: ox,
-            start: Math.min(moving.y, o.y) - 16,
-            end: Math.max(moving.y + moving.height, o.y + o.height) + 16,
-          };
-        }
-      }
-    }
+    let d = Math.abs(mx0 - ox0);
+    if (d < bestDx) { bestDx = d; snappedX = ox0; vGuide = { orientation: 'v', pos: ox0, start: Math.min(my0, oy0) - 16, end: Math.max(my2, oy2) + 16 }; }
+    d = Math.abs(mx0 - ox1);
+    if (d < bestDx) { bestDx = d; snappedX = ox1; vGuide = { orientation: 'v', pos: ox1, start: Math.min(my0, oy0) - 16, end: Math.max(my2, oy2) + 16 }; }
+    d = Math.abs(mx0 - ox2);
+    if (d < bestDx) { bestDx = d; snappedX = ox2; vGuide = { orientation: 'v', pos: ox2, start: Math.min(my0, oy0) - 16, end: Math.max(my2, oy2) + 16 }; }
+    d = Math.abs(mx1 - ox0);
+    if (d < bestDx) { bestDx = d; snappedX = ox0 - hw; vGuide = { orientation: 'v', pos: ox0, start: Math.min(my0, oy0) - 16, end: Math.max(my2, oy2) + 16 }; }
+    d = Math.abs(mx1 - ox1);
+    if (d < bestDx) { bestDx = d; snappedX = ox1 - hw; vGuide = { orientation: 'v', pos: ox1, start: Math.min(my0, oy0) - 16, end: Math.max(my2, oy2) + 16 }; }
+    d = Math.abs(mx1 - ox2);
+    if (d < bestDx) { bestDx = d; snappedX = ox2 - hw; vGuide = { orientation: 'v', pos: ox2, start: Math.min(my0, oy0) - 16, end: Math.max(my2, oy2) + 16 }; }
+    d = Math.abs(mx2 - ox0);
+    if (d < bestDx) { bestDx = d; snappedX = ox0 - moving.width; vGuide = { orientation: 'v', pos: ox0, start: Math.min(my0, oy0) - 16, end: Math.max(my2, oy2) + 16 }; }
+    d = Math.abs(mx2 - ox1);
+    if (d < bestDx) { bestDx = d; snappedX = ox1 - moving.width; vGuide = { orientation: 'v', pos: ox1, start: Math.min(my0, oy0) - 16, end: Math.max(my2, oy2) + 16 }; }
+    d = Math.abs(mx2 - ox2);
+    if (d < bestDx) { bestDx = d; snappedX = ox2 - moving.width; vGuide = { orientation: 'v', pos: ox2, start: Math.min(my0, oy0) - 16, end: Math.max(my2, oy2) + 16 }; }
 
-    for (const my of mYs) {
-      for (const oy of oYs) {
-        const d = Math.abs(my.val - oy);
-        if (d < bestDy) {
-          bestDy = d;
-          snappedY = oy - my.offset;
-          hGuide = {
-            orientation: 'h',
-            pos: oy,
-            start: Math.min(moving.x, o.x) - 16,
-            end: Math.max(moving.x + moving.width, o.x + o.width) + 16,
-          };
-        }
-      }
-    }
+    d = Math.abs(my0 - oy0);
+    if (d < bestDy) { bestDy = d; snappedY = oy0; hGuide = { orientation: 'h', pos: oy0, start: Math.min(mx0, ox0) - 16, end: Math.max(mx2, ox2) + 16 }; }
+    d = Math.abs(my0 - oy1);
+    if (d < bestDy) { bestDy = d; snappedY = oy1; hGuide = { orientation: 'h', pos: oy1, start: Math.min(mx0, ox0) - 16, end: Math.max(mx2, ox2) + 16 }; }
+    d = Math.abs(my0 - oy2);
+    if (d < bestDy) { bestDy = d; snappedY = oy2; hGuide = { orientation: 'h', pos: oy2, start: Math.min(mx0, ox0) - 16, end: Math.max(mx2, ox2) + 16 }; }
+    d = Math.abs(my1 - oy0);
+    if (d < bestDy) { bestDy = d; snappedY = oy0 - hh; hGuide = { orientation: 'h', pos: oy0, start: Math.min(mx0, ox0) - 16, end: Math.max(mx2, ox2) + 16 }; }
+    d = Math.abs(my1 - oy1);
+    if (d < bestDy) { bestDy = d; snappedY = oy1 - hh; hGuide = { orientation: 'h', pos: oy1, start: Math.min(mx0, ox0) - 16, end: Math.max(mx2, ox2) + 16 }; }
+    d = Math.abs(my1 - oy2);
+    if (d < bestDy) { bestDy = d; snappedY = oy2 - hh; hGuide = { orientation: 'h', pos: oy2, start: Math.min(mx0, ox0) - 16, end: Math.max(mx2, ox2) + 16 }; }
+    d = Math.abs(my2 - oy0);
+    if (d < bestDy) { bestDy = d; snappedY = oy0 - moving.height; hGuide = { orientation: 'h', pos: oy0, start: Math.min(mx0, ox0) - 16, end: Math.max(mx2, ox2) + 16 }; }
+    d = Math.abs(my2 - oy1);
+    if (d < bestDy) { bestDy = d; snappedY = oy1 - moving.height; hGuide = { orientation: 'h', pos: oy1, start: Math.min(mx0, ox0) - 16, end: Math.max(mx2, ox2) + 16 }; }
+    d = Math.abs(my2 - oy2);
+    if (d < bestDy) { bestDy = d; snappedY = oy2 - moving.height; hGuide = { orientation: 'h', pos: oy2, start: Math.min(mx0, ox0) - 16, end: Math.max(mx2, ox2) + 16 }; }
   }
 
   const guides: AlignmentGuide[] = [];

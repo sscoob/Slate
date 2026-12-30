@@ -669,4 +669,14 @@ test('moveSelectionBy preserves untouched collection refs and setViewport avoids
   unsub();
   assert.equal(notifications, 1);
   await useSlateStore.getState().flushSaveNow();
+
+  // Even the very first setViewport from saved -> saving fires only 1 combined notification
+  assert.equal(useSlateStore.getState().saveStatus, 'saved');
+  let firstPanNotes = 0;
+  const unsub2 = useSlateStore.subscribe(() => { firstPanNotes += 1; });
+  useSlateStore.getState().setViewport({ x: 140, y: 240, scale: 1.2 });
+  unsub2();
+  assert.equal(firstPanNotes, 1);
+  assert.equal(useSlateStore.getState().saveStatus, 'saving');
+  await useSlateStore.getState().flushSaveNow();
 });

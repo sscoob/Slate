@@ -32,6 +32,8 @@ export const ipc = {
     invoke<string>('resolve_asset_path', { relativePath }),
   readImageDataUrl: (relativePath: string) =>
     invoke<string>('read_image_data_url', { relativePath }),
+  readImageBytes: (relativePath: string) =>
+    invoke<ArrayBuffer>('read_image_bytes', { relativePath }),
   inspectLocalPath: (path: string) =>
     invoke<LocalPathInfo>('inspect_local_path', { path }),
   pickLocalFiles: () => invoke<LocalPathInfo[]>('pick_local_files'),

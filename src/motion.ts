@@ -37,13 +37,16 @@ function isExitOverlay(el: HTMLElement): boolean {
 function installExitGhosts() {
   const observer = new MutationObserver((records) => {
     if (motionReduced()) return;
-    for (const rec of records) {
-      if (rec.removedNodes.length === 0) continue;
+    for (let r = 0; r < records.length; r++) {
+      const rec = records[r];
+      const removed = rec.removedNodes;
+      if (removed.length === 0) continue;
       const parent = rec.target as Element;
       if (!parent.isConnected) continue;
-      rec.removedNodes.forEach((node) => {
-        if (!(node instanceof HTMLElement)) return;
-        if (!isExitOverlay(node)) return;
+      for (let i = 0; i < removed.length; i++) {
+        const node = removed[i];
+        if (!(node instanceof HTMLElement)) continue;
+        if (!isExitOverlay(node)) continue;
         const ghost = node.cloneNode(true) as HTMLElement;
         ghost.classList.add('slate-ghost');
         ghost.setAttribute('aria-hidden', 'true');
@@ -55,7 +58,7 @@ function installExitGhosts() {
         const next = rec.nextSibling && rec.nextSibling.parentNode === parent ? rec.nextSibling : null;
         parent.insertBefore(ghost, next);
         window.setTimeout(() => ghost.remove(), EXIT_MS);
-      });
+      }
     }
   });
   observer.observe(document.getElementById('root') ?? document.body, { childList: true, subtree: true });

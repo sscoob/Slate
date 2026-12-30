@@ -15,7 +15,8 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = React.memo(({
 }) => {
   const hasSelection = useSlateStore((s) => s.selectedIds.length > 0);
   const hasCropping = useSlateStore((s) => Boolean(s.croppingNodeId));
-  if (!hasSelection && !hasCropping && !rotationFeedback) return null;
+  // During active pan/drag/transform, the micro-action pill is hidden; avoid mounting inner store subscriptions.
+  if ((!hasSelection || isInteracting) && !hasCropping && !rotationFeedback) return null;
   return (
     <SelectionOverlayInner
       isInteracting={isInteracting}

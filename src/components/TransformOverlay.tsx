@@ -71,6 +71,30 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = React.memo(({
   onTransformingChange,
   onRotationFeedback,
 }) => {
+  // Outer-gate heavy store subscriptions so panning/zooming/drawing with nothing selected costs 0 renders.
+  const canRender = useSlateStore(
+    (s) =>
+      s.tool === 'select' &&
+      s.selectedIds.length > 0 &&
+      !s.editingNodeId &&
+      !s.editingEdgeId &&
+      !s.croppingNodeId,
+  );
+  if (disabled || !canRender) return null;
+  return (
+    <TransformOverlayInner
+      disabled={disabled}
+      onTransformingChange={onTransformingChange}
+      onRotationFeedback={onRotationFeedback}
+    />
+  );
+});
+
+const TransformOverlayInner: React.FC<TransformOverlayProps> = React.memo(({
+  disabled,
+  onTransformingChange,
+  onRotationFeedback,
+}) => {
   const tool = useSlateStore((s) => s.tool);
   const nodes = useSlateStore((s) => s.nodes);
   const strokes = useSlateStore((s) => s.strokes);

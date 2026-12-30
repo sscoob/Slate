@@ -64,6 +64,8 @@ import {
   toggleChecklistLine,
   worldToLocal,
   type AlignmentGuide,
+  type ComputedEdge,
+  type RectBox,
   type SpacingGuide,
 } from '../geometry';
 import { ipc } from '../ipc';
@@ -72,6 +74,7 @@ import {
   fontCss,
   isShapeType,
   type AnchorSide,
+  type CanvasEdge,
   type CanvasNode,
   type ShapeKind,
   type Stroke,
@@ -80,16 +83,59 @@ import { SelectionOverlay } from './SelectionOverlay';
 import { ShapeRenderer } from './ShapeRenderer';
 import { TransformOverlay } from './TransformOverlay';
 
-// Always supersample at 2x so thin freehand strokes stay crisp on 100%/125%/150% displays without 3x/4x VRAM bloat
-Konva.hitOnDragEnabled = false;
-if (typeof window !== 'undefined') {
-  Konva.pixelRatio = 2;
+function computeKonvaPixelRatio(): number {
+  if (typeof window === 'undefined') return 1;
+  return Math.min(2, Math.max(1, window.devicePixelRatio || 1));
 }
 
-const MAX_IMAGE_CACHE = 48;
-const loadedImageCache = new Map<string, HTMLImageElement>();
+// Match native display DPR (capped at 2x) instead of forcing 2x on 100%/125% displays (cuts fill-rate & VRAM 2.5x–4x)
+Konva.hitOnDragEnabled = false;
+if (typeof window !== 'undefined') {
+  Konva.pixelRatio = computeKonvaPixelRatio();
+}
 
-function touchImageCache(key: string, img: HTMLImageElement) {
+export interface CachedImage {
+  source: HTMLImageElement | ImageBitmap;
+  width: number;
+  height: number;
+}
+
+const MAX_IMAGE_CACHE = 160;
+const MAX_DISPLAY_IMAGE_DIM = 1280;
+const MAX_CONCURRENT_IMAGE_LOADS = 6;
+const loadedImageCache = new Map<string, CachedImage>();
+const inflightImageLoads = new Map<string, Promise<CachedImage>>();
+let activeImageLoads = 0;
+const imageLoadQueue: Array<() => void> = [];
+
+function runImageTask<T>(fn: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = () => {
+      activeImageLoads++;
+      fn()
+        .then(resolve, reject)
+        .finally(() => {
+          activeImageLoads--;
+          const next = imageLoadQueue.shift();
+          if (next) next();
+        });
+    };
+    if (activeImageLoads < MAX_CONCURRENT_IMAGE_LOADS) start();
+    else imageLoadQueue.push(start);
+  });
+}
+
+function mimeFromAssetPath(path: string): string {
+  const ext = path.slice(path.lastIndexOf('.') + 1).toLowerCase();
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+  if (ext === 'webp') return 'image/webp';
+  if (ext === 'gif') return 'image/gif';
+  if (ext === 'bmp') return 'image/bmp';
+  if (ext === 'svg') return 'image/svg+xml';
+  return 'image/png';
+}
+
+function touchImageCache(key: string, img: CachedImage) {
   loadedImageCache.delete(key);
   loadedImageCache.set(key, img);
   while (loadedImageCache.size > MAX_IMAGE_CACHE) {
@@ -100,9 +146,12 @@ function touchImageCache(key: string, img: HTMLImageElement) {
 }
 
 export function evictUnusedBoardImages(activePaths: Set<string>) {
-  for (const key of loadedImageCache.keys()) {
+  for (const [key, entry] of loadedImageCache.entries()) {
     if (!activePaths.has(key)) {
       loadedImageCache.delete(key);
+      if ('close' in entry.source && typeof entry.source.close === 'function') {
+        try { entry.source.close(); } catch { /* ignore already-closed */ }
+      }
     }
   }
 }
@@ -112,27 +161,95 @@ export function getLastCursorWorld(): { x: number; y: number } | null {
   return fastCursorWorld;
 }
 
-async function loadBoardImage(path: string): Promise<HTMLImageElement> {
-  const cached = loadedImageCache.get(path);
-  if (cached) return cached;
-  const url = URL.createObjectURL(dataUrlToBlob(await ipc.readImageDataUrl(path)));
+async function fetchImageBlob(path: string): Promise<Blob> {
+  // Prefer zero-Base64 binary IPC (avoids 33% bloat, JSON escaping, and main-thread atob/charCodeAt loops).
+  try {
+    const raw: unknown = await ipc.readImageBytes(path);
+    if (raw instanceof ArrayBuffer && raw.byteLength > 0) {
+      return new Blob([raw], { type: mimeFromAssetPath(path) });
+    }
+    if (raw instanceof Uint8Array && raw.byteLength > 0) {
+      return new Blob([raw.slice().buffer], { type: mimeFromAssetPath(path) });
+    }
+  } catch {
+    // Fall back to base64 data URL (e.g. legacy mock harnesses)
+  }
+  return dataUrlToBlob(await ipc.readImageDataUrl(path));
+}
+
+async function decodeImageElement(blob: Blob): Promise<CachedImage> {
+  const url = URL.createObjectURL(blob);
   try {
     const img = new Image();
     img.src = url;
     await img.decode();
-    touchImageCache(path, img);
-    return img;
+    return { source: img, width: img.naturalWidth, height: img.naturalHeight };
   } finally {
     URL.revokeObjectURL(url);
   }
 }
 
-type ExportImages = Map<string, HTMLImageElement | null>;
+async function loadBoardImage(path: string, fullRes = false): Promise<CachedImage> {
+  if (!fullRes) {
+    const cached = loadedImageCache.get(path);
+    if (cached) return cached;
+    const inflight = inflightImageLoads.get(path);
+    if (inflight) return inflight;
+  }
+
+  const task = runImageTask(async () => {
+    const blob = await fetchImageBlob(path);
+    const isSvg = path.toLowerCase().endsWith('.svg');
+    if (!fullRes && !isSvg && typeof createImageBitmap === 'function') {
+      try {
+        const rawBmp = await createImageBitmap(blob);
+        const maxSide = Math.max(rawBmp.width, rawBmp.height);
+        if (maxSide > MAX_DISPLAY_IMAGE_DIM) {
+          const ratio = MAX_DISPLAY_IMAGE_DIM / maxSide;
+          const rw = Math.max(1, Math.round(rawBmp.width * ratio));
+          const rh = Math.max(1, Math.round(rawBmp.height * ratio));
+          try {
+            const scaled = await createImageBitmap(rawBmp, {
+              resizeWidth: rw,
+              resizeHeight: rh,
+              resizeQuality: 'medium',
+            });
+            rawBmp.close();
+            const entry: CachedImage = { source: scaled, width: scaled.width, height: scaled.height };
+            touchImageCache(path, entry);
+            return entry;
+          } catch {
+            // Fall through and use rawBmp if resize option isn't supported
+          }
+        }
+        const entry: CachedImage = { source: rawBmp, width: rawBmp.width, height: rawBmp.height };
+        touchImageCache(path, entry);
+        return entry;
+      } catch {
+        // Fallback to HTMLImageElement decode
+      }
+    }
+    const entry = await decodeImageElement(blob);
+    if (!fullRes) touchImageCache(path, entry);
+    return entry;
+  });
+
+  if (!fullRes) {
+    inflightImageLoads.set(path, task);
+    task.finally(() => {
+      if (inflightImageLoads.get(path) === task) inflightImageLoads.delete(path);
+    }).catch(() => {});
+  }
+  return task;
+}
+
+type ExportImages = Map<string, CachedImage | null>;
 
 function useBoardImage(path?: string, exportImages?: ExportImages | null) {
-  const [loaded, setLoaded] = useState<{ path: string; img: HTMLImageElement | null } | null>(null);
+  const [loaded, setLoaded] = useState<{ path: string; img: CachedImage | null } | null>(null);
   useEffect(() => {
     if (!path || exportImages?.has(path)) return;
+    if (loadedImageCache.has(path)) return;
     let current = true;
     loadBoardImage(path).then(
       (img) => { if (current) setLoaded({ path, img }); },
@@ -164,6 +281,15 @@ function fileBadge(node: CanvasNode): { tag: string; accent: string } {
 }
 
 const DASH_PATTERN = [8, 6];
+
+// Fast hit-area rect for invisible plain-text & loaded-image containers: skips scene fill/stroke
+// while still unconditionally painting the shape's colorKey onto Konva's hit canvas.
+function rectHitFunc(ctx: Konva.Context, shape: Konva.Shape) {
+  ctx.beginPath();
+  ctx.rect(0, 0, shape.width(), shape.height());
+  ctx.fillStyle = shape.colorKey;
+  ctx.fill();
+}
 
 // Fast polyline path for hit-canvas testing (indistinguishable inside the 18px hit stroke, ~3x faster than Bezier).
 function traceStrokeHitPolyline(ctx: Konva.Context, points: number[]) {
@@ -240,10 +366,10 @@ const ImageNodeView: React.FC<{ node: CanvasNode; isSelected: boolean; accentCol
       node.cropWidth !== undefined ||
       node.cropHeight !== undefined)
       ? {
-          x: Math.round((node.cropX ?? 0) * img.naturalWidth),
-          y: Math.round((node.cropY ?? 0) * img.naturalHeight),
-          width: Math.max(1, Math.round((node.cropWidth ?? 1) * img.naturalWidth)),
-          height: Math.max(1, Math.round((node.cropHeight ?? 1) * img.naturalHeight)),
+          x: Math.round((node.cropX ?? 0) * img.width),
+          y: Math.round((node.cropY ?? 0) * img.height),
+          width: Math.max(1, Math.round((node.cropWidth ?? 1) * img.width)),
+          height: Math.max(1, Math.round((node.cropHeight ?? 1) * img.height)),
         }
       : undefined;
 
@@ -253,15 +379,17 @@ const ImageNodeView: React.FC<{ node: CanvasNode; isSelected: boolean; accentCol
         width={node.width}
         height={node.height}
         fill="#161922"
+        fillEnabled={!img}
         stroke={isSelected ? accentColor : '#2d3342'}
         strokeWidth={isSelected ? 2 : 1}
         cornerRadius={rad}
+        hitFunc={rectHitFunc}
         perfectDrawEnabled={false}
         shadowForStrokeEnabled={false}
       />
       {img ? (
         <KonvaImage
-          image={img}
+          image={img.source as CanvasImageSource}
           x={node.flipX ? node.width : 0}
           y={node.flipY ? node.height : 0}
           scaleX={node.flipX ? -1 : 1}
@@ -325,15 +453,12 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
           stroke={isSelected ? accentColor : isHovered ? '#475569' : '#334155'}
           strokeWidth={Math.max(1, (isSelected ? 2 : 1.2) * L.scale)}
           cornerRadius={L.cornerRadius}
-          shadowColor="rgba(0,0,0,0.4)"
-          shadowBlur={14 * L.scale}
-          shadowOffsetY={4 * L.scale}
           perfectDrawEnabled={false}
           shadowForStrokeEnabled={false}
         />
         {img ? (
           <KonvaImage
-            image={img}
+            image={img.source as CanvasImageSource}
             x={L.iconX}
             y={L.iconY}
             width={L.iconSize}
@@ -449,15 +574,12 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
         stroke={isSelected ? accentColor : isHovered ? 'rgba(148, 163, 184, 0.35)' : 'rgba(148, 163, 184, 0.14)'}
         strokeWidth={Math.max(1, (isSelected ? 1.8 : 1) * L.scale)}
         cornerRadius={L.cornerRadius}
-        shadowColor="rgba(0,0,0,0.35)"
-        shadowBlur={14 * L.scale}
-        shadowOffsetY={4 * L.scale}
         perfectDrawEnabled={false}
         shadowForStrokeEnabled={false}
       />
       {img ? (
         <KonvaImage
-          image={img}
+          image={img.source as CanvasImageSource}
           x={L.iconX}
           y={L.iconY}
           width={L.iconSize}
@@ -513,9 +635,8 @@ const AppNodeView: React.FC<AppNodeViewProps> = React.memo(({
             y={L.launchRadius}
             radius={L.launchRadius}
             fill={accentColor}
-            shadowColor="rgba(0,0,0,0.45)"
-            shadowBlur={6 * L.scale}
             perfectDrawEnabled={false}
+            shadowForStrokeEnabled={false}
           />
           <Text
             x={0}
@@ -545,6 +666,882 @@ function zoomAtPoint(x: number, y: number, factor: number, isPinch = false) {
   setViewport({ x: x - (x - viewport.x) * ratio, y: y - (y - viewport.y) * ratio, scale });
 }
 
+interface CanvasItemHandlers {
+  onNodeMouseEnter: (node: CanvasNode) => void;
+  onNodeMouseLeave: (nodeId: string) => void;
+  onNodeClick: (node: CanvasNode, e: Konva.KonvaEventObject<MouseEvent>) => void;
+  onNodeDblClick: (node: CanvasNode, e: Konva.KonvaEventObject<MouseEvent>) => void;
+  onNodeDragStart: (node: CanvasNode, e: Konva.KonvaEventObject<DragEvent>) => void;
+  onNodeDragMove: (node: CanvasNode, e: Konva.KonvaEventObject<DragEvent>) => void;
+  onNodeDragEnd: () => void;
+  onItemContextMenu: (e: Konva.KonvaEventObject<MouseEvent>, id: string) => void;
+  onOpenLocalPath: (path: string) => void;
+  onRevealLocalPath: (path: string) => void;
+  onOpenUrl: (url: string) => void;
+  onSelectBoard: (boardId: string) => void;
+  onLaunchApp: (node: CanvasNode) => void;
+  onRevealApp: (node: CanvasNode) => void;
+  onEdgeClick: (edge: CanvasEdge, e: Konva.KonvaEventObject<MouseEvent>) => void;
+  onEdgeDblClick: (edge: CanvasEdge, e: Konva.KonvaEventObject<MouseEvent>) => void;
+  onStrokeMouseEnter: (strokeId: string) => void;
+  onStrokeMouseLeave: (strokeId: string) => void;
+  onStrokeClick: (st: Stroke, e: Konva.KonvaEventObject<MouseEvent>) => void;
+  onStrokeDragStart: (st: Stroke, e: Konva.KonvaEventObject<DragEvent>) => void;
+  onStrokeDragMove: (st: Stroke, e: Konva.KonvaEventObject<DragEvent>) => void;
+}
+
+const MemoStrokeItem: React.FC<{
+  st: Stroke;
+  isHighlighter: boolean;
+  isSelected: boolean;
+  isHovered: boolean;
+  draggable: boolean;
+  accentColor: string;
+  hitStrokeWidth: number;
+  handlersRef: React.RefObject<CanvasItemHandlers>;
+}> = React.memo(({
+  st,
+  isHighlighter,
+  isSelected,
+  isHovered,
+  draggable,
+  accentColor,
+  hitStrokeWidth,
+  handlersRef,
+}) => (
+  <Group
+    id={st.id}
+    x={st.x ?? 0}
+    y={st.y ?? 0}
+    width={st.width ?? 10}
+    height={st.height ?? 10}
+    rotation={st.rotation || 0}
+    draggable={draggable}
+    onMouseEnter={() => handlersRef.current.onStrokeMouseEnter(st.id)}
+    onMouseLeave={() => handlersRef.current.onStrokeMouseLeave(st.id)}
+    onClick={(e) => handlersRef.current.onStrokeClick(st, e)}
+    onContextMenu={(e) => handlersRef.current.onItemContextMenu(e, st.id)}
+    onDragStart={(e) => handlersRef.current.onStrokeDragStart(st, e)}
+    onDragMove={(e) => handlersRef.current.onStrokeDragMove(st, e)}
+    onDragEnd={() => handlersRef.current.onNodeDragEnd()}
+  >
+    <MemoStrokeShape
+      points={st.points}
+      stroke={!isHighlighter && (isSelected || isHovered) ? accentColor : st.color}
+      strokeWidth={!isHighlighter && isHovered && !isSelected ? st.strokeWidth + 1.5 : st.strokeWidth}
+      opacity={isHighlighter && isHovered && !isSelected ? Math.min(0.6, st.opacity + 0.16) : st.opacity}
+      hitStrokeWidth={hitStrokeWidth}
+    />
+  </Group>
+));
+
+const BoardStrokesLayer: React.FC<{
+  strokes: Stroke[];
+  isHighlighter: boolean;
+  exporting: boolean;
+  selectedSet: Set<string>;
+  hoveredStrokeId: string | null;
+  isSelectTool: boolean;
+  spacePressed: boolean;
+  accentColor: string;
+  quantizedScale: number;
+  handlersRef: React.RefObject<CanvasItemHandlers>;
+}> = React.memo(({
+  strokes,
+  isHighlighter,
+  exporting,
+  selectedSet,
+  hoveredStrokeId,
+  isSelectTool,
+  spacePressed,
+  accentColor,
+  quantizedScale,
+  handlersRef,
+}) => (
+  <>
+    {strokes.map((st) => {
+      const isSelected = !exporting && selectedSet.has(st.id);
+      const isHovered = isSelectTool && hoveredStrokeId === st.id;
+      const hitW = Math.max(st.strokeWidth + 14, 18) / quantizedScale;
+      return (
+        <MemoStrokeItem
+          key={st.id}
+          st={st}
+          isHighlighter={isHighlighter}
+          isSelected={isSelected}
+          isHovered={isHovered}
+          draggable={isSelectTool && !spacePressed && !st.locked}
+          accentColor={accentColor}
+          hitStrokeWidth={hitW}
+          handlersRef={handlersRef}
+        />
+      );
+    })}
+  </>
+));
+
+const MemoNodeItem: React.FC<{
+  node: CanvasNode;
+  isSelected: boolean;
+  isHovered: boolean;
+  isEditing: boolean;
+  isFindMatch: boolean;
+  isBroken: boolean;
+  isSectionHovered: boolean;
+  draggable: boolean;
+  accentColor: string;
+  showTextHoverOutline: boolean;
+  screenScale: number;
+  exportImages: ExportImages | null;
+  handlersRef: React.RefObject<CanvasItemHandlers>;
+}> = React.memo(({
+  node,
+  isSelected,
+  isHovered,
+  isEditing,
+  isFindMatch,
+  isBroken,
+  isSectionHovered,
+  draggable,
+  accentColor,
+  showTextHoverOutline,
+  screenScale,
+  exportImages,
+  handlersRef,
+}) => {
+  const onLaunchApp = useCallback((n: CanvasNode) => handlersRef.current.onLaunchApp(n), [handlersRef]);
+  const onRevealApp = useCallback((n: CanvasNode) => handlersRef.current.onRevealApp(n), [handlersRef]);
+
+  return (
+    <Group
+      id={node.id}
+      x={node.x}
+      y={node.y}
+      width={node.width}
+      height={node.height}
+      rotation={node.rotation || 0}
+      draggable={draggable}
+      onMouseEnter={() => handlersRef.current.onNodeMouseEnter(node)}
+      onMouseLeave={() => handlersRef.current.onNodeMouseLeave(node.id)}
+      onClick={(e) => handlersRef.current.onNodeClick(node, e)}
+      onContextMenu={(e) => handlersRef.current.onItemContextMenu(e, node.id)}
+      onDblClick={(e) => handlersRef.current.onNodeDblClick(node, e)}
+      onDragStart={(e) => handlersRef.current.onNodeDragStart(node, e)}
+      onDragMove={(e) => handlersRef.current.onNodeDragMove(node, e)}
+      onDragEnd={() => handlersRef.current.onNodeDragEnd()}
+    >
+      {/* Plain Text (or optional background pill) + Canva Hover Outline */}
+      {node.type === 'text' && (() => {
+        const fontSpec = fontCss(node.fontFamily);
+        const fontStyleStr =
+          `${node.fontWeight === 'bold' ? 'bold ' : ''}${node.fontStyle === 'italic' ? 'italic' : ''}`.trim() ||
+          'normal';
+        const hasBg = Boolean(node.hasBackground);
+        const showHoverOutline = showTextHoverOutline && isHovered && !isSelected && !isEditing;
+        const padX = hasBg ? 12 : 4;
+        const padY = hasBg ? 10 : 4;
+        const displayText = node.text
+          ? applyTextCase(node.text, node.textCase)
+          : exportImages ? '' : 'Type here...';
+
+        return (
+          <>
+            <Rect
+              width={node.width}
+              height={node.height}
+              fill={hasBg ? node.color || '#1b1f27' : 'transparent'}
+              fillEnabled={hasBg}
+              opacity={hasBg ? node.bgOpacity ?? 1 : 1}
+              stroke={
+                isSelected
+                  ? accentColor
+                  : showHoverOutline
+                    ? 'rgba(148, 163, 184, 0.55)'
+                    : hasBg
+                      ? '#2e3545'
+                      : 'transparent'
+              }
+              strokeEnabled={isSelected || showHoverOutline || hasBg}
+              strokeWidth={
+                isSelected
+                  ? 1.2 / screenScale
+                  : showHoverOutline
+                    ? 1 / screenScale
+                    : hasBg
+                      ? 1
+                      : 0
+              }
+              cornerRadius={hasBg ? 10 : 4}
+              hitFunc={rectHitFunc}
+              perfectDrawEnabled={false}
+              shadowForStrokeEnabled={false}
+            />
+            {!isEditing && (
+              <Text
+                x={padX}
+                y={padY}
+                width={Math.max(16, node.width - padX * 2)}
+                height={Math.max(16, node.height - padY * 2)}
+                text={displayText}
+                fill={node.text ? node.textColor || '#f1f5f9' : '#64748b'}
+                fontSize={node.fontSize || 16}
+                fontFamily={fontSpec}
+                fontStyle={fontStyleStr}
+                textDecoration={node.textDecoration || ''}
+                align={node.textAlign || 'left'}
+                lineHeight={node.lineHeight || 1.4}
+                letterSpacing={node.letterSpacing || 0}
+                listening={false}
+                perfectDrawEnabled={false}
+              />
+            )}
+          </>
+        );
+      })()}
+
+      {/* All Shapes */}
+      {isShapeType(node.type) && (
+        <ShapeRenderer
+          node={node}
+          isSelected={isSelected}
+          isEditing={isEditing}
+          accentColor={accentColor}
+        />
+      )}
+
+      {/* Image */}
+      {node.type === 'image' && (
+        <ImageNodeView
+          exportImages={exportImages}
+          node={node}
+          isSelected={isSelected}
+          accentColor={accentColor}
+        />
+      )}
+
+      {/* Local File / Folder Card (Proportionally Scaled, zero shadowBlur) */}
+      {node.type === 'file' && (() => {
+        const badge = fileBadge(node);
+        const sc = node.cardScale || 1;
+        const pad = 14 * sc;
+        const badgeW = 54 * sc;
+        const badgeH = 24 * sc;
+        const btnH = 24 * sc;
+        const openW = 72 * sc;
+        const revW = 108 * sc;
+        const btnY = node.height - 34 * sc;
+        return (
+          <>
+            <Rect
+              width={node.width}
+              height={node.height}
+              fill={node.color && node.color !== 'transparent' ? node.color : '#171c26'}
+              stroke={isSelected ? accentColor : '#334155'}
+              strokeWidth={(isSelected ? 2 : 1.2) * sc}
+              cornerRadius={10 * sc}
+              perfectDrawEnabled={false}
+              shadowForStrokeEnabled={false}
+            />
+            <Rect
+              x={pad}
+              y={pad}
+              width={badgeW}
+              height={badgeH}
+              fill={badge.accent}
+              opacity={0.18}
+              cornerRadius={6 * sc}
+              listening={false}
+              perfectDrawEnabled={false}
+            />
+            <Text
+              x={pad}
+              y={pad}
+              width={badgeW}
+              height={badgeH}
+              text={badge.tag}
+              fill={badge.accent}
+              fontSize={10 * sc}
+              fontStyle="bold"
+              align="center"
+              verticalAlign="middle"
+              listening={false}
+              perfectDrawEnabled={false}
+            />
+            {!isEditing && (
+              <Text
+                x={pad + badgeW + 10 * sc}
+                y={pad + 2 * sc}
+                width={Math.max(40, node.width - (pad * 2 + badgeW + 10 * sc))}
+                height={22 * sc}
+                text={node.label || node.file || 'Local File'}
+                fill="#f8fafc"
+                fontSize={14 * sc}
+                fontStyle="bold"
+                ellipsis
+                wrap="none"
+                listening={false}
+                perfectDrawEnabled={false}
+              />
+            )}
+            <Text
+              x={pad}
+              y={46 * sc}
+              width={Math.max(40, node.width - pad * 2)}
+              height={22 * sc}
+              text={node.file || ''}
+              fill="#94a3b8"
+              fontSize={11 * sc}
+              ellipsis
+              wrap="none"
+              listening={false}
+              perfectDrawEnabled={false}
+            />
+            <Group
+              x={pad}
+              y={btnY}
+              onClick={(e) => {
+                e.cancelBubble = true;
+                if (node.file) handlersRef.current.onOpenLocalPath(node.file);
+              }}
+            >
+              <Rect width={openW} height={btnH} fill="#2563eb" cornerRadius={6 * sc} perfectDrawEnabled={false} />
+              <Text
+                width={openW}
+                height={btnH}
+                text="Open"
+                fill="#ffffff"
+                fontSize={11 * sc}
+                fontStyle="bold"
+                align="center"
+                verticalAlign="middle"
+                listening={false}
+                perfectDrawEnabled={false}
+              />
+            </Group>
+            <Group
+              x={pad + openW + 8 * sc}
+              y={btnY}
+              onClick={(e) => {
+                e.cancelBubble = true;
+                if (node.file) handlersRef.current.onRevealLocalPath(node.file);
+              }}
+            >
+              <Rect
+                width={revW}
+                height={btnH}
+                fill="#1e293b"
+                stroke="#475569"
+                strokeWidth={1 * sc}
+                cornerRadius={6 * sc}
+                perfectDrawEnabled={false}
+              />
+              <Text
+                width={revW}
+                height={btnH}
+                text={revealFileLabel()}
+                fill="#cbd5e1"
+                fontSize={11 * sc}
+                align="center"
+                verticalAlign="middle"
+                listening={false}
+                perfectDrawEnabled={false}
+              />
+            </Group>
+          </>
+        );
+      })()}
+
+      {/* Web Link Card (zero shadowBlur + non-listening decorative children) */}
+      {node.type === 'link' && (() => {
+        const sc = node.cardScale || 1;
+        const pad = 14 * sc;
+        const badgeW = 46 * sc;
+        const badgeH = 22 * sc;
+        const btnW = 94 * sc;
+        const btnH = 24 * sc;
+        return (
+          <>
+            <Rect
+              width={node.width}
+              height={node.height}
+              fill={node.color && node.color !== 'transparent' ? node.color : '#162032'}
+              stroke={isSelected ? accentColor : '#2563eb'}
+              strokeWidth={(isSelected ? 2 : 1.2) * sc}
+              cornerRadius={10 * sc}
+              perfectDrawEnabled={false}
+              shadowForStrokeEnabled={false}
+            />
+            <Rect
+              x={pad}
+              y={pad}
+              width={badgeW}
+              height={badgeH}
+              fill="#3b82f6"
+              opacity={0.22}
+              cornerRadius={6 * sc}
+              listening={false}
+              perfectDrawEnabled={false}
+            />
+            <Text
+              x={pad}
+              y={pad}
+              width={badgeW}
+              height={badgeH}
+              text="LINK"
+              fill="#60a5fa"
+              fontSize={10 * sc}
+              fontStyle="bold"
+              align="center"
+              verticalAlign="middle"
+              listening={false}
+              perfectDrawEnabled={false}
+            />
+            {!isEditing && (
+              <Text
+                x={pad + badgeW + 10 * sc}
+                y={pad + 2 * sc}
+                width={Math.max(40, node.width - (pad * 2 + badgeW + 10 * sc))}
+                height={20 * sc}
+                text={node.label || 'Web Link'}
+                fill="#f1f5f9"
+                fontSize={13.5 * sc}
+                fontStyle="bold"
+                ellipsis
+                wrap="none"
+                listening={false}
+                perfectDrawEnabled={false}
+              />
+            )}
+            <Text
+              x={pad}
+              y={44 * sc}
+              width={Math.max(40, node.width - pad * 2)}
+              height={20 * sc}
+              text={node.url || ''}
+              fill="#94a3b8"
+              fontSize={11 * sc}
+              ellipsis
+              wrap="none"
+              listening={false}
+              perfectDrawEnabled={false}
+            />
+            <Group
+              x={pad}
+              y={node.height - 34 * sc}
+              onClick={(e) => {
+                e.cancelBubble = true;
+                if (node.url) handlersRef.current.onOpenUrl(node.url);
+              }}
+            >
+              <Rect width={btnW} height={btnH} fill="#1d4ed8" cornerRadius={6 * sc} perfectDrawEnabled={false} />
+              <Text
+                width={btnW}
+                height={btnH}
+                text="Open Link ↗"
+                fill="#ffffff"
+                fontSize={11 * sc}
+                fontStyle="bold"
+                align="center"
+                verticalAlign="middle"
+                listening={false}
+                perfectDrawEnabled={false}
+              />
+            </Group>
+          </>
+        );
+      })()}
+
+      {/* Board Link Card (zero shadowBlur + non-listening decorative children) */}
+      {node.type === 'board' && (() => {
+        const sc = node.cardScale || 1;
+        const pad = 14 * sc;
+        const badgeW = 54 * sc;
+        const badgeH = 22 * sc;
+        const btnW = 104 * sc;
+        const btnH = 24 * sc;
+        return (
+          <>
+            <Rect
+              width={node.width}
+              height={node.height}
+              fill={node.color && node.color !== 'transparent' ? node.color : '#1f1b2e'}
+              stroke={isSelected ? accentColor : '#8b5cf6'}
+              strokeWidth={(isSelected ? 2 : 1.2) * sc}
+              cornerRadius={10 * sc}
+              perfectDrawEnabled={false}
+              shadowForStrokeEnabled={false}
+            />
+            <Rect
+              x={pad}
+              y={pad}
+              width={badgeW}
+              height={badgeH}
+              fill="#8b5cf6"
+              opacity={0.22}
+              cornerRadius={6 * sc}
+              listening={false}
+              perfectDrawEnabled={false}
+            />
+            <Text
+              x={pad}
+              y={pad}
+              width={badgeW}
+              height={badgeH}
+              text="BOARD"
+              fill="#a78bfa"
+              fontSize={10 * sc}
+              fontStyle="bold"
+              align="center"
+              verticalAlign="middle"
+              listening={false}
+              perfectDrawEnabled={false}
+            />
+            {!isEditing && (
+              <Text
+                x={pad + badgeW + 10 * sc}
+                y={pad + 2 * sc}
+                width={Math.max(40, node.width - (pad * 2 + badgeW + 10 * sc))}
+                height={20 * sc}
+                text={node.label || node.boardTarget || 'Board'}
+                fill="#f5f3ff"
+                fontSize={14 * sc}
+                fontStyle="bold"
+                ellipsis
+                wrap="none"
+                listening={false}
+                perfectDrawEnabled={false}
+              />
+            )}
+            <Text
+              x={pad}
+              y={44 * sc}
+              width={Math.max(40, node.width - pad * 2)}
+              height={20 * sc}
+              text={`Slate board: ${node.boardTarget || ''}`}
+              fill="#94a3b8"
+              fontSize={11 * sc}
+              ellipsis
+              wrap="none"
+              listening={false}
+              perfectDrawEnabled={false}
+            />
+            <Group
+              x={pad}
+              y={node.height - 34 * sc}
+              onClick={(e) => {
+                e.cancelBubble = true;
+                if (node.boardTarget) handlersRef.current.onSelectBoard(node.boardTarget);
+              }}
+            >
+              <Rect width={btnW} height={btnH} fill="#6d28d9" cornerRadius={6 * sc} perfectDrawEnabled={false} />
+              <Text
+                width={btnW}
+                height={btnH}
+                text="Jump to Board"
+                fill="#ffffff"
+                fontSize={11 * sc}
+                fontStyle="bold"
+                align="center"
+                verticalAlign="middle"
+                listening={false}
+                perfectDrawEnabled={false}
+              />
+            </Group>
+          </>
+        );
+      })()}
+
+      {/* App Launcher Node */}
+      {node.type === 'app' && (
+        <AppNodeView
+          exportImages={exportImages}
+          node={node}
+          isSelected={isSelected}
+          isHovered={isHovered}
+          isEditing={isEditing}
+          accentColor={accentColor}
+          onLaunch={onLaunchApp}
+          onReveal={onRevealApp}
+        />
+      )}
+
+      {/* Section Live Drag-Over Adoption Highlight */}
+      {node.type === 'section' && isSectionHovered && (
+        <Rect
+          width={node.width}
+          height={node.height}
+          fill="rgba(56, 189, 248, 0.08)"
+          stroke={accentColor}
+          strokeWidth={2.2 / screenScale}
+          cornerRadius={node.cornerRadius ?? 14}
+          listening={false}
+          perfectDrawEnabled={false}
+        />
+      )}
+
+      {/* Broken Path Missing Badge */}
+      {isBroken && (
+        <Group
+          x={node.type === 'app' && (node.appStyle || 'tile') === 'tile' ? 6 : Math.max(6, node.width - 62)}
+          y={6}
+          listening={false}
+        >
+          <Rect
+            width={56}
+            height={18}
+            fill="rgba(245, 158, 11, 0.22)"
+            stroke="rgba(245, 158, 11, 0.7)"
+            strokeWidth={1}
+            cornerRadius={5}
+            perfectDrawEnabled={false}
+          />
+          <Text
+            width={56}
+            height={18}
+            text="Missing"
+            fill="#fbbf24"
+            fontSize={9.5}
+            fontStyle="bold"
+            align="center"
+            verticalAlign="middle"
+            perfectDrawEnabled={false}
+          />
+        </Group>
+      )}
+
+      {/* In-Board Find Match Highlight */}
+      {isFindMatch && (
+        <Rect
+          x={-4}
+          y={-4}
+          width={node.width + 8}
+          height={node.height + 8}
+          stroke={accentColor}
+          strokeWidth={2.5 / screenScale}
+          cornerRadius={8}
+          dash={[6 / screenScale, 4 / screenScale]}
+          listening={false}
+          perfectDrawEnabled={false}
+        />
+      )}
+
+      {/* Lock badge */}
+      {node.locked && (
+        <Text
+          x={node.width - 20}
+          y={6}
+          text="🔒"
+          fontSize={11}
+          listening={false}
+          perfectDrawEnabled={false}
+        />
+      )}
+    </Group>
+  );
+});
+
+const BoardNodesLayer: React.FC<{
+  nodes: CanvasNode[];
+  exportImages: ExportImages | null;
+  selectedSet: Set<string>;
+  hoveredNodeId: string | null;
+  editingNodeId: string | null;
+  hoveredSectionId: string | null;
+  findMatchIds: Set<string>;
+  brokenPaths: Set<string>;
+  isSelectTool: boolean;
+  spacePressed: boolean;
+  accentColor: string;
+  showTextHoverOutline: boolean;
+  quantizedScale: number;
+  handlersRef: React.RefObject<CanvasItemHandlers>;
+}> = React.memo(({
+  nodes,
+  exportImages,
+  selectedSet,
+  hoveredNodeId,
+  editingNodeId,
+  hoveredSectionId,
+  findMatchIds,
+  brokenPaths,
+  isSelectTool,
+  spacePressed,
+  accentColor,
+  showTextHoverOutline,
+  quantizedScale,
+  handlersRef,
+}) => (
+  <>
+    {nodes.map((node) => {
+      const isSelected = !exportImages && selectedSet.has(node.id);
+      const isEditing = !exportImages && editingNodeId === node.id;
+      const isHovered = isSelectTool && hoveredNodeId === node.id;
+      const isFindMatch = !exportImages && findMatchIds.has(node.id);
+      const isSectionHovered = node.type === 'section' && hoveredSectionId === node.id;
+      const isBroken = Boolean(
+        (node.type === 'file' && node.file && brokenPaths.has(node.file)) ||
+          (node.type === 'app' && node.appPath && brokenPaths.has(node.appPath)),
+      );
+      const needsScale = isSelected || (node.type === 'text' && isHovered && showTextHoverOutline) || isFindMatch || isSectionHovered;
+      return (
+        <MemoNodeItem
+          key={node.id}
+          node={node}
+          isSelected={isSelected}
+          isHovered={isHovered}
+          isEditing={isEditing}
+          isFindMatch={isFindMatch}
+          isBroken={isBroken}
+          isSectionHovered={isSectionHovered}
+          draggable={isSelectTool && !spacePressed && !isEditing && !node.locked}
+          accentColor={accentColor}
+          showTextHoverOutline={showTextHoverOutline}
+          screenScale={needsScale ? quantizedScale : 1}
+          exportImages={exportImages}
+          handlersRef={handlersRef}
+        />
+      );
+    })}
+  </>
+));
+
+const MemoEdgeItem: React.FC<{
+  edge: CanvasEdge;
+  geom: ComputedEdge;
+  isSelected: boolean;
+  isMatch: boolean;
+  showLabel: boolean;
+  accentColor: string;
+  handlersRef: React.RefObject<CanvasItemHandlers>;
+}> = React.memo(({
+  edge,
+  geom,
+  isSelected,
+  isMatch,
+  showLabel,
+  accentColor,
+  handlersRef,
+}) => {
+  const col = isSelected || isMatch ? accentColor : edge.color || '#94a3b8';
+  const sw = edge.strokeWidth ?? 2.5;
+  const dash = edge.strokeStyle === 'dashed' ? DASH_PATTERN : undefined;
+  const headMode = edge.arrowHead || 'end';
+
+  return (
+    <Group id={edge.id}>
+      {headMode === 'none' ? (
+        <Line
+          points={geom.points}
+          stroke={col}
+          strokeWidth={isSelected ? sw + 1 : sw}
+          dash={dash}
+          lineCap="round"
+          lineJoin="round"
+          hitStrokeWidth={18}
+          perfectDrawEnabled={false}
+          shadowForStrokeEnabled={false}
+          onClick={(e) => handlersRef.current.onEdgeClick(edge, e)}
+          onDblClick={(e) => handlersRef.current.onEdgeDblClick(edge, e)}
+          onContextMenu={(e) => handlersRef.current.onItemContextMenu(e, edge.id)}
+        />
+      ) : (
+        <Arrow
+          points={geom.points}
+          stroke={col}
+          fill={col}
+          strokeWidth={isSelected ? sw + 1 : sw}
+          dash={dash}
+          pointerLength={10}
+          pointerWidth={9}
+          pointerAtBeginning={headMode === 'both'}
+          pointerAtEnding
+          lineCap="round"
+          lineJoin="round"
+          hitStrokeWidth={18}
+          perfectDrawEnabled={false}
+          shadowForStrokeEnabled={false}
+          onClick={(e) => handlersRef.current.onEdgeClick(edge, e)}
+          onDblClick={(e) => handlersRef.current.onEdgeDblClick(edge, e)}
+          onContextMenu={(e) => handlersRef.current.onItemContextMenu(e, edge.id)}
+        />
+      )}
+
+      {showLabel && edge.label && (
+        <Group
+          x={geom.mid.x}
+          y={geom.mid.y}
+          onDblClick={(e) => handlersRef.current.onEdgeDblClick(edge, e)}
+        >
+          <Rect
+            x={-(edge.label.length * 4 + 10)}
+            y={-12}
+            width={edge.label.length * 8 + 20}
+            height={24}
+            fill="#161a22"
+            stroke={col}
+            strokeWidth={isMatch ? 2 : 1}
+            cornerRadius={6}
+            perfectDrawEnabled={false}
+            shadowForStrokeEnabled={false}
+          />
+          <Text
+            x={-(edge.label.length * 4 + 10)}
+            y={-12}
+            width={edge.label.length * 8 + 20}
+            height={24}
+            text={edge.label}
+            fill="#f1f5f9"
+            fontSize={12}
+            align="center"
+            verticalAlign="middle"
+            listening={false}
+            perfectDrawEnabled={false}
+          />
+        </Group>
+      )}
+    </Group>
+  );
+});
+
+const BoardEdgesLayer: React.FC<{
+  edges: CanvasEdge[];
+  edgeGeomMap: Map<string, ComputedEdge | null>;
+  exporting: boolean;
+  selectedSet: Set<string>;
+  findMatchIds: Set<string>;
+  editingEdgeId: string | null;
+  accentColor: string;
+  handlersRef: React.RefObject<CanvasItemHandlers>;
+}> = React.memo(({
+  edges,
+  edgeGeomMap,
+  exporting,
+  selectedSet,
+  findMatchIds,
+  editingEdgeId,
+  accentColor,
+  handlersRef,
+}) => (
+  <>
+    {edges.map((edge) => {
+      const geom = edgeGeomMap.get(edge.id);
+      if (!geom) return null;
+      return (
+        <MemoEdgeItem
+          key={edge.id}
+          edge={edge}
+          geom={geom}
+          isSelected={!exporting && selectedSet.has(edge.id)}
+          isMatch={!exporting && findMatchIds.has(edge.id)}
+          showLabel={Boolean(edge.label && (exporting || editingEdgeId !== edge.id))}
+          accentColor={accentColor}
+          handlersRef={handlersRef}
+        />
+      );
+    })}
+  </>
+));
+
 interface CanvasStageProps {
   spacePressed: boolean;
 }
@@ -552,9 +1549,77 @@ interface CanvasStageProps {
 export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<Konva.Stage | null>(null);
+  const mainLayerRef = useRef<Konva.Layer | null>(null);
   useCanvasMotion(stageRef);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const edgeInputRef = useRef<HTMLInputElement | null>(null);
+  const hoveredAnyNodeRef = useRef(false);
+  const hitSuspendedRef = useRef(false);
+  const hitRestoreTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingPanRef = useRef<{ x: number; y: number; scale: number } | null>(null);
+  const panRafRef = useRef<number | null>(null);
+  const pendingWheelRef = useRef<{
+    panDx: number;
+    panDy: number;
+    zoomFactor: number;
+    zoomX: number;
+    zoomY: number;
+    zoomIsPinch: boolean;
+  } | null>(null);
+  const wheelRafRef = useRef<number | null>(null);
+
+  // Suspend Konva's duplicate Hit Canvas during active pan/zoom frames (~2x faster rasterization),
+  // restoring synchronously on any pointerdown so clicks never miss.
+  const restoreHitGraph = useCallback((redrawHit = true) => {
+    if (hitRestoreTimerRef.current !== null) {
+      clearTimeout(hitRestoreTimerRef.current);
+      hitRestoreTimerRef.current = null;
+    }
+    if (!hitSuspendedRef.current) return;
+    hitSuspendedRef.current = false;
+    const layer = mainLayerRef.current;
+    if (layer) {
+      layer.hitGraphEnabled(true);
+      if (redrawHit) layer.drawHit();
+    }
+  }, []);
+
+  const suspendHitGraph = useCallback((forDrag = false) => {
+    const layer = mainLayerRef.current;
+    if (layer && !hitSuspendedRef.current) {
+      hitSuspendedRef.current = true;
+      layer.hitGraphEnabled(false);
+    }
+    if (hitRestoreTimerRef.current !== null) {
+      clearTimeout(hitRestoreTimerRef.current);
+      hitRestoreTimerRef.current = null;
+    }
+    if (!forDrag) {
+      hitRestoreTimerRef.current = setTimeout(() => {
+        hitRestoreTimerRef.current = null;
+        if (!panningRef.current.active && !groupDragRef.current && hitSuspendedRef.current) {
+          hitSuspendedRef.current = false;
+          const l = mainLayerRef.current;
+          if (l) {
+            l.hitGraphEnabled(true);
+            l.drawHit();
+          }
+        }
+      }, 85);
+    }
+  }, []);
+
+  const flushPendingPan = useCallback(() => {
+    if (panRafRef.current !== null) {
+      cancelAnimationFrame(panRafRef.current);
+      panRafRef.current = null;
+    }
+    const next = pendingPanRef.current;
+    if (next) {
+      pendingPanRef.current = null;
+      useSlateStore.getState().setViewport(next);
+    }
+  }, []);
 
   const nodes = useSlateStore((s) => s.nodes);
   const activeBoardId = useSlateStore((s) => s.activeBoardId);
@@ -771,7 +1836,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       const paths = new Set(tNodes.map((n) => n.type === 'image' ? n.file : n.iconFile).filter((p): p is string => !!p));
       const images: ExportImages = new Map();
       for (const path of paths) {
-        images.set(path, await loadBoardImage(path).catch(() => null));
+        images.set(path, await loadBoardImage(path, true).catch(() => null));
       }
       const latest = useSlateStore.getState();
       if (stageRef.current !== stage || latest.activeBoardId !== state.activeBoardId ||
@@ -832,10 +1897,29 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     return m;
   }, [nodes]);
 
-  // Pre-compute connector geometry only when edges/nodes change (zero Bezier work on pan/zoom/hover).
+  // Incremental per-edge geometry cache: moving 1 node only recalculates its 1–3 attached edges, not all 145+.
+  const prevEdgeGeomCacheRef = useRef<
+    Map<string, { edge: CanvasEdge; fromNode?: CanvasNode; toNode?: CanvasNode; geom: ComputedEdge | null }>
+  >(new Map());
   const edgeGeomMap = useMemo(() => {
-    const m = new Map<string, ReturnType<typeof computeEdgeGeometry>>();
-    for (const ed of edges) m.set(ed.id, computeEdgeGeometry(ed, nodeMap));
+    const prev = prevEdgeGeomCacheRef.current;
+    const nextCache = new Map<string, { edge: CanvasEdge; fromNode?: CanvasNode; toNode?: CanvasNode; geom: ComputedEdge | null }>();
+    const m = new Map<string, ComputedEdge | null>();
+    for (let i = 0; i < edges.length; i++) {
+      const ed = edges[i];
+      const fromNode = ed.fromNode ? nodeMap.get(ed.fromNode) : undefined;
+      const toNode = ed.toNode ? nodeMap.get(ed.toNode) : undefined;
+      const cached = prev.get(ed.id);
+      if (cached && cached.edge === ed && cached.fromNode === fromNode && cached.toNode === toNode) {
+        nextCache.set(ed.id, cached);
+        m.set(ed.id, cached.geom);
+      } else {
+        const geom = computeEdgeGeometry(ed, nodeMap);
+        nextCache.set(ed.id, { edge: ed, fromNode, toNode, geom });
+        m.set(ed.id, geom);
+      }
+    }
+    prevEdgeGeomCacheRef.current = nextCache;
     return m;
   }, [edges, nodeMap]);
 
@@ -861,7 +1945,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   useEffect(() => {
     let mq: MediaQueryList | null = null;
     const onDprChange = () => {
-      Konva.pixelRatio = 2;
+      Konva.pixelRatio = computeKonvaPixelRatio();
       setStageSize({ width: window.innerWidth, height: window.innerHeight });
       stageRef.current?.batchDraw();
       bind();
@@ -967,6 +2051,25 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     const wrapper = wrapperRef.current;
     if (!wrapper) return;
 
+    // Restore Hit Canvas synchronously BEFORE Konva evaluates click targets after a pan/zoom.
+    const onCapturePointerDown = () => {
+      restoreHitGraph(true);
+    };
+
+    const flushWheelRaf = () => {
+      wheelRafRef.current = null;
+      const pending = pendingWheelRef.current;
+      if (!pending) return;
+      pendingWheelRef.current = null;
+      if (pending.panDx !== 0 || pending.panDy !== 0) {
+        const vp = useSlateStore.getState().viewport;
+        setViewport({ ...vp, x: vp.x - pending.panDx, y: vp.y - pending.panDy });
+      }
+      if (pending.zoomFactor !== 1) {
+        zoomAtPoint(pending.zoomX, pending.zoomY, pending.zoomFactor, pending.zoomIsPinch);
+      }
+    };
+
     // Non-passive native wheel listener on the full canvas wrapper so trackpad pinch-to-zoom
     // and two-finger 2D pan work everywhere (including over TransformOverlay handles) and
     // never leak to WebView2/WKWebView page zoom.
@@ -994,13 +2097,25 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         window.innerHeight,
       );
       if (action.kind === 'ignore') return;
-      if (action.kind === 'pan') {
-        const vp = useSlateStore.getState().viewport;
-        setViewport({ ...vp, x: vp.x - action.dx, y: vp.y - action.dy });
-        return;
+      suspendHitGraph();
+      let pending = pendingWheelRef.current;
+      if (!pending) {
+        pending = { panDx: 0, panDy: 0, zoomFactor: 1, zoomX: 0, zoomY: 0, zoomIsPinch: false };
+        pendingWheelRef.current = pending;
       }
-      const rect = wrapper.getBoundingClientRect();
-      zoomAtPoint(evt.clientX - rect.left, evt.clientY - rect.top, action.factor, action.isPinch);
+      if (action.kind === 'pan') {
+        pending.panDx += action.dx;
+        pending.panDy += action.dy;
+      } else {
+        const rect = wrapper.getBoundingClientRect();
+        pending.zoomFactor *= action.factor;
+        pending.zoomX = evt.clientX - rect.left;
+        pending.zoomY = evt.clientY - rect.top;
+        pending.zoomIsPinch = action.isPinch;
+      }
+      if (wheelRafRef.current === null) {
+        wheelRafRef.current = requestAnimationFrame(flushWheelRaf);
+      }
     };
 
     // Two-finger touchscreen pinch-to-zoom + pan for 2-in-1 laptops.
@@ -1046,6 +2161,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       if (evt.touches.length < 2) touchPairRef.current = null;
     };
 
+    wrapper.addEventListener('pointerdown', onCapturePointerDown, true);
+    wrapper.addEventListener('mousedown', onCapturePointerDown, true);
     wrapper.addEventListener('wheel', onWheel, { passive: false });
     wrapper.addEventListener('touchstart', onTouchStart, { passive: false });
     wrapper.addEventListener('touchmove', onTouchMove, { passive: false });
@@ -1056,6 +2173,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     const start = (event: Event) => {
       event.preventDefault();
       useSlateStore.getState().stopViewportMotion();
+      suspendHitGraph();
       gestureScale.current = 1;
     };
     const change = (event: Event) => {
@@ -1064,6 +2182,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       const previous = gestureScale.current;
       if (previous === null || !Number.isFinite(gesture.scale) || gesture.scale <= 0) return;
       gestureScale.current = gesture.scale;
+      suspendHitGraph();
       const bounds = wrapper.getBoundingClientRect();
       zoomAtPoint(
         gesture.clientX - bounds.left,
@@ -1081,6 +2200,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       window.addEventListener('gestureend', end);
     }
     return () => {
+      if (wheelRafRef.current !== null) {
+        cancelAnimationFrame(wheelRafRef.current);
+        wheelRafRef.current = null;
+      }
+      if (panRafRef.current !== null) {
+        cancelAnimationFrame(panRafRef.current);
+        panRafRef.current = null;
+      }
+      if (hitRestoreTimerRef.current !== null) {
+        clearTimeout(hitRestoreTimerRef.current);
+        hitRestoreTimerRef.current = null;
+      }
+      wrapper.removeEventListener('pointerdown', onCapturePointerDown, true);
+      wrapper.removeEventListener('mousedown', onCapturePointerDown, true);
       wrapper.removeEventListener('wheel', onWheel);
       wrapper.removeEventListener('touchstart', onTouchStart);
       wrapper.removeEventListener('touchmove', onTouchMove);
@@ -1093,7 +2226,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       }
       end();
     };
-  }, [setViewport]);
+  }, [setViewport, suspendHitGraph, restoreHitGraph]);
 
   const handleMouseDown = (e: Konva.KonvaEventObject<MouseEvent>) => {
     const evt = e.evt;
@@ -1336,11 +2469,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         samples.push({ x: evt.clientX, y: evt.clientY, t });
         while (samples.length > 2 && t - samples[0].t > 80) samples.shift();
       }
-      setViewport({
-        ...viewport,
+      suspendHitGraph();
+      const vpNow = useSlateStore.getState().viewport;
+      pendingPanRef.current = {
         x: panningRef.current.origX + dx,
         y: panningRef.current.origY + dy,
-      });
+        scale: vpNow.scale,
+      };
+      if (panRafRef.current === null) {
+        panRafRef.current = requestAnimationFrame(flushPendingPan);
+      }
       return;
     }
 
@@ -1495,10 +2633,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     }
 
     if (panningRef.current.active) {
+      flushPendingPan();
       panningRef.current.active = false;
       setIsPanning(false);
       // Momentum: carry the release velocity into a short friction glide.
       const samples = panningRef.current.samples;
+      let startedInertia = false;
       if (samples && samples.length >= 2 && !motionReduced()) {
         const first = samples[0];
         const lastS = samples[samples.length - 1];
@@ -1511,9 +2651,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
           if (speed > 0.5) {
             const k = Math.min(1, 2.8 / speed); // cap fling speed
             useSlateStore.getState().startViewportInertia(vx * k, vy * k);
+            startedInertia = true;
           }
         }
       }
+      if (!startedInertia) restoreHitGraph(true);
       if (clickIntentRef.current.maxTravel > 4) {
         clickIntentRef.current.lastInteractionEndMs = now;
       }
@@ -1749,8 +2891,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     };
     const onWindowBlur = () => {
       if (panningRef.current.active) {
+        flushPendingPan();
         panningRef.current.active = false;
         setIsPanning(false);
+        restoreHitGraph(true);
       }
       erasingRef.current = false;
       laserActiveRef.current = false;
@@ -1938,6 +3082,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         const drag = groupDragRef.current;
         groupDragRef.current = null;
         drag.konvaNode?.stopDrag();
+        restoreHitGraph(true);
         setIsDraggingNode(false);
         setHoveredSectionId(null);
         setGuides([]);
@@ -2198,6 +3343,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
             .map((c) => c.id)
             .filter((cid) => !sNow.selectedIds.includes(cid))
         : [];
+    suspendHitGraph(true);
     setIsDraggingNode(true);
     groupDragRef.current = {
       leaderId: node.id,
@@ -2228,7 +3374,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
 
     const selSet = new Set(useSlateStore.getState().selectedIds);
     if (!altBypass && settings.snapToObjects && selSet.size === 1 && node.type !== 'section') {
-      const others = nodes.filter((o) => !selSet.has(o.id) && o.type !== 'section');
+      const others = visibleItems.nodes.filter((o) => !selSet.has(o.id) && o.type !== 'section');
       const thresh = 6 / viewport.scale;
       const res = computeAlignmentGuides(
         { x: nextX, y: nextY, width: node.width, height: node.height },
@@ -2311,6 +3457,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       }
     }
     groupDragRef.current = null;
+    restoreHitGraph(true);
     setIsDraggingNode(false);
     setHoveredSectionId(null);
     setGuides([]);
@@ -2331,6 +3478,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
       setSelectedIds(expandGroupSelection([st.id]));
     }
     pushHistory();
+    suspendHitGraph(true);
     setIsDraggingNode(true);
     groupDragRef.current = {
       leaderId: st.id,
@@ -2373,28 +3521,32 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   const singleSelectedNode =
     selectedIds.length === 1 ? nodeMap.get(selectedIds[0]) : undefined;
 
-  // Zoom-adaptive grid styling (steps by powers of 2 when zoomed out so dots never crowd)
+  // Zoom-adaptive GPU-composited background grid (pure translate3d during pan -> 0 main-thread paints)
   const adaptiveGrid = computeAdaptiveGrid(settings.gridSpacing, viewport.scale);
-  const bgStyle: React.CSSProperties = {
-    backgroundColor: settings.canvasBg,
-    backgroundPosition: `${viewport.x}px ${viewport.y}px`,
-    backgroundSize: `${adaptiveGrid.spacingPx}px ${adaptiveGrid.spacingPx}px`,
-  };
-  if (settings.gridStyle === 'dots') {
-    const dotAlpha = +(0.22 * adaptiveGrid.opacity).toFixed(3);
-    bgStyle.backgroundImage =
-      `radial-gradient(circle, rgba(148, 163, 184, ${dotAlpha}) 1.2px, transparent 1.2px)`;
-  } else if (settings.gridStyle === 'lines') {
-    const lineAlpha = +(0.09 * adaptiveGrid.opacity).toFixed(3);
-    bgStyle.backgroundImage =
-      `linear-gradient(to right, rgba(148, 163, 184, ${lineAlpha}) 1px, transparent 1px), linear-gradient(to bottom, rgba(148, 163, 184, ${lineAlpha}) 1px, transparent 1px)`;
-  } else {
-    bgStyle.backgroundImage = 'none';
-  }
+  const gridStep = Math.max(8, adaptiveGrid.spacingPx);
+  const gridTx = (((viewport.x + 160) % gridStep) + gridStep) % gridStep - gridStep;
+  const gridTy = (((viewport.y + 160) % gridStep) + gridStep) % gridStep - gridStep;
+  const gridBgStyle: React.CSSProperties | null = useMemo(() => {
+    if (settings.gridStyle === 'off') return null;
+    const base: React.CSSProperties = {
+      backgroundSize: `${gridStep}px ${gridStep}px`,
+      transform: `translate3d(${gridTx.toFixed(2)}px, ${gridTy.toFixed(2)}px, 0)`,
+    };
+    if (settings.gridStyle === 'dots') {
+      const dotAlpha = +(0.22 * adaptiveGrid.opacity).toFixed(2);
+      base.backgroundImage =
+        `radial-gradient(circle, rgba(148, 163, 184, ${dotAlpha}) 1.2px, transparent 1.2px)`;
+    } else if (settings.gridStyle === 'lines') {
+      const lineAlpha = +(0.09 * adaptiveGrid.opacity).toFixed(2);
+      base.backgroundImage =
+        `linear-gradient(to right, rgba(148, 163, 184, ${lineAlpha}) 1px, transparent 1px), linear-gradient(to bottom, rgba(148, 163, 184, ${lineAlpha}) 1px, transparent 1px)`;
+    }
+    return base;
+  }, [settings.gridStyle, gridStep, gridTx, gridTy, adaptiveGrid.opacity]);
 
   const stageCursor = isPanning
     ? 'grabbing'
-    : spacePressed || (tool === 'select' && settings.emptyDragMode === 'pan' && !hoveredNodeId)
+    : spacePressed || (tool === 'select' && settings.emptyDragMode === 'pan' && !hoveredAnyNodeRef.current)
       ? 'grab'
       : tool === 'pen' || tool === 'highlighter' || tool === 'shapes' || tool === 'arrow' || tool === 'laser'
         ? 'crosshair'
@@ -2420,17 +3572,56 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
     ? edgeGeomMap.get(selectedEdge.id)
     : null;
 
-  // V9 Spatial Viewport Culling (always keeps selected/editing items & edges with >=1 visible endpoint)
+  // Buffered Hysteresis Viewport Culling: keeps the exact same visibleItems reference during panning/zooming
+  // as long as the screen viewport stays inside the 560px overdraw buffer -> 0 item mount/unmount churn!
+  const cullCacheRef = useRef<{
+    box: RectBox;
+    scale: number;
+    nodes: CanvasNode[];
+    edges: CanvasEdge[];
+    strokes: Stroke[];
+    alwaysKey: string;
+    result: { nodes: CanvasNode[]; edges: CanvasEdge[]; strokes: Stroke[] };
+  } | null>(null);
+
   const visibleItems = useMemo(() => {
     if (exportImages) return { nodes, edges, strokes };
-    const viewBox = computeViewportWorldBox(viewport, stageSize.width, stageSize.height, 220);
+    const alwaysKey = `${selectedIds.join(',')}|${editingNodeId ?? ''}|${editingEdgeId ?? ''}|${pulseNodeId ?? ''}`;
+    const innerBox = computeViewportWorldBox(viewport, stageSize.width, stageSize.height, 40);
+    const prev = cullCacheRef.current;
+    if (
+      prev &&
+      prev.nodes === nodes &&
+      prev.edges === edges &&
+      prev.strokes === strokes &&
+      prev.alwaysKey === alwaysKey &&
+      Math.abs(viewport.scale / prev.scale - 1) < 0.25 &&
+      innerBox.x >= prev.box.x &&
+      innerBox.y >= prev.box.y &&
+      innerBox.x + innerBox.width <= prev.box.x + prev.box.width &&
+      innerBox.y + innerBox.height <= prev.box.y + prev.box.height
+    ) {
+      return prev.result;
+    }
+    const outerBox = computeViewportWorldBox(viewport, stageSize.width, stageSize.height, 240);
     const always = new Set<string>(selectedIds);
     if (editingNodeId) always.add(editingNodeId);
     if (editingEdgeId) always.add(editingEdgeId);
     if (pulseNodeId) always.add(pulseNodeId);
-    return filterVisibleBoardItems(nodes, edges, strokes, nodeMap, viewBox, always, edgeGeomMap);
+    const result = filterVisibleBoardItems(nodes, edges, strokes, nodeMap, outerBox, always, edgeGeomMap);
+    cullCacheRef.current = {
+      box: outerBox,
+      scale: viewport.scale,
+      nodes,
+      edges,
+      strokes,
+      alwaysKey,
+      result,
+    };
+    return result;
   }, [exportImages, nodes, edges, strokes, nodeMap, edgeGeomMap, viewport, stageSize.width, stageSize.height, selectedIds, editingNodeId, editingEdgeId, pulseNodeId]);
 
+  const quantizedScale = Math.max(0.25, Math.round(viewport.scale * 4) / 4);
   const findMatchIds = useMemo(() => new Set(findMatches.map(m => m.id)), [findMatches]);
   const [visibleHighlighterStrokes, visiblePenStrokes] = useMemo(() => {
     const highlighters: Stroke[] = [], pens: Stroke[] = [];
@@ -2441,13 +3632,125 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
   }, [visibleItems.strokes]);
   const isBoardEmpty = nodes.length === 0 && edges.length === 0 && strokes.length === 0;
 
+  // Stable ref-backed dispatcher so React.memo canvas items never re-render due to closure identity churn.
+  const itemHandlersRef = useRef<CanvasItemHandlers>(null as unknown as CanvasItemHandlers);
+  itemHandlersRef.current = {
+    onNodeMouseEnter: (node) => {
+      hoveredAnyNodeRef.current = true;
+      if (wrapperRef.current && tool === 'select' && !isPanning && !spacePressed) {
+        wrapperRef.current.style.cursor = 'default';
+      }
+      // Only trigger React hover state when the node actually has a visual hover reaction.
+      const needsHoverState =
+        tool === 'arrow' ||
+        Boolean(draggingEndpoint) ||
+        altPressed ||
+        node.type === 'app' ||
+        (node.type === 'text' && settings.showTextHoverOutline);
+      if (needsHoverState) {
+        setHoveredNodeId((prev) => (prev === node.id ? prev : node.id));
+      }
+    },
+    onNodeMouseLeave: (nodeId) => {
+      hoveredAnyNodeRef.current = false;
+      if (wrapperRef.current && tool === 'select' && !isPanning && !spacePressed && settings.emptyDragMode === 'pan') {
+        wrapperRef.current.style.cursor = 'grab';
+      }
+      setHoveredNodeId((prev) => (prev === nodeId ? null : prev));
+    },
+    onNodeClick: (node, e) => {
+      if (effectiveMouseButton(e.evt) !== 0) return;
+      e.cancelBubble = true;
+      handleItemSelect(
+        node.id,
+        e.evt.shiftKey,
+        e.evt.ctrlKey || e.evt.metaKey,
+        e.evt.clientX,
+        e.evt.clientY,
+      );
+    },
+    onNodeDblClick: (node, e) => {
+      e.cancelBubble = true;
+      if (presenting || tool !== 'select') return;
+      if (node.locked) {
+        const st = useSlateStore.getState();
+        st.showToast(`Locked. Press ${formatKeybinding(st.settings.keybindings.toggleLock)} to unlock`);
+        return;
+      }
+      if (node.groupId && selectedIds.length > 1) {
+        setSelectedIds([node.id]);
+        setDrilledGroupNodeId(node.id);
+        if (node.type === 'text' || (isShapeType(node.type) && node.type !== 'line')) {
+          setEditingNodeId(node.id);
+        }
+        return;
+      }
+      if (node.type === 'image') {
+        setCroppingNodeId(node.id);
+      } else if (node.type === 'text' || (isShapeType(node.type) && node.type !== 'line')) {
+        setEditingNodeId(node.id);
+      } else if (node.type === 'app' && node.appPath) {
+        pulseNode(node.id);
+        ipc
+          .launchApp(node.appPath)
+          .then(() => showToast(`Launched ${node.label || 'App'}`))
+          .catch((err) => showToast(String(err)));
+      } else if (node.type === 'file' && node.file) {
+        ipc.openLocalPath(node.file).catch((err) => showToast(String(err)));
+      } else if (node.type === 'link' && node.url) {
+        ipc.openUrl(node.url).catch((err) => showToast(String(err)));
+      } else if (node.type === 'board' && node.boardTarget) {
+        void selectBoard(node.boardTarget);
+      }
+    },
+    onNodeDragStart: (node, e) => handleNodeDragStart(node, e),
+    onNodeDragMove: (node, e) => handleNodeDragMove(node, e),
+    onNodeDragEnd: () => handleNodeDragEnd(),
+    onItemContextMenu: (e, id) => openObjectContextMenu(e, id),
+    onOpenLocalPath: (p) => { ipc.openLocalPath(p).catch((err) => showToast(String(err))); },
+    onRevealLocalPath: (p) => { ipc.revealInExplorer(p).catch((err) => showToast(String(err))); },
+    onOpenUrl: (u) => { ipc.openUrl(u).catch((err) => showToast(String(err))); },
+    onSelectBoard: (id) => { void selectBoard(id); },
+    onLaunchApp: handleAppLaunch,
+    onRevealApp: handleAppReveal,
+    onEdgeClick: (edge, e) => {
+      if (effectiveMouseButton(e.evt) !== 0) return;
+      e.cancelBubble = true;
+      handleItemSelect(edge.id, e.evt.shiftKey);
+    },
+    onEdgeDblClick: (edge, e) => {
+      e.cancelBubble = true;
+      if (presenting || tool !== 'select') return;
+      if (!edge.locked) setEditingEdgeId(edge.id);
+    },
+    onStrokeMouseEnter: (id) => {
+      if (tool === 'select') setHoveredStrokeId((prev) => (prev === id ? prev : id));
+    },
+    onStrokeMouseLeave: (id) => {
+      setHoveredStrokeId((prev) => (prev === id ? null : prev));
+    },
+    onStrokeClick: (st, e) => {
+      if (effectiveMouseButton(e.evt) !== 0) return;
+      if (tool === 'eraser' && !st.locked) {
+        e.cancelBubble = true;
+        removeStroke(st.id);
+      } else if (tool === 'select') {
+        e.cancelBubble = true;
+        handleItemSelect(st.id, e.evt.shiftKey);
+      }
+    },
+    onStrokeDragStart: (st, e) => handleStrokeDragStart(st, e),
+    onStrokeDragMove: (st, e) => handleStrokeDragMove(st, e),
+  };
+
   return (
     <div
       ref={wrapperRef}
       className="canvas-wrapper"
-      style={{ ...bgStyle, cursor: stageCursor }}
+      style={{ backgroundColor: settings.canvasBg, cursor: stageCursor }}
       onContextMenu={(e) => e.preventDefault()}
     >
+      {gridBgStyle && <div className="canvas-grid-bg" style={gridBgStyle} aria-hidden="true" />}
       {isBoardEmpty && !presenting && !draftStroke && !draftShape && !draftArrow && !marquee && (
         <div className="empty-board-hint">
           <div className="empty-hint-copy">
@@ -2499,68 +3802,38 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
         onMouseUp={handleMouseUp}
         onDblClick={handleStageDblClick}
       >
-        <Layer>
+        <Layer ref={mainLayerRef}>
           {/* Subtle world origin (0, 0) crosshair when grid is visible */}
           {!exportImages && !presenting && settings.gridStyle !== 'off' && (
             <Group listening={false} opacity={0.32}>
               <Line
-                points={[-10 / viewport.scale, 0, 10 / viewport.scale, 0]}
+                points={[-10 / quantizedScale, 0, 10 / quantizedScale, 0]}
                 stroke={settings.accentColor}
-                strokeWidth={1 / viewport.scale}
+                strokeWidth={1 / quantizedScale}
+                perfectDrawEnabled={false}
               />
               <Line
-                points={[0, -10 / viewport.scale, 0, 10 / viewport.scale]}
+                points={[0, -10 / quantizedScale, 0, 10 / quantizedScale]}
                 stroke={settings.accentColor}
-                strokeWidth={1 / viewport.scale}
+                strokeWidth={1 / quantizedScale}
+                perfectDrawEnabled={false}
               />
             </Group>
           )}
 
           {/* Highlighter strokes behind cards/text so text stays crisp */}
-          {visibleHighlighterStrokes.map((st) => {
-            const isSelected = !exportImages && selectedSet.has(st.id);
-            const isHovered = hoveredStrokeId === st.id && tool === 'select';
-            const hitScale = Math.max(0.25, Math.round(viewport.scale * 4) / 4);
-            const hitW = Math.max(st.strokeWidth + 14, 18) / hitScale;
-            return (
-              <Group
-                key={st.id}
-                id={st.id}
-                x={st.x ?? 0}
-                y={st.y ?? 0}
-                width={st.width ?? 10}
-                height={st.height ?? 10}
-                rotation={st.rotation || 0}
-                draggable={tool === 'select' && !spacePressed && !st.locked}
-                onMouseEnter={() => setHoveredStrokeId(st.id)}
-                onMouseLeave={() =>
-                  setHoveredStrokeId((prev) => (prev === st.id ? null : prev))
-                }
-                onClick={(e) => {
-                  if (effectiveMouseButton(e.evt) !== 0) return;
-                  if (tool === 'eraser' && !st.locked) {
-                    e.cancelBubble = true;
-                    removeStroke(st.id);
-                  } else if (tool === 'select') {
-                    e.cancelBubble = true;
-                    handleItemSelect(st.id, e.evt.shiftKey);
-                  }
-                }}
-                onContextMenu={(e) => openObjectContextMenu(e, st.id)}
-                onDragStart={(e) => handleStrokeDragStart(st, e)}
-                onDragMove={(e) => handleStrokeDragMove(st, e)}
-                onDragEnd={handleNodeDragEnd}
-              >
-                <MemoStrokeShape
-                  points={st.points}
-                  stroke={st.color}
-                  strokeWidth={st.strokeWidth}
-                  opacity={isHovered && !isSelected ? Math.min(0.6, st.opacity + 0.16) : st.opacity}
-                  hitStrokeWidth={hitW}
-                />
-              </Group>
-            );
-          })}
+          <BoardStrokesLayer
+            strokes={visibleHighlighterStrokes}
+            isHighlighter
+            exporting={Boolean(exportImages)}
+            selectedSet={selectedSet}
+            hoveredStrokeId={hoveredStrokeId}
+            isSelectTool={tool === 'select'}
+            spacePressed={spacePressed}
+            accentColor={settings.accentColor}
+            quantizedScale={quantizedScale}
+            handlersRef={itemHandlersRef}
+          />
 
           {draftStroke && draftStroke.tool === 'highlighter' && (
             <Shape
@@ -2580,680 +3853,35 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
             />
           )}
 
-          {/* Nodes (viewport-culled) */}
-          {visibleItems.nodes.map((node) => {
-            const isSelected = !exportImages && selectedSet.has(node.id);
-            const isEditing = !exportImages && editingNodeId === node.id;
-            const draggable =
-              tool === 'select' && !spacePressed && !isEditing && !node.locked;
+          {/* Nodes (viewport-culled, memoized to avoid re-renders on pan/zoom/hover) */}
+          <BoardNodesLayer
+            nodes={visibleItems.nodes}
+            exportImages={exportImages}
+            selectedSet={selectedSet}
+            hoveredNodeId={hoveredNodeId}
+            editingNodeId={editingNodeId}
+            hoveredSectionId={hoveredSectionId}
+            findMatchIds={findMatchIds}
+            brokenPaths={brokenPaths}
+            isSelectTool={tool === 'select'}
+            spacePressed={spacePressed}
+            accentColor={settings.accentColor}
+            showTextHoverOutline={settings.showTextHoverOutline}
+            quantizedScale={quantizedScale}
+            handlersRef={itemHandlersRef}
+          />
 
-            return (
-              <Group
-                key={node.id}
-                id={node.id}
-                x={node.x}
-                y={node.y}
-                width={node.width}
-                height={node.height}
-                rotation={node.rotation || 0}
-                draggable={draggable}
-                onMouseEnter={() => setHoveredNodeId(node.id)}
-                onMouseLeave={() =>
-                  setHoveredNodeId((prev) => (prev === node.id ? null : prev))
-                }
-                onClick={(e) => {
-                  if (effectiveMouseButton(e.evt) !== 0) return;
-                  e.cancelBubble = true;
-                  handleItemSelect(
-                    node.id,
-                    e.evt.shiftKey,
-                    e.evt.ctrlKey || e.evt.metaKey,
-                    e.evt.clientX,
-                    e.evt.clientY,
-                  );
-                }}
-                onContextMenu={(e) => openObjectContextMenu(e, node.id)}
-                onDblClick={(e) => {
-                  e.cancelBubble = true;
-                  if (presenting || tool !== 'select') return;
-                  if (node.locked) {
-                    const st = useSlateStore.getState();
-                    st.showToast(`Locked. Press ${formatKeybinding(st.settings.keybindings.toggleLock)} to unlock`);
-                    return;
-                  }
-                  // Drill into grouped child on double-click without ungrouping
-                  if (node.groupId && selectedIds.length > 1) {
-                    setSelectedIds([node.id]);
-                    setDrilledGroupNodeId(node.id);
-                    if (node.type === 'text' || (isShapeType(node.type) && node.type !== 'line')) {
-                      setEditingNodeId(node.id);
-                    }
-                    return;
-                  }
-                  if (node.type === 'image') {
-                    setCroppingNodeId(node.id);
-                  } else if (node.type === 'text' || (isShapeType(node.type) && node.type !== 'line')) {
-                    setEditingNodeId(node.id);
-                  } else if (node.type === 'app' && node.appPath) {
-                    pulseNode(node.id);
-                    ipc
-                      .launchApp(node.appPath)
-                      .then(() => showToast(`Launched ${node.label || 'App'}`))
-                      .catch((err) => showToast(String(err)));
-                  } else if (node.type === 'file' && node.file) {
-                    ipc.openLocalPath(node.file).catch((err) => showToast(String(err)));
-                  } else if (node.type === 'link' && node.url) {
-                    ipc.openUrl(node.url).catch((err) => showToast(String(err)));
-                  } else if (node.type === 'board' && node.boardTarget) {
-                    void selectBoard(node.boardTarget);
-                  }
-                }}
-                onDragStart={(e) => handleNodeDragStart(node, e)}
-                onDragMove={(e) => handleNodeDragMove(node, e)}
-                onDragEnd={handleNodeDragEnd}
-              >
-                {/* Plain Text (or optional background pill) + Canva Hover Outline */}
-                {node.type === 'text' && (() => {
-                  const fontSpec = fontCss(node.fontFamily);
-                  const fontStyleStr =
-                    `${node.fontWeight === 'bold' ? 'bold ' : ''}${node.fontStyle === 'italic' ? 'italic' : ''}`.trim() ||
-                    'normal';
-                  const hasBg = Boolean(node.hasBackground);
-                  const showHoverOutline =
-                    tool === 'select' &&
-                    settings.showTextHoverOutline &&
-                    hoveredNodeId === node.id &&
-                    !isSelected &&
-                    !isEditing;
-                  const padX = hasBg ? 12 : 4;
-                  const padY = hasBg ? 10 : 4;
-                  const displayText = node.text
-                    ? applyTextCase(node.text, node.textCase)
-                    : exportImages ? '' : 'Type here...';
-
-                  return (
-                    <>
-                      <Rect
-                        width={node.width}
-                        height={node.height}
-                        fill={hasBg ? node.color || '#1b1f27' : 'transparent'}
-                        opacity={hasBg ? node.bgOpacity ?? 1 : 1}
-                        stroke={
-                          isSelected
-                            ? settings.accentColor
-                            : showHoverOutline
-                              ? 'rgba(148, 163, 184, 0.55)'
-                              : hasBg
-                                ? '#2e3545'
-                                : 'transparent'
-                        }
-                        strokeWidth={
-                          isSelected
-                            ? 1.2 / viewport.scale
-                            : showHoverOutline
-                              ? 1 / viewport.scale
-                              : hasBg
-                                ? 1
-                                : 0
-                        }
-                        cornerRadius={hasBg ? 10 : 4}
-                        perfectDrawEnabled={false}
-                        shadowForStrokeEnabled={false}
-                      />
-                      {!isEditing && (
-                        <Text
-                          x={padX}
-                          y={padY}
-                          width={Math.max(16, node.width - padX * 2)}
-                          height={Math.max(16, node.height - padY * 2)}
-                          text={displayText}
-                          fill={node.text ? node.textColor || '#f1f5f9' : '#64748b'}
-                          fontSize={node.fontSize || 16}
-                          fontFamily={fontSpec}
-                          fontStyle={fontStyleStr}
-                          textDecoration={node.textDecoration || ''}
-                          align={node.textAlign || 'left'}
-                          lineHeight={node.lineHeight || 1.4}
-                          letterSpacing={node.letterSpacing || 0}
-                          listening={false}
-                          perfectDrawEnabled={false}
-                        />
-                      )}
-                    </>
-                  );
-                })()}
-
-                {/* All 9 Shapes */}
-                {isShapeType(node.type) && (
-                  <ShapeRenderer
-                    node={node}
-                    isSelected={isSelected}
-                    isEditing={isEditing}
-                    accentColor={settings.accentColor}
-                  />
-                )}
-
-                {/* Image */}
-                {node.type === 'image' && (
-                  <ImageNodeView
-                    exportImages={exportImages}
-                    node={node}
-                    isSelected={isSelected}
-                    accentColor={settings.accentColor}
-                  />
-                )}
-
-                {/* Local File / Folder Card (Proportionally Scaled) */}
-                {node.type === 'file' && (() => {
-                  const badge = fileBadge(node);
-                  const sc = node.cardScale || 1;
-                  const pad = 14 * sc;
-                  const badgeW = 54 * sc;
-                  const badgeH = 24 * sc;
-                  const btnH = 24 * sc;
-                  const openW = 72 * sc;
-                  const revW = 108 * sc;
-                  const btnY = node.height - 34 * sc;
-                  return (
-                    <>
-                      <Rect
-                        width={node.width}
-                        height={node.height}
-                        fill={node.color && node.color !== 'transparent' ? node.color : '#171c26'}
-                        stroke={isSelected ? settings.accentColor : '#334155'}
-                        strokeWidth={(isSelected ? 2 : 1.2) * sc}
-                        cornerRadius={10 * sc}
-                        shadowColor="rgba(0,0,0,0.4)"
-                        shadowBlur={14 * sc}
-                        shadowOffsetY={4 * sc}
-                        perfectDrawEnabled={false}
-                        shadowForStrokeEnabled={false}
-                      />
-                      <Rect
-                        x={pad}
-                        y={pad}
-                        width={badgeW}
-                        height={badgeH}
-                        fill={badge.accent}
-                        opacity={0.18}
-                        cornerRadius={6 * sc}
-                        listening={false}
-                        perfectDrawEnabled={false}
-                      />
-                      <Text
-                        x={pad}
-                        y={pad}
-                        width={badgeW}
-                        height={badgeH}
-                        text={badge.tag}
-                        fill={badge.accent}
-                        fontSize={10 * sc}
-                        fontStyle="bold"
-                        align="center"
-                        verticalAlign="middle"
-                        listening={false}
-                        perfectDrawEnabled={false}
-                      />
-                      {!isEditing && (
-                        <Text
-                          x={pad + badgeW + 10 * sc}
-                          y={pad + 2 * sc}
-                          width={Math.max(40, node.width - (pad * 2 + badgeW + 10 * sc))}
-                          height={22 * sc}
-                          text={node.label || node.file || 'Local File'}
-                          fill="#f8fafc"
-                          fontSize={14 * sc}
-                          fontStyle="bold"
-                          ellipsis
-                          wrap="none"
-                          listening={false}
-                          perfectDrawEnabled={false}
-                        />
-                      )}
-                      <Text
-                        x={pad}
-                        y={46 * sc}
-                        width={Math.max(40, node.width - pad * 2)}
-                        height={22 * sc}
-                        text={node.file || ''}
-                        fill="#94a3b8"
-                        fontSize={11 * sc}
-                        ellipsis
-                        wrap="none"
-                        listening={false}
-                        perfectDrawEnabled={false}
-                      />
-                      <Group
-                        x={pad}
-                        y={btnY}
-                        onClick={(e) => {
-                          e.cancelBubble = true;
-                          if (node.file) {
-                            ipc.openLocalPath(node.file).catch((err) => showToast(String(err)));
-                          }
-                        }}
-                      >
-                        <Rect width={openW} height={btnH} fill="#2563eb" cornerRadius={6 * sc} />
-                        <Text
-                          width={openW}
-                          height={btnH}
-                          text="Open"
-                          fill="#ffffff"
-                          fontSize={11 * sc}
-                          fontStyle="bold"
-                          align="center"
-                          verticalAlign="middle"
-                        />
-                      </Group>
-                      <Group
-                        x={pad + openW + 8 * sc}
-                        y={btnY}
-                        onClick={(e) => {
-                          e.cancelBubble = true;
-                          if (node.file) {
-                            ipc
-                              .revealInExplorer(node.file)
-                              .catch((err) => showToast(String(err)));
-                          }
-                        }}
-                      >
-                        <Rect
-                          width={revW}
-                          height={btnH}
-                          fill="#1e293b"
-                          stroke="#475569"
-                          strokeWidth={1 * sc}
-                          cornerRadius={6 * sc}
-                        />
-                        <Text
-                          width={revW}
-                          height={btnH}
-                          text={revealFileLabel()}
-                          fill="#cbd5e1"
-                          fontSize={11 * sc}
-                          align="center"
-                          verticalAlign="middle"
-                        />
-                      </Group>
-                    </>
-                  );
-                })()}
-
-                {/* Web Link Card (Clean Structured Header + Zero Overlap + Proportional Scale) */}
-                {node.type === 'link' && (() => {
-                  const sc = node.cardScale || 1;
-                  const pad = 14 * sc;
-                  const badgeW = 46 * sc;
-                  const badgeH = 22 * sc;
-                  const btnW = 94 * sc;
-                  const btnH = 24 * sc;
-                  return (
-                    <>
-                      <Rect
-                        width={node.width}
-                        height={node.height}
-                        fill={node.color && node.color !== 'transparent' ? node.color : '#162032'}
-                        stroke={isSelected ? settings.accentColor : '#2563eb'}
-                        strokeWidth={(isSelected ? 2 : 1.2) * sc}
-                        cornerRadius={10 * sc}
-                        shadowColor="rgba(0,0,0,0.35)"
-                        shadowBlur={12 * sc}
-                        shadowOffsetY={4 * sc}
-                        perfectDrawEnabled={false}
-                        shadowForStrokeEnabled={false}
-                      />
-                      <Rect
-                        x={pad}
-                        y={pad}
-                        width={badgeW}
-                        height={badgeH}
-                        fill="#3b82f6"
-                        opacity={0.22}
-                        cornerRadius={6 * sc}
-                      />
-                      <Text
-                        x={pad}
-                        y={pad}
-                        width={badgeW}
-                        height={badgeH}
-                        text="LINK"
-                        fill="#60a5fa"
-                        fontSize={10 * sc}
-                        fontStyle="bold"
-                        align="center"
-                        verticalAlign="middle"
-                      />
-                      {!isEditing && (
-                        <Text
-                          x={pad + badgeW + 10 * sc}
-                          y={pad + 2 * sc}
-                          width={Math.max(40, node.width - (pad * 2 + badgeW + 10 * sc))}
-                          height={20 * sc}
-                          text={node.label || 'Web Link'}
-                          fill="#f1f5f9"
-                          fontSize={13.5 * sc}
-                          fontStyle="bold"
-                          ellipsis
-                          wrap="none"
-                        />
-                      )}
-                      <Text
-                        x={pad}
-                        y={44 * sc}
-                        width={Math.max(40, node.width - pad * 2)}
-                        height={20 * sc}
-                        text={node.url || ''}
-                        fill="#94a3b8"
-                        fontSize={11 * sc}
-                        ellipsis
-                        wrap="none"
-                      />
-                      <Group
-                        x={pad}
-                        y={node.height - 34 * sc}
-                        onClick={(e) => {
-                          e.cancelBubble = true;
-                          if (node.url) {
-                            ipc.openUrl(node.url).catch((err) => showToast(String(err)));
-                          }
-                        }}
-                      >
-                        <Rect width={btnW} height={btnH} fill="#1d4ed8" cornerRadius={6 * sc} />
-                        <Text
-                          width={btnW}
-                          height={btnH}
-                          text="Open Link ↗"
-                          fill="#ffffff"
-                          fontSize={11 * sc}
-                          fontStyle="bold"
-                          align="center"
-                          verticalAlign="middle"
-                        />
-                      </Group>
-                    </>
-                  );
-                })()}
-
-                {/* Board Link Card (Clean Structured Header + Proportional Scale) */}
-                {node.type === 'board' && (() => {
-                  const sc = node.cardScale || 1;
-                  const pad = 14 * sc;
-                  const badgeW = 54 * sc;
-                  const badgeH = 22 * sc;
-                  const btnW = 104 * sc;
-                  const btnH = 24 * sc;
-                  return (
-                    <>
-                      <Rect
-                        width={node.width}
-                        height={node.height}
-                        fill={node.color && node.color !== 'transparent' ? node.color : '#1f1b2e'}
-                        stroke={isSelected ? settings.accentColor : '#8b5cf6'}
-                        strokeWidth={(isSelected ? 2 : 1.2) * sc}
-                        cornerRadius={10 * sc}
-                        shadowColor="rgba(0,0,0,0.35)"
-                        shadowBlur={12 * sc}
-                        shadowOffsetY={4 * sc}
-                        perfectDrawEnabled={false}
-                        shadowForStrokeEnabled={false}
-                      />
-                      <Rect
-                        x={pad}
-                        y={pad}
-                        width={badgeW}
-                        height={badgeH}
-                        fill="#8b5cf6"
-                        opacity={0.22}
-                        cornerRadius={6 * sc}
-                      />
-                      <Text
-                        x={pad}
-                        y={pad}
-                        width={badgeW}
-                        height={badgeH}
-                        text="BOARD"
-                        fill="#a78bfa"
-                        fontSize={10 * sc}
-                        fontStyle="bold"
-                        align="center"
-                        verticalAlign="middle"
-                      />
-                      {!isEditing && (
-                        <Text
-                          x={pad + badgeW + 10 * sc}
-                          y={pad + 2 * sc}
-                          width={Math.max(40, node.width - (pad * 2 + badgeW + 10 * sc))}
-                          height={20 * sc}
-                          text={node.label || node.boardTarget || 'Board'}
-                          fill="#f5f3ff"
-                          fontSize={14 * sc}
-                          fontStyle="bold"
-                          ellipsis
-                          wrap="none"
-                        />
-                      )}
-                      <Text
-                        x={pad}
-                        y={44 * sc}
-                        width={Math.max(40, node.width - pad * 2)}
-                        height={20 * sc}
-                        text={`Slate board: ${node.boardTarget || ''}`}
-                        fill="#94a3b8"
-                        fontSize={11 * sc}
-                        ellipsis
-                        wrap="none"
-                      />
-                      <Group
-                        x={pad}
-                        y={node.height - 34 * sc}
-                        onClick={(e) => {
-                          e.cancelBubble = true;
-                          if (node.boardTarget) void selectBoard(node.boardTarget);
-                        }}
-                      >
-                        <Rect width={btnW} height={btnH} fill="#6d28d9" cornerRadius={6 * sc} />
-                        <Text
-                          width={btnW}
-                          height={btnH}
-                          text="Jump to Board"
-                          fill="#ffffff"
-                          fontSize={11 * sc}
-                          fontStyle="bold"
-                          align="center"
-                          verticalAlign="middle"
-                        />
-                      </Group>
-                    </>
-                  );
-                })()}
-
-                {/* App Launcher Node (Native Icon Tile / Card) */}
-                {node.type === 'app' && (
-                  <AppNodeView
-                    exportImages={exportImages}
-                    node={node}
-                    isSelected={isSelected}
-                    isHovered={hoveredNodeId === node.id && tool === 'select'}
-                    isEditing={isEditing}
-                    accentColor={settings.accentColor}
-                    onLaunch={handleAppLaunch}
-                    onReveal={handleAppReveal}
-                  />
-                )}
-
-                {/* Section Live Drag-Over Adoption Highlight */}
-                {node.type === 'section' && hoveredSectionId === node.id && (
-                  <Rect
-                    width={node.width}
-                    height={node.height}
-                    fill="rgba(56, 189, 248, 0.08)"
-                    stroke={settings.accentColor}
-                    strokeWidth={2.2 / viewport.scale}
-                    cornerRadius={node.cornerRadius ?? 14}
-                    listening={false}
-                  />
-                )}
-
-                {/* Broken Path Missing Badge */}
-                {((node.type === 'file' && node.file && brokenPaths.has(node.file)) ||
-                  (node.type === 'app' && node.appPath && brokenPaths.has(node.appPath))) && (
-                  <Group
-                    x={node.type === 'app' && (node.appStyle || 'tile') === 'tile' ? 6 : Math.max(6, node.width - 62)}
-                    y={6}
-                    listening={false}
-                  >
-                    <Rect
-                      width={56}
-                      height={18}
-                      fill="rgba(245, 158, 11, 0.22)"
-                      stroke="rgba(245, 158, 11, 0.7)"
-                      strokeWidth={1}
-                      cornerRadius={5}
-                    />
-                    <Text
-                      width={56}
-                      height={18}
-                      text="Missing"
-                      fill="#fbbf24"
-                      fontSize={9.5}
-                      fontStyle="bold"
-                      align="center"
-                      verticalAlign="middle"
-                    />
-                  </Group>
-                )}
-
-                {/* In-Board Find Match Highlight */}
-                {!exportImages && findMatchIds.has(node.id) && (
-                  <Rect
-                    x={-4}
-                    y={-4}
-                    width={node.width + 8}
-                    height={node.height + 8}
-                    stroke={settings.accentColor}
-                    strokeWidth={2.5 / viewport.scale}
-                    cornerRadius={8}
-                    dash={[6 / viewport.scale, 4 / viewport.scale]}
-                    listening={false}
-                  />
-                )}
-
-                {/* Lock badge */}
-                {node.locked && (
-                  <Text
-                    x={node.width - 20}
-                    y={6}
-                    text="🔒"
-                    fontSize={11}
-                    listening={false}
-                  />
-                )}
-              </Group>
-            );
-          })}
-
-          {/* Smart Arrows & Connectors (viewport-culled) */}
-          {visibleItems.edges.map((edge) => {
-            const geom = edgeGeomMap.get(edge.id);
-            if (!geom) return null;
-            const isSelected = !exportImages && selectedSet.has(edge.id);
-            const isMatch = !exportImages && findMatchIds.has(edge.id);
-            const col = isSelected || isMatch ? settings.accentColor : edge.color || '#94a3b8';
-            const sw = edge.strokeWidth ?? 2.5;
-            const dash = edge.strokeStyle === 'dashed' ? DASH_PATTERN : undefined;
-            const headMode = edge.arrowHead || 'end';
-
-            return (
-              <Group key={edge.id} id={edge.id}>
-                {headMode === 'none' ? (
-                  <Line
-                    points={geom.points}
-                    stroke={col}
-                    strokeWidth={isSelected ? sw + 1 : sw}
-                    dash={dash}
-                    lineCap="round"
-                    lineJoin="round"
-                    hitStrokeWidth={18}
-                    perfectDrawEnabled={false}
-                    shadowForStrokeEnabled={false}
-                    onClick={(e) => {
-                      if (effectiveMouseButton(e.evt) !== 0) return;
-                      e.cancelBubble = true;
-                      handleItemSelect(edge.id, e.evt.shiftKey);
-                    }}
-                    onDblClick={(e) => {
-                      e.cancelBubble = true;
-                      if (presenting || tool !== 'select') return;
-                      if (!edge.locked) setEditingEdgeId(edge.id);
-                    }}
-                    onContextMenu={(e) => openObjectContextMenu(e, edge.id)}
-                  />
-                ) : (
-                  <Arrow
-                    points={geom.points}
-                    stroke={col}
-                    fill={col}
-                    strokeWidth={isSelected ? sw + 1 : sw}
-                    dash={dash}
-                    pointerLength={10}
-                    pointerWidth={9}
-                    pointerAtBeginning={headMode === 'both'}
-                    pointerAtEnding
-                    lineCap="round"
-                    lineJoin="round"
-                    hitStrokeWidth={18}
-                    perfectDrawEnabled={false}
-                    shadowForStrokeEnabled={false}
-                    onClick={(e) => {
-                      if (effectiveMouseButton(e.evt) !== 0) return;
-                      e.cancelBubble = true;
-                      handleItemSelect(edge.id, e.evt.shiftKey);
-                    }}
-                    onDblClick={(e) => {
-                      e.cancelBubble = true;
-                      if (presenting || tool !== 'select') return;
-                      if (!edge.locked) setEditingEdgeId(edge.id);
-                    }}
-                    onContextMenu={(e) => openObjectContextMenu(e, edge.id)}
-                  />
-                )}
-
-                {edge.label && (exportImages || editingEdgeId !== edge.id) && (
-                  <Group
-                    x={geom.mid.x}
-                    y={geom.mid.y}
-                    onDblClick={(e) => {
-                      e.cancelBubble = true;
-                      if (presenting || tool !== 'select') return;
-                      if (!edge.locked) setEditingEdgeId(edge.id);
-                    }}
-                  >
-                    <Rect
-                      x={-(edge.label.length * 4 + 10)}
-                      y={-12}
-                      width={edge.label.length * 8 + 20}
-                      height={24}
-                      fill="#161a22"
-                      stroke={col}
-                      strokeWidth={isMatch ? 2 : 1}
-                      cornerRadius={6}
-                    />
-                    <Text
-                      x={-(edge.label.length * 4 + 10)}
-                      y={-12}
-                      width={edge.label.length * 8 + 20}
-                      height={24}
-                      text={edge.label}
-                      fill="#f1f5f9"
-                      fontSize={12}
-                      align="center"
-                      verticalAlign="middle"
-                    />
-                  </Group>
-                )}
-              </Group>
-            );
-          })}
+          {/* Smart Arrows & Connectors (viewport-culled, incrementally cached & memoized) */}
+          <BoardEdgesLayer
+            edges={visibleItems.edges}
+            edgeGeomMap={edgeGeomMap}
+            exporting={Boolean(exportImages)}
+            selectedSet={selectedSet}
+            findMatchIds={findMatchIds}
+            editingEdgeId={editingEdgeId}
+            accentColor={settings.accentColor}
+            handlersRef={itemHandlersRef}
+          />
 
           {/* Draft Arrow Preview */}
           {draftArrow && (
@@ -3366,50 +3994,18 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
             })}
 
           {/* Freehand Pen Strokes (Viewport-Culled + Normalized Group + Generous Hitbox) */}
-          {visiblePenStrokes.map((st) => {
-            const isSelected = !exportImages && selectedSet.has(st.id);
-            const isHovered = hoveredStrokeId === st.id && tool === 'select';
-            const hitScale = Math.max(0.25, Math.round(viewport.scale * 4) / 4);
-            const hitW = Math.max(st.strokeWidth + 14, 18) / hitScale;
-            return (
-              <Group
-                key={st.id}
-                id={st.id}
-                x={st.x ?? 0}
-                y={st.y ?? 0}
-                width={st.width ?? 10}
-                height={st.height ?? 10}
-                rotation={st.rotation || 0}
-                draggable={tool === 'select' && !spacePressed && !st.locked}
-                onMouseEnter={() => setHoveredStrokeId(st.id)}
-                onMouseLeave={() =>
-                  setHoveredStrokeId((prev) => (prev === st.id ? null : prev))
-                }
-                onClick={(e) => {
-                  if (effectiveMouseButton(e.evt) !== 0) return;
-                  if (tool === 'eraser' && !st.locked) {
-                    e.cancelBubble = true;
-                    removeStroke(st.id);
-                  } else if (tool === 'select') {
-                    e.cancelBubble = true;
-                    handleItemSelect(st.id, e.evt.shiftKey);
-                  }
-                }}
-                onContextMenu={(e) => openObjectContextMenu(e, st.id)}
-                onDragStart={(e) => handleStrokeDragStart(st, e)}
-                onDragMove={(e) => handleStrokeDragMove(st, e)}
-                onDragEnd={handleNodeDragEnd}
-              >
-                <MemoStrokeShape
-                  points={st.points}
-                  stroke={isSelected || isHovered ? settings.accentColor : st.color}
-                  strokeWidth={isHovered && !isSelected ? st.strokeWidth + 1.5 : st.strokeWidth}
-                  opacity={st.opacity}
-                  hitStrokeWidth={hitW}
-                />
-              </Group>
-            );
-          })}
+          <BoardStrokesLayer
+            strokes={visiblePenStrokes}
+            isHighlighter={false}
+            exporting={Boolean(exportImages)}
+            selectedSet={selectedSet}
+            hoveredStrokeId={hoveredStrokeId}
+            isSelectTool={tool === 'select'}
+            spacePressed={spacePressed}
+            accentColor={settings.accentColor}
+            quantizedScale={quantizedScale}
+            handlersRef={itemHandlersRef}
+          />
 
           {draftStroke && draftStroke.tool !== 'highlighter' && (
             <Shape
@@ -3740,7 +4336,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
 
         </Layer>
 
-        {/* Ephemeral Laser Pointer Layer (zero board mutations, excluded from layer[0] export) */}
+        {/* Ephemeral Laser Pointer Layer (mounted on-demand only in Laser/Presentation mode to save a full-screen canvas) */}
+        {(tool === 'laser' || presenting) && (
         <Layer ref={laserLayerRef} listening={false}>
           <Shape
             listening={false}
@@ -3824,6 +4421,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ spacePressed }) => {
             }}
           />
         </Layer>
+        )}
       </Stage>
 
       {/* Zero-Jitter Pointer-Driven Transform Handles (Resize + Single Bottom Rotate) */}

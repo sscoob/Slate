@@ -450,15 +450,16 @@ export const useSlateStore = create<SlateState>((set, get) => {
     saveTimer = null;
   };
 
-  const scheduleSave = () => {
+  const scheduleSave = (minDebounceMs = 150) => {
     const { activeBoardId, settings, saveStatus } = get();
     if (!activeBoardId) return;
     saveRevision++;
     if (saveStatus !== 'saving') set({ saveStatus: 'saving' });
     clearSaveTimer();
+    const delay = Math.max(minDebounceMs, settings.autosaveDebounceMs || 600);
     saveTimer = setTimeout(() => {
       void get().flushSaveNow();
-    }, Math.max(150, settings.autosaveDebounceMs || 600));
+    }, delay);
   };
 
   // A plain text box left empty when editing ends is a stray click, not content: drop it
@@ -1268,8 +1269,13 @@ export const useSlateStore = create<SlateState>((set, get) => {
         viewportAnimFrame = null;
         viewportAnimTarget = null;
       }
-      set({ viewport });
-      scheduleSave();
+      const { activeBoardId, saveStatus } = get();
+      if (activeBoardId && saveStatus !== 'saving') {
+        set({ viewport, saveStatus: 'saving' });
+      } else {
+        set({ viewport });
+      }
+      scheduleSave(1500);
     },
 
     animateViewportTo: (target) => {

@@ -84,10 +84,12 @@ import {
   STROKE_COLORS,
   STROKE_WIDTHS,
   type ArrowHeadMode,
+  type CanvasEdge,
   type CanvasNode,
   type EdgeLineStyle,
   type FontFamilyKey,
   type ShapeKind,
+  type Stroke,
 } from '../types';
 
 const SHAPE_OPTIONS: { kind: ShapeKind; label: string; icon: React.ReactNode }[] = [
@@ -109,6 +111,97 @@ const SWAPPABLE_SHAPE_OPTIONS = SHAPE_OPTIONS.filter((opt) =>
 );
 
 const EMPTY_RECENT_COLORS: string[] = [];
+
+interface ToolbarSelectionData {
+  selectedNodes: CanvasNode[];
+  selectedStrokes: Stroke[];
+  editingNode: CanvasNode | undefined;
+  primaryEdge: CanvasEdge | undefined;
+  anySelectedLocked: boolean;
+}
+
+const EMPTY_TOOLBAR_SELECTION: ToolbarSelectionData = {
+  selectedNodes: [],
+  selectedStrokes: [],
+  editingNode: undefined,
+  primaryEdge: undefined,
+  anySelectedLocked: false,
+};
+
+function nodeToolbarSignature(n: CanvasNode): string {
+  return `${n.id}|${n.type}|${n.locked ? 1 : 0}|${n.color ?? ''}|${n.strokeColor ?? ''}|${n.strokeWidth ?? ''}|${n.strokeStyle ?? ''}|${n.opacity ?? ''}|${n.fontSize ?? ''}|${n.fontFamily ?? ''}|${n.fontWeight ?? ''}|${n.fontStyle ?? ''}|${n.textDecoration ?? ''}|${n.textColor ?? ''}|${n.textAlign ?? ''}|${n.verticalAlign ?? ''}|${n.lineHeight ?? ''}|${n.letterSpacing ?? ''}|${n.textCase ?? ''}|${n.hasBackground ? 1 : 0}|${n.bgOpacity ?? ''}|${n.cornerRadius ?? ''}|${n.appStyle ?? ''}|${n.file ?? ''}|${n.appPath ?? ''}|${n.text ? 1 : 0}|${n.label ?? ''}|${n.cropX ?? ''}|${n.cropY ?? ''}|${n.cropWidth ?? ''}|${n.cropHeight ?? ''}`;
+}
+
+function strokeToolbarSignature(st: Stroke): string {
+  return `${st.id}|${st.locked ? 1 : 0}|${st.color}|${st.strokeWidth}|${st.opacity}|${st.tool}`;
+}
+
+function edgeToolbarSignature(e: CanvasEdge): string {
+  return `${e.id}|${e.locked ? 1 : 0}|${e.color ?? ''}|${e.strokeWidth ?? ''}|${e.strokeStyle ?? ''}|${e.lineStyle ?? ''}|${e.arrowHead ?? ''}|${e.label ?? ''}`;
+}
+
+let cachedToolbarSig = '';
+let cachedToolbarData: ToolbarSelectionData = EMPTY_TOOLBAR_SELECTION;
+
+// Isolates Toolbar from 60fps x/y/width/height/rotation updates during drag & resize.
+function selectToolbarSelection(s: ReturnType<typeof useSlateStore.getState>): ToolbarSelectionData {
+  const { selectedIds, editingNodeId, nodes, edges, strokes } = s;
+  if (selectedIds.length === 0 && !editingNodeId) {
+    cachedToolbarSig = '';
+    cachedToolbarData = EMPTY_TOOLBAR_SELECTION;
+    return EMPTY_TOOLBAR_SELECTION;
+  }
+  const selSet = new Set(selectedIds);
+  const selectedNodes: CanvasNode[] = [];
+  let editingNode: CanvasNode | undefined;
+  let sig = `${editingNodeId ?? ''};`;
+  let anyLocked = false;
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (editingNodeId && n.id === editingNodeId) editingNode = n;
+    if (selSet.has(n.id)) {
+      selectedNodes.push(n);
+      if (n.locked) anyLocked = true;
+      sig += nodeToolbarSignature(n) + ';';
+    }
+  }
+  if (editingNode && !selSet.has(editingNode.id)) {
+    sig += 'E:' + nodeToolbarSignature(editingNode) + ';';
+  }
+  const selectedStrokes: Stroke[] = [];
+  for (let i = 0; i < strokes.length; i++) {
+    const st = strokes[i];
+    if (selSet.has(st.id)) {
+      if (st.locked) anyLocked = true;
+      else selectedStrokes.push(st);
+      sig += strokeToolbarSignature(st) + ';';
+    }
+  }
+  let primaryEdge: CanvasEdge | undefined;
+  const singleId = selectedIds.length === 1 ? selectedIds[0] : null;
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    if (selSet.has(e.id)) {
+      if (e.locked) anyLocked = true;
+      if (singleId === e.id) {
+        primaryEdge = e;
+        sig += edgeToolbarSignature(e) + ';';
+      } else {
+        sig += `${e.id}:${e.locked ? 1 : 0};`;
+      }
+    }
+  }
+  if (sig === cachedToolbarSig) return cachedToolbarData;
+  cachedToolbarSig = sig;
+  cachedToolbarData = {
+    selectedNodes,
+    selectedStrokes,
+    editingNode,
+    primaryEdge,
+    anySelectedLocked: anyLocked,
+  };
+  return cachedToolbarData;
+}
 
 /** Closes a popover when the user clicks anywhere outside it or presses Esc. */
 function useDismiss(open: boolean, ref: React.RefObject<HTMLElement | null>, close: () => void) {
@@ -342,12 +435,9 @@ export const Toolbar: React.FC = () => {
   const activeShapeKind = useSlateStore((s) => s.activeShapeKind);
   const strokeColor = useSlateStore((s) => s.strokeColor);
   const strokeWidth = useSlateStore((s) => s.strokeWidth);
-  const nodes = useSlateStore((s) => s.nodes);
-  const edges = useSlateStore((s) => s.edges);
-  const strokes = useSlateStore((s) => s.strokes);
   const selectedIds = useSlateStore((s) => s.selectedIds);
-  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const editingNodeId = useSlateStore((s) => s.editingNodeId);
+  const selData = useSlateStore(selectToolbarSelection);
   const pastLen = useSlateStore((s) => s.past.length);
   const futureLen = useSlateStore((s) => s.future.length);
   const activeBoardId = useSlateStore((s) => s.activeBoardId);
@@ -533,13 +623,10 @@ export const Toolbar: React.FC = () => {
   const handleInsertFiles = () => insertFilesAt();
   const handleInsertFolder = () => insertFolderAt();
 
-  const selectedNodes = useMemo(() => selectedSet.size
-    ? nodes.filter(n => selectedSet.has(n.id)) : [], [nodes, selectedSet]);
-  const selectedStrokes = useMemo(() => selectedSet.size
-    ? strokes.filter(st => selectedSet.has(st.id) && !st.locked) : [], [strokes, selectedSet]);
+  const { selectedNodes, selectedStrokes, editingNode, primaryEdge, anySelectedLocked } = selData;
   const unlockedSelectedNodes = selectedNodes.filter((n) => !n.locked);
   const selectedTextTargets = editingNodeId
-    ? nodes.filter((n) => n.id === editingNodeId)
+    ? (editingNode ? [editingNode] : [])
     : unlockedSelectedNodes.filter(
         (n) => n.type === 'text' || (isShapeType(n.type) && Boolean(n.text)),
       );
@@ -554,18 +641,11 @@ export const Toolbar: React.FC = () => {
       : selectedTextTargets[0] ||
         selectedShapeTargets[0] ||
         (selectedIds.length === 1 ? selectedNodes[0] : undefined);
-  const primaryEdge =
-    selectedIds.length === 1 ? edges.find((e) => e.id === selectedIds[0]) : undefined;
 
   const showDrawBar = tool === 'pen' || tool === 'highlighter';
   const showTextBar = selectedTextTargets.length > 0;
   const showShapeBar = selectedShapeTargets.length > 0 && !editingNodeId;
   const showArrowBar = Boolean(primaryEdge) || tool === 'arrow';
-  const anySelectedLocked = useMemo(() => selectedSet.size > 0 && (
-    selectedNodes.some(n => n.locked) ||
-    edges.some(e => selectedSet.has(e.id) && e.locked) ||
-    strokes.some(st => selectedSet.has(st.id) && st.locked)
-  ), [selectedSet, selectedNodes, edges, strokes]);
   const showAlignBar = unlockedSelectedNodes.length >= 2 && !editingNodeId;
   const showUnlockBar = anySelectedLocked && !editingNodeId;
   const showImageBar = Boolean(
@@ -576,10 +656,12 @@ export const Toolbar: React.FC = () => {
   );
   const showStrokeBar = selectedStrokes.length > 0 && !showDrawBar && !editingNodeId;
   const needDocColors = showDrawBar || showShapeBar || showTextBar || showArrowBar || showStrokeBar;
-  const docColors = useMemo(
-    () => (needDocColors ? extractDocumentColors(nodes, edges, strokes) : []),
-    [needDocColors, nodes, edges, strokes],
-  );
+  // Recompute board palette only on discrete board edits (never on 60fps drag/resize frames).
+  const docColors = useMemo(() => {
+    if (!needDocColors) return [];
+    const st = useSlateStore.getState();
+    return extractDocumentColors(st.nodes, st.edges, st.strokes);
+  }, [needDocColors, activeBoardId, pastLen, futureLen, recentColors, selectedIds.length]);
 
   const updateTextNode = (
     change: Partial<CanvasNode> | ((node: CanvasNode) => Partial<CanvasNode>),
@@ -1840,6 +1922,12 @@ export const Toolbar: React.FC = () => {
 };
 
 const SelectionBoundsPill: React.FC = React.memo(() => {
+  const hasMulti = useSlateStore((s) => s.selectedIds.length >= 2);
+  if (!hasMulti) return null;
+  return <SelectionBoundsPillInner />;
+});
+
+const SelectionBoundsPillInner: React.FC = React.memo(() => {
   const selectedIds = useSlateStore((s) => s.selectedIds);
   const nodes = useSlateStore((s) => s.nodes);
   const edges = useSlateStore((s) => s.edges);

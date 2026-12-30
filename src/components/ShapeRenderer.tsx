@@ -26,14 +26,8 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
   const strokeWidth = node.strokeWidth ?? (sticky ? STICKY_STYLE.strokeWidth : 2);
   const dash = node.strokeStyle === 'dashed' ? DASH_PATTERN : undefined;
   const opacity = node.opacity ?? 1;
-  const shapeShadow = fill
-    ? {
-        shadowColor: '#000',
-        shadowOpacity: 0.24,
-        shadowBlur: 10,
-        shadowOffsetY: 3,
-      }
-    : {};
+  // Avoid per-frame Canvas 2D shadowBlur Gaussian passes on every shape (huge GPU/Skia win on rich boards).
+  const shapeShadow = {};
 
   const renderGeom = () => {
     switch (node.type) {
@@ -42,6 +36,15 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
         return (
           <>
             <Line
+              y={3}
+              points={body}
+              closed
+              fill="rgba(0, 0, 0, 0.24)"
+              opacity={opacity}
+              listening={false}
+              perfectDrawEnabled={false}
+            />
+            <Line
               points={body}
               closed
               fill={fill}
@@ -49,10 +52,6 @@ export const ShapeRenderer: React.FC<ShapeRendererProps> = React.memo(({
               strokeWidth={strokeWidth}
               dash={dash}
               opacity={opacity}
-              shadowColor="#000"
-              shadowOpacity={0.34}
-              shadowBlur={14}
-              shadowOffsetY={5}
               perfectDrawEnabled={false}
               shadowForStrokeEnabled={false}
             />

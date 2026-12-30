@@ -854,6 +854,11 @@ fn resolve_asset_path_in(base: &Path, relative_path: &str) -> Result<PathBuf, St
     Ok(canonical_abs)
 }
 
+fn read_image_bytes_in(base: &Path, relative_path: &str) -> Result<Vec<u8>, String> {
+    let abs = resolve_asset_path_in(base, relative_path)?;
+    fs::read(&abs).map_err(|e| format!("Failed to read image asset: {e}"))
+}
+
 fn read_image_data_url_in(base: &Path, relative_path: &str) -> Result<String, String> {
     let abs = resolve_asset_path_in(base, relative_path)?;
     let bytes = fs::read(&abs).map_err(|e| format!("Failed to read image asset: {e}"))?;
@@ -1171,6 +1176,16 @@ async fn read_image_data_url(relative_path: String) -> Result<String, String> {
     })
     .await
     .map_err(|e| format!("Failed to read image: {e}"))?
+}
+
+#[tauri::command]
+async fn read_image_bytes(relative_path: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        read_image_bytes_in(&default_storage_dir()?, &relative_path)
+    })
+    .await
+    .map_err(|e| format!("Failed to read image: {e}"))??;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
@@ -2813,6 +2828,7 @@ pub fn run() {
             import_image_file,
             resolve_asset_path,
             read_image_data_url,
+            read_image_bytes,
             inspect_local_path,
             pick_local_files,
             pick_local_folder,
@@ -3055,6 +3071,19 @@ mod tests {
             .flatten()
             .count();
         assert_eq!(count, 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_read_image_bytes_and_traversal_block() {
+        let dir = temp_test_dir("img_bytes");
+        ensure_storage_dirs(&dir).unwrap();
+        let payload = b"\x89PNG\r\n\x1a\nraw-bytes";
+        fs::write(dir.join("assets").join("sample.png"), payload).unwrap();
+
+        let got = read_image_bytes_in(&dir, "assets/sample.png").unwrap();
+        assert_eq!(got, payload);
+        assert!(read_image_bytes_in(&dir, "../escape.png").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
